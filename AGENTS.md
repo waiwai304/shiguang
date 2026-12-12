@@ -77,7 +77,7 @@ npm run shots               # 重新生成 README 的截图（docs/images/），
   5. 构建脚本先检查 APK 清单，再核对 v1、v2、v3 签名并打印证书指纹，通过后才复制到 `release/`。
 - 打包后停掉 Gradle 守护进程（否则占内存）：到构建目录的 `project/android` 下运行 `gradlew.bat --stop`。
 - 版本号要改这些地方：`package.json` 的 `version`、`package-lock.json` 顶层两处 `version`（`npm version --no-git-tag-version` 会顺带改这两处，但注意它可能误改依赖项，改完检查）、`android/app/build.gradle` 的 `versionCode`/`versionName`、`ios/App/App.xcodeproj/project.pbxproj` 的 `CURRENT_PROJECT_VERSION`/`MARKETING_VERSION`、`web/src/pages/SettingsPage.tsx` 页脚的“拾光 X.Y.Z”。
-- 发一个版本的完整步骤（改版本号 → 提交并打标签 → 从提交单独克隆出来构建 → 发布前检查安装包里没有个人信息 → 建 Release）写在 docs/releasing.md。工作区里有没提交的改动时更要这样：发布包只能从提交构建，提交时也只挑自己的改动（git update-index --cacheinfo 可以只把某一份内容放进暂存区，不碰工作区）。
+- 发一个版本的完整步骤（改版本号 → 提交并打标签 → 从提交单独克隆出来构建 → 发布前检查安装包里没有个人信息 → 建 Release）写在 docs/releasing.md。工作区里有没提交的改动时更要这样：发布包只能从提交构建，提交时也只挑自己的改动（git update-index --cacheinfo 可以只把某一份内容放进暂存区，不碰工作区）。克隆里没有不进仓库的模型和签名密钥，要先补回去（那份文档的第 3 步）。
 
 ## 五、测试与走查的写法约定
 
@@ -304,4 +304,4 @@ npm run shots               # 重新生成 README 的截图（docs/images/），
   - 语音那张要在建页面**之前**给 context 装假桥（`addInitScript(installFakeBridge)`），再把 `__native.flags` 设成没有系统识别、离线引擎已加载，点话筒，推 `recordingPartial`。
   - 门面图 `hero.jpg` 是一段 HTML（左边的图标和三行字，右边三台“手机”）用 Chrome 截出来的；`how-it-works.svg` 是手画的，脚本不动它。
   - 出错时在系统临时目录里留一张 `readme-shots-fail.png` 和页面文字。
-- **按“全新克隆”验证过再说“能构建”**：在另一个目录 `git clone` 一份，照 README 的步骤走一遍（`npm ci` → `npm run check` → `npm run build` → `npm run model` → `npm run apk`），再把打出来的包和原来的对比 `classes.dex` 和网页脚本的校验值。验证用的那份克隆放在本机的临时目录里（位置见 `AGENTS.local.md`），用完删掉。0.8.4 整理完之后这样验证过一次：克隆里 `npm ci` → `check`（566 项）→ `build` → `model`（13 个文件）→ `apk` 全部通过，打出来的包和原来的 `release/shiguang-0.8.4.apk` 解开后 463 个文件逐个相同。注意构建副本里留着 `android/keystore/`，所以克隆里没有密钥也能签出同一张证书；换一台机器要先自己生成密钥。
+- **按“全新克隆”验证过再说“能构建”**：在另一个目录 `git clone` 一份，照 README 的步骤走一遍（`npm ci` → `npm run check` → `npm run build` → `npm run model` → `npm run apk`），再把打出来的包和原来的对比 `classes.dex` 和网页脚本的校验值。验证用的那份克隆放在本机的临时目录里（位置见 `AGENTS.local.md`），用完删掉。0.8.4 整理完之后这样验证过一次：克隆里 `npm ci` → `check`（566 项）→ `build` → `model`（13 个文件）→ `apk` 全部通过，打出来的包和原来的 `release/shiguang-0.8.4.apk` 解开后逐个相同。**在 Windows 上解 APK 会丢文件**：资源名被压缩后，`res/` 里有 12 对文件名只差大小写，`unzip` 会拿一个覆盖另一个，475 个条目只剩 463 个（之前记的“463 个逐个相同”和那次扫描，就是这么漏了 12 个）。解包、对比、扫描都要用碰到大小写冲突就另存名字的方式，并核对“解出的文件数 = 中央目录里的条目数”（1.0 发版时按 475 个重查过，0.8.4 和 1.0 都是干净的）。注意那次能签出名，是因为共享的构建副本里留着 `android/keystore/`；在全新的构建目录里打（比如发版时的隔离目录），克隆里没有密钥就会停在 `validateSigningRelease`，提示 `Keystore file not set for signing config release`，要先把另行备份的 `android/keystore/` 复制进克隆（1.0 发版时踩到）。换一台机器要先自己生成密钥。
