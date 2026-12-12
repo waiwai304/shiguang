@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- 提醒要准时，所以申请精确闹钟（日历、提醒类应用正是它面向的场景） -->
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
+    <!--
+      语音对话：用户点了话筒才录，录下的那段只发给他自己填的模型接口听成文字，不存盘、不后台录。
+    -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!--
+      这里故意不申请 REQUEST_IGNORE_BATTERY_OPTIMIZATIONS：它会让系统弹出“忽略电池优化”的豁免框，
+      是安全软件判断“灰色软件/常驻后台”的典型特征。需要时改为打开系统的电池优化列表，由用户自己把拾光设成“不限制”。
+    -->
+
+    <application
+        android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:networkSecurityConfig="@xml/network_security_config"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:supportsRtl="true"
+        android:theme="@style/AppTheme"
+        android:usesCleartextTraffic="false">
+
+        <activity
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode|navigation|density"
+            android:name=".MainActivity"
+            android:label="@string/title_activity_main"
+            android:theme="@style/AppTheme.NoActionBarLaunch"
+            android:launchMode="singleTask"
+            android:exported="true">
+
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+
+        </activity>
+
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths"></meta-data>
+        </provider>
+    </application>
+
+</manifest>

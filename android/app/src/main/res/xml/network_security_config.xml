@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  只允许 HTTPS：应用只和 https 的模型接口通信，页面里的资源都在本机包内。
+  不允许明文流量，既是安全上的收紧，也少一项安全软件眼里的风险特征。
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+</network-security-config>

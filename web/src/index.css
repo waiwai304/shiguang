@@ -1,0 +1,454 @@
+@import "tailwindcss";
+
+/*
+ * 颜色全部走变量：这里给的是浅色主题（白底）的值，深色主题在下面用同样的变量名覆盖。
+ * paper 是应用底色，card 是浮在上面的卡片，paper-deep 是凹进去的一层（输入框、信息条、小标签）。
+ */
+@theme {
+  --color-paper: #f6f6f7;
+  --color-paper-deep: #ebebee;
+  --color-card: #ffffff;
+  --color-ink: #18181b;
+  --color-ink-deep: #000000;
+  --color-ink-press: #000000;
+  --color-ink-soft: #64646d;
+  --color-ink-faint: #a1a1ab;
+  --color-line: #e5e5e9;
+  --color-accent: #c8553d;
+  --color-accent-deep: #a8432e;
+  --color-study: #3b5b92;
+  --color-study-soft: #e8eef8;
+  --color-exercise: #c8553d;
+  --color-exercise-soft: #faeae5;
+  --color-work: #4f6b63;
+  --color-work-soft: #e7efec;
+  --color-other: #8a7748;
+  --color-other-soft: #f2eee1;
+  --color-good: #4f7a49;
+  --color-warn: #a86a2a;
+  --color-warn-soft: #fbf3e3;
+  --color-warn-line: #ead9bd;
+  --color-warn-ink: #7a5320;
+  --color-danger-soft: #f6e3dd;
+  --color-danger-soft-deep: #efd3ca;
+  /* 弹层后面的遮罩；应用外面那圈“桌面” */
+  --color-backdrop: rgba(24, 24, 27, 0.4);
+  --color-desk: #ebebee;
+  /* 便利贴：两种主题下都是一张黄色的便签纸 */
+  --color-note: #fff6b8;
+  --color-note-line: #ecdf8f;
+  --color-note-ink: #4a3d12;
+  --color-note-soft: #857433;
+  --glass-fill: rgba(255, 255, 255, 0.72);
+  --glass-edge: rgba(255, 255, 255, 0.9);
+  --glass-tint: rgba(200, 85, 61, 0.13);
+  --glass-warm-light: rgba(223, 166, 143, 0.23);
+  --glass-cool-light: rgba(153, 179, 206, 0.22);
+  --glass-shadow: 0 8px 24px -15px rgba(49, 39, 38, 0.35);
+
+  --font-sans: "PingFang SC", "HarmonyOS Sans SC", "MiSans", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif;
+  --font-display: "Noto Serif SC", "Source Han Serif SC", "Songti SC", "STSong", "SimSun", Georgia, serif;
+  --font-num: Georgia, "Times New Roman", "Songti SC", "Noto Serif SC", serif;
+  --font-hand: "Kaiti SC", "STKaiti", "KaiTi", "FZKai-Z03", "Noto Serif SC", "Songti SC", serif;
+
+  --shadow-card: 0 1px 2px rgba(24, 24, 27, 0.035);
+  --shadow-lift: 0 18px 40px -20px rgba(24, 24, 27, 0.45);
+  --shadow-shell: 0 0 0 1px var(--color-line), 0 40px 80px -40px rgba(24, 24, 27, 0.35);
+
+  --animate-rise: rise 0.55s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+  --animate-pop: pop 0.4s cubic-bezier(0.2, 0.9, 0.3, 1.3) both;
+  --animate-slide-up: slide-up 0.32s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+  --animate-pulse-dot: pulse-dot 1.6s ease-in-out infinite;
+  /* 便利贴“啪”地一下贴上来 */
+  --animate-note: note 0.42s cubic-bezier(0.2, 0.9, 0.3, 1.25) both;
+
+  @keyframes rise {
+    from {
+      opacity: 0;
+      transform: translateY(12px);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+  @keyframes pop {
+    from {
+      transform: scale(0.6);
+      opacity: 0;
+    }
+    to {
+      transform: scale(1);
+      opacity: 1;
+    }
+  }
+  @keyframes note {
+    from {
+      transform: rotate(-7deg) scale(0.8) translateY(16px);
+      opacity: 0;
+    }
+    to {
+      transform: rotate(-1deg) scale(1) translateY(0);
+      opacity: 1;
+    }
+  }
+  @keyframes slide-up {
+    from {
+      transform: translateY(100%);
+    }
+    to {
+      transform: none;
+    }
+  }
+  @keyframes pulse-dot {
+    0%,
+    100% {
+      opacity: 0.35;
+      transform: scale(0.8);
+    }
+    50% {
+      opacity: 1;
+      transform: scale(1);
+    }
+  }
+}
+
+/* 深色主题：黑色背景。设置里选了深色（或跟随系统且系统是深色）时，页面根节点带着 data-theme="dark" */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --color-paper: #0e0e10;
+  --color-paper-deep: #1c1c21;
+  --color-card: #19191d;
+  --color-ink: #f1f1f3;
+  --color-ink-deep: #ffffff;
+  --color-ink-press: #d9d9df;
+  --color-ink-soft: #a6a6af;
+  --color-ink-faint: #71717c;
+  --color-line: #2e2e35;
+  --color-accent: #e3694e;
+  --color-accent-deep: #f08a70;
+  --color-study: #8fabdf;
+  --color-study-soft: rgba(143, 171, 223, 0.17);
+  --color-exercise: #e3694e;
+  --color-exercise-soft: rgba(227, 105, 78, 0.2);
+  --color-work: #8fb7ac;
+  --color-work-soft: rgba(143, 183, 172, 0.17);
+  --color-other: #c9b377;
+  --color-other-soft: rgba(201, 179, 119, 0.17);
+  --color-good: #8fbf88;
+  --color-warn: #dba15c;
+  --color-warn-soft: rgba(219, 161, 92, 0.13);
+  --color-warn-line: rgba(219, 161, 92, 0.38);
+  --color-warn-ink: #e9bd82;
+  --color-danger-soft: rgba(227, 105, 78, 0.2);
+  --color-danger-soft-deep: rgba(227, 105, 78, 0.32);
+  --color-backdrop: rgba(0, 0, 0, 0.62);
+  --color-desk: #000000;
+  --color-note: #ecdf96;
+  --color-note-line: #d3c474;
+  --color-note-ink: #3d3310;
+  --color-note-soft: #75651f;
+  --glass-fill: rgba(30, 30, 37, 0.78);
+  --glass-edge: rgba(255, 255, 255, 0.16);
+  --glass-tint: rgba(227, 105, 78, 0.24);
+  --glass-warm-light: rgba(181, 88, 63, 0.14);
+  --glass-cool-light: rgba(109, 132, 179, 0.13);
+  --glass-shadow: 0 8px 24px -12px rgba(0, 0, 0, 0.65);
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.15);
+  --shadow-lift: 0 18px 40px -20px rgba(0, 0, 0, 0.95);
+  --shadow-shell: 0 0 0 1px var(--color-line), 0 40px 80px -40px rgba(0, 0, 0, 0.9);
+}
+
+:root {
+  /*
+   * 系统让出来的安全区：网页里是刘海和手机底部的手势条；装成应用后还包括状态栏和导航栏。
+   * 新一点的安卓 WebView 会把高度写进 env()，旧一点的由原生层直接给页面垫边（此时这里是 0）。
+   */
+  --safe-top: var(--safe-area-inset-top, env(safe-area-inset-top, 0px));
+  --safe-bottom: var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px));
+  /* 浮动导航的 60px、上方留白和底部手势安全区。 */
+  --tabbar-h: calc(66px + max(var(--safe-bottom), 12px));
+}
+
+html,
+body {
+  height: 100%;
+}
+
+/* 把某个元素滚到可见范围时，底部要让开导航栏和助手页的输入区 */
+html {
+  scroll-padding-bottom: calc(var(--tabbar-h) + 96px);
+}
+
+body {
+  background: var(--color-desk);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  overscroll-behavior-y: none;
+  /* 换主题时底色和文字颜色柔和地过渡过去 */
+  transition:
+    background-color 0.25s ease,
+    color 0.25s ease;
+}
+
+/* App 外面的"桌面"：比应用底色稍暗，衬托出中间这台"手机" */
+.app-shell {
+  max-width: 460px;
+  min-height: 100dvh;
+  margin: 0 auto;
+  background-color: var(--color-paper);
+  background-image:
+    radial-gradient(ellipse 240px 210px at 99% 63px, var(--glass-warm-light), transparent 100%),
+    radial-gradient(ellipse 260px 250px at -20px 302px, var(--glass-cool-light), transparent 100%);
+  background-repeat: no-repeat;
+  position: relative;
+  /* 顶上让开状态栏 */
+  padding-top: var(--safe-top);
+  transition: background-color 0.25s ease;
+}
+@media (min-width: 520px) {
+  .app-shell {
+    box-shadow: var(--shadow-shell);
+  }
+}
+
+.glass-surface {
+  background-color: var(--color-card);
+  border-color: var(--color-line);
+  box-shadow: var(--glass-shadow);
+}
+
+.app-nav {
+  position: sticky;
+  bottom: 0;
+  z-index: 40;
+  padding: 6px 14px max(var(--safe-bottom), 12px);
+  pointer-events: none;
+}
+
+.nav-tray {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  align-items: center;
+  height: 60px;
+  padding: 0 5px;
+  border-width: 1px;
+  border-radius: 32px;
+  pointer-events: auto;
+}
+
+.nav-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 48px;
+  margin-inline: 2px;
+  gap: 3px;
+  border-radius: 28px;
+  color: var(--color-ink-soft);
+  font-size: 11px;
+  line-height: 1;
+  transition: background-color 0.18s ease, color 0.18s ease, transform 0.18s ease;
+}
+
+.nav-item[aria-current="page"] {
+  background-color: var(--color-paper-deep);
+  color: var(--color-ink);
+  font-weight: 650;
+}
+
+.nav-item:active {
+  transform: scale(0.96);
+}
+
+.nav-assistant,
+.nav-assistant[aria-current="page"] {
+  background-color: var(--glass-tint);
+  color: var(--color-accent-deep);
+  font-weight: 650;
+}
+
+.nav-assistant[aria-current="page"] {
+  box-shadow: inset 0 0 0 1px var(--glass-edge);
+}
+
+.user-bubble {
+  background-color: var(--glass-tint);
+  border: 1px solid var(--glass-edge);
+}
+
+.reply-bubble {
+  margin-inline-end: 20px;
+  border-end-start-radius: 7px;
+  box-shadow: none;
+  overflow-wrap: anywhere;
+}
+
+.chat-input {
+  min-height: 40px;
+  max-height: 112px;
+  field-sizing: content;
+}
+
+@supports ((backdrop-filter: blur(16px)) or (-webkit-backdrop-filter: blur(16px))) {
+  .glass-surface {
+    background-color: var(--glass-fill);
+    border-color: var(--glass-edge);
+    -webkit-backdrop-filter: blur(16px) saturate(1.2);
+    backdrop-filter: blur(16px) saturate(1.2);
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .glass-surface {
+    background-color: var(--color-card);
+    border-color: var(--color-line);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+.font-num {
+  font-family: var(--font-num);
+  font-variant-numeric: lining-nums;
+}
+.font-hand {
+  font-family: var(--font-hand);
+}
+
+/*
+ * 便利贴：一张微微歪着的黄色便签纸，顶上贴着一小条胶带，纸上是浅浅的横线。
+ * 写备注的地方用楷体，像手写上去的。
+ */
+.sticky-note {
+  position: relative;
+  background-color: var(--color-note);
+  background-image: repeating-linear-gradient(transparent 0, transparent 27px, var(--color-note-line) 27px, var(--color-note-line) 28px);
+  color: var(--color-note-ink);
+  border-radius: 4px 4px 18px 4px;
+  box-shadow:
+    0 1px 0 rgba(0, 0, 0, 0.06),
+    0 18px 36px -16px rgba(0, 0, 0, 0.5);
+}
+.sticky-note::before {
+  /* 顶上的胶带 */
+  content: "";
+  position: absolute;
+  top: -10px;
+  left: 50%;
+  width: 84px;
+  height: 22px;
+  transform: translateX(-50%) rotate(-2deg);
+  background: rgba(255, 255, 255, 0.5);
+  border-left: 1px dashed rgba(0, 0, 0, 0.08);
+  border-right: 1px dashed rgba(0, 0, 0, 0.08);
+}
+:root[data-theme="dark"] .sticky-note::before {
+  background: rgba(255, 255, 255, 0.22);
+}
+/* 便签上写字的地方：浅浅的横线，一行一行和文字的行高对齐 */
+.note-lines {
+  line-height: 28px;
+  background-image: repeating-linear-gradient(transparent 0, transparent 27px, var(--color-note-line) 27px, var(--color-note-line) 28px);
+  background-attachment: local;
+}
+.sticky-note::after {
+  /* 右下角翘起来的一角 */
+  content: "";
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  border-style: solid;
+  border-width: 0 0 18px 18px;
+  border-color: transparent transparent var(--color-card) transparent;
+  border-bottom-right-radius: 18px;
+  box-shadow: -3px -3px 6px rgba(0, 0, 0, 0.06);
+}
+
+/* 依次入场的延迟 */
+.stagger > * {
+  animation: var(--animate-rise);
+}
+.stagger > *:nth-child(1) {
+  animation-delay: 0ms;
+}
+.stagger > *:nth-child(2) {
+  animation-delay: 60ms;
+}
+.stagger > *:nth-child(3) {
+  animation-delay: 120ms;
+}
+.stagger > *:nth-child(4) {
+  animation-delay: 180ms;
+}
+.stagger > *:nth-child(5) {
+  animation-delay: 240ms;
+}
+.stagger > *:nth-child(6) {
+  animation-delay: 300ms;
+}
+.stagger > *:nth-child(7) {
+  animation-delay: 360ms;
+}
+.stagger > *:nth-child(n + 8) {
+  animation-delay: 420ms;
+}
+
+/* 完成后的划线动画 */
+.done-strike {
+  position: relative;
+}
+.done-strike::after {
+  content: "";
+  position: absolute;
+  left: -2px;
+  right: -2px;
+  top: 52%;
+  height: 1.5px;
+  background: currentColor;
+  transform: scaleX(0);
+  transform-origin: left center;
+  animation: strike 0.35s ease-out forwards;
+}
+@keyframes strike {
+  to {
+    transform: scaleX(1);
+  }
+}
+
+/* 细滚动条 */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-line) transparent;
+}
+
+input[type="number"]::-webkit-outer-spin-button,
+input[type="number"]::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+input[type="number"] {
+  -moz-appearance: textfield;
+  appearance: textfield;
+}
+
+/* 安全区：贴底的东西要避开手机的手势条 */
+.pb-safe {
+  padding-bottom: max(var(--safe-bottom), 12px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

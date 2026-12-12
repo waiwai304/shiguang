@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 系统是深色模式时，垫底用深色（和页面深色主题的底色一致），启动时不会先白一下 -->
+    <color name="paper">#0E0E10</color>
+</resources>

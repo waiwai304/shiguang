@@ -1,0 +1,8 @@
+# 仓库里一律用 LF，检出到 Windows 上也不换成 CRLF：脚本在哪个系统上都能直接跑
+* text=auto eol=lf
+
+*.png binary
+*.jpg binary
+*.jar binary
+*.jks binary
+*.keystore binary

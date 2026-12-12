@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1" />
+    <meta name="theme-color" content="#ffffff" />
+    <meta name="color-scheme" content="light dark" />
+    <script>
+      // 在样式加载之前先把上次的主题写上：深色主题下页面不会先白一下再变黑
+      (function () {
+        var dark = false;
+        try {
+          dark = localStorage.getItem("shiguang-theme") === "dark";
+        } catch (e) {}
+        document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
+        if (dark) document.documentElement.style.backgroundColor = "#0e0e10";
+      })();
+    </script>
+    <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png" />
+    <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="拾光" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="description" content="拾光：说几句话安排一天、记一笔账，到点提醒，读懂手表数据，每晚写一份总结。数据都存在你自己的手机里。" />
+    <title>拾光 · 生活助手</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

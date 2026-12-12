@@ -1,0 +1,37 @@
+# 依赖和构建产物
+node_modules/
+dist/
+release/
+demo-shots/
+*.log
+
+# 本机环境和密钥：永远不提交
+.env
+.env.*
+build-local.json
+AGENTS.local.md
+android/keystore/
+*.jks
+*.keystore
+*.p12
+*.pepk
+*.mobileprovision
+
+# 离线语音识别用的模型：68 MB 的第三方文件，用 npm run model 下载
+android/app/src/main/assets/models/
+
+# 本机数据和安卓、iOS 工程里的中间文件
+data/
+android/.gradle/
+android/app/build/
+android/build/
+android/local.properties
+android/capacitor-cordova-android-plugins/
+.idea/
+.vscode/
+
+# 系统和编辑器留下的杂项
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp

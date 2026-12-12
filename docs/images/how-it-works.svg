@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1160 540" width="1160" height="540" role="img" aria-label="拾光的工作方式：数据都在手机里；每次对话前先读一遍本机记录，由本机规则或你自己填的模型接口给出建议，确认之后才写回">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#8d8780"/>
+    </marker>
+    <marker id="arrowAccent" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#c8553d"/>
+    </marker>
+    <style>
+      text { font-family: "PingFang SC","HarmonyOS Sans SC","MiSans","Microsoft YaHei","Noto Sans SC",system-ui,sans-serif; }
+      .title { font-size: 19px; font-weight: 700; fill: #1b1b1d; }
+      .text  { font-size: 15px; fill: #4f4a45; }
+      .muted { font-size: 14px; fill: #7a746d; }
+      .label { font-size: 17px; font-weight: 600; fill: #1b1b1d; }
+      .accent { fill: #c8553d; }
+    </style>
+  </defs>
+
+  <rect width="1160" height="540" rx="20" fill="#f8f7f5"/>
+
+  <!-- 手机 -->
+  <rect x="20" y="56" width="826" height="470" rx="22" fill="#ffffff" stroke="#c9c3bb" stroke-width="2" stroke-dasharray="8 7"/>
+  <text x="44" y="88" class="label">手机里</text>
+  <text x="44" y="110" class="muted">没有服务器，不上传任何数据</text>
+
+  <!-- 你的记录 -->
+  <rect x="56" y="140" width="248" height="176" rx="16" fill="#fbf6f2" stroke="#e7d9d0"/>
+  <text x="76" y="174" class="title">你的记录</text>
+  <text x="76" y="204" class="text">行程、待办和便利贴</text>
+  <text x="76" y="230" class="text">账目、身体数据、每日总结</text>
+  <text x="76" y="256" class="text">对话、摘要和助手记忆</text>
+  <text x="76" y="292" class="muted">全部只存在本机</text>
+
+  <!-- 读一遍 -->
+  <rect x="360" y="140" width="442" height="176" rx="16" fill="#ffffff" stroke="#dcd6ce"/>
+  <text x="380" y="174" class="title">每次对话前，先读一遍这些记录</text>
+  <text x="380" y="204" class="text">此刻的情况：今天的安排、没做完的事、</text>
+  <text x="380" y="228" class="text">近 7 天身体数据、本月账目、最近的总结</text>
+  <text x="380" y="258" class="text">过往的规律：过去 28 天里，哪类事做得成、</text>
+  <text x="380" y="282" class="text">哪个时段最有效率</text>
+
+  <!-- 给出建议 -->
+  <rect x="360" y="356" width="442" height="136" rx="16" fill="#ffffff" stroke="#dcd6ce"/>
+  <text x="380" y="388" class="title">再给出排程、回答和建议</text>
+  <rect x="380" y="404" width="196" height="34" rx="17" fill="#f1efec"/>
+  <text x="478" y="426" text-anchor="middle" class="text">本机规则 · 默认 · 不联网</text>
+  <rect x="586" y="404" width="196" height="34" rx="17" fill="#fdf1ed" stroke="#e8b8a9"/>
+  <text x="684" y="426" text-anchor="middle" class="text">你填的模型接口 · 可选</text>
+  <text x="380" y="470" class="muted">两种都先给草案，不会自己替你写进日程</text>
+
+  <!-- 确认 -->
+  <rect x="56" y="356" width="248" height="136" rx="16" fill="#1b1b1d"/>
+  <text x="76" y="392" class="title" style="fill:#ffffff">先给你过目</text>
+  <text x="76" y="422" class="text" style="fill:#d9d5cf">确认之后才写回记录，</text>
+  <text x="76" y="446" class="text" style="fill:#d9d5cf">到点在通知栏提醒你</text>
+
+  <!-- 手机外：模型服务 -->
+  <rect x="886" y="356" width="248" height="136" rx="16" fill="#ffffff" stroke="#c9c3bb"/>
+  <text x="906" y="390" class="title">你自己填的模型服务</text>
+  <text x="906" y="418" class="text">只收到：这句话、最近几轮</text>
+  <text x="906" y="442" class="text">对话，和一份数据摘要</text>
+  <text x="906" y="472" class="muted">不填 Key 时，这一格不存在</text>
+
+  <!-- 箭头 -->
+  <line x1="304" y1="228" x2="352" y2="228" stroke="#8d8780" stroke-width="2" marker-end="url(#arrow)"/>
+  <line x1="581" y1="316" x2="581" y2="348" stroke="#8d8780" stroke-width="2" marker-end="url(#arrow)"/>
+  <line x1="360" y1="424" x2="312" y2="424" stroke="#8d8780" stroke-width="2" marker-end="url(#arrow)"/>
+  <line x1="180" y1="356" x2="180" y2="324" stroke="#8d8780" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="194" y="344" class="muted">写回本机</text>
+  <line x1="802" y1="424" x2="878" y2="424" stroke="#c8553d" stroke-width="2" stroke-dasharray="6 5" marker-end="url(#arrowAccent)"/>
+  <text x="840" y="410" text-anchor="middle" class="muted">https</text>
+</svg>

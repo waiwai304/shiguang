@@ -1,0 +1,677 @@
+// 应用内模式的走查：这台电脑没有安卓设备，就在 Chrome 里把 Capacitor 的原生桥换成假的，让页面以为自己在应用里，
+// 把“只在安装成应用后才生效”的那部分代码真正跑一遍：系统通知的登记、返回键、分享导出、经原生网络通道调用模型。
+// 假桥在 fake-native-bridge.mjs 里：按真桥的约定工作，并把每一次页面 → 原生的调用都记下来。
+// 它只能说明页面这一侧调得对，代替不了真机。
+// 前置：先 npm run build，再在另一个终端运行 npm run preview（端口 5180）。
+// 运行：npm run walkthrough:native      截图输出到 demo-shots/native/
+import { chromium } from "playwright-core";
+import { mkdir, rm } from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { installFakeBridge } from "./fake-native-bridge.mjs";
+
+const BASE = process.env.APP_URL ?? "http://127.0.0.1:5180";
+const OUT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../demo-shots/native");
+const PHONE = { width: 390, height: 844 };
+
+let failed = 0;
+let passed = 0;
+const check = (condition, label, detail) => {
+  if (condition) {
+    passed += 1;
+    return;
+  }
+  failed += 1;
+  console.error(`  ✗ ${label}`, detail === undefined ? "" : typeof detail === "string" ? detail : JSON.stringify(detail));
+};
+let stepNo = 0;
+async function step(name, run) {
+  const before = failed;
+  stepNo += 1;
+  try {
+    await run();
+  } catch (err) {
+    failed += 1;
+    console.error(`  ✗ 抛出了异常：${err instanceof Error ? err.message.split("\n")[0] : String(err)}`);
+    const file = path.join(OUT, `fail-${String(stepNo).padStart(2, "0")}.png`);
+    await page.screenshot({ path: file }).catch(() => {});
+    const text = await page.locator("body").innerText().catch(() => "");
+    console.error("  页面文字末尾：", text.slice(-260).replace(/\s+/g, " "));
+    const recent = await page.evaluate(() => window.__native.calls.slice(-8).map((c) => `${c.pluginId}.${c.methodName}`)).catch(() => []);
+    console.error("  最近的页面 → 原生调用：", recent.join(" "));
+    console.error("  截图：", file);
+  }
+  console.log(failed === before ? `✓ ${name}` : `✗ ${name}`);
+}
+
+await rm(OUT, { recursive: true, force: true });
+await mkdir(OUT, { recursive: true });
+
+const browser = await chromium.launch({ channel: "chrome", headless: true });
+const context = await browser.newContext({ viewport: PHONE, deviceScaleFactor: 2, isMobile: true, hasTouch: true, locale: "zh-CN", timezoneId: "Asia/Shanghai" });
+await context.addInitScript(installFakeBridge);
+// 后面“今天的建议”那一步会换到一个把时间定在上午的新页面上，所以用 let
+let page = await context.newPage();
+
+const consoleErrors = [];
+const pageErrors = [];
+const network = [];
+page.on("console", (message) => {
+  if (message.type() === "error") consoleErrors.push(message.text());
+});
+page.on("pageerror", (err) => pageErrors.push(String(err)));
+page.on("request", (request) => network.push(request.url()));
+
+const shot = async (name) => {
+  await page.screenshot({ path: path.join(OUT, `${name}.png`) });
+};
+const tab = (label) => page.locator('nav[aria-label="主导航"]').getByRole("button", { name: label, exact: true }).click();
+const assistant = () => page.getByRole("button", { name: "AI 助手" }).click();
+const input = () => page.getByPlaceholder("想做什么、想问什么");
+const shown = () => page.locator("main:visible");
+const say = async (text) => {
+  await input().fill(text);
+  await input().press("Enter");
+};
+const bodyText = () => page.locator("body").innerText();
+/** 测试提醒的编号：后面重排提醒时，它不该被取消 */
+let testReminderId = 0;
+
+/** 页面 → 原生的调用记录 */
+const calls = () => page.evaluate(() => window.__native.calls);
+const last = (list, pluginId, methodName) => list.filter((c) => c.pluginId === pluginId && c.methodName === methodName).at(-1);
+const count = (list, pluginId, methodName) => list.filter((c) => c.pluginId === pluginId && c.methodName === methodName).length;
+const emit = (pluginId, eventName, data = {}) => page.evaluate(([p, e, d]) => window.__native.emit(p, e, d), [pluginId, eventName, data]);
+const setFlags = (patch) => page.evaluate((next) => Object.assign(window.__native.flags, next), patch);
+/** 从系统设置页回来的那一刻页面会重新可见 */
+const backFromSystemSettings = () => page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+/** 等到某个原生调用的次数超过 more（之前的次数）为止 */
+const waitForCall = (pluginId, methodName, more = 0) =>
+  page.waitForFunction(
+    ([p, m, extra]) => {
+      const hit = window.__native.calls.filter((c) => c.pluginId === p && c.methodName === m);
+      return hit.length > extra && hit.at(-1);
+    },
+    [pluginId, methodName, more],
+    { timeout: 20_000 },
+  );
+
+await page.goto(BASE, { waitUntil: "networkidle" });
+
+await step("在应用里启动", async () => {
+  await page.getByText("今天还是一张白纸").waitFor({ timeout: 15_000 });
+  await page.waitForTimeout(800);
+  check((await page.evaluate(() => window.Capacitor.getPlatform())) === "android", "页面认得出自己在安卓应用里");
+  const list = await calls();
+  const names = list.map((c) => `${c.pluginId}.${c.methodName}`);
+  for (const name of ["LocalNotifications.createChannel", "LocalNotifications.checkPermissions", "LocalNotifications.requestPermissions"]) {
+    check(names.includes(name), `启动时调用了 ${name}`, names);
+  }
+  const channel = last(list, "LocalNotifications", "createChannel")?.options;
+  check(channel?.id === "reminders" && channel.importance === 5, "建了高优先级的提醒通道", channel);
+  check((last(list, "LocalNotifications", "schedule")?.options.notifications ?? []).length === 2, "空应用也会登记早间简报和晚间总结两条每日提醒");
+  const listeners = list.filter((c) => c.methodName === "addListener").map((c) => `${c.pluginId}:${c.options?.eventName}`);
+  for (const name of ["App:resume", "App:backButton"]) check(listeners.includes(name), "挂上了 " + name + " 的监听", listeners);
+  // 浅色主题下，状态栏和导航栏的图标应该是深色的
+  const bars = last(list, "SystemBars", "setStyle")?.options;
+  check(bars?.style === "LIGHT", "启动时按主题设置了系统栏图标的颜色", bars);
+  await shot("01-native-start");
+});
+
+await step("排一件事 → 登记成系统提醒", async () => {
+  await assistant();
+  await say("提醒我后天上午 10 点去开会");
+  await page.getByText("计划草案", { exact: true }).waitFor({ timeout: 20_000 });
+  await page.getByText("计划草案", { exact: true }).locator("xpath=ancestor::div[contains(@class,'rounded-[20px]')][1]").getByRole("button", { name: /确认，加入 1 项/ }).click();
+  await page.getByText(/1 项已加入/).waitFor();
+  // 数据变化后有半秒的防抖，再留出写入的时间
+  await page.waitForTimeout(1500);
+  const list = await calls();
+  const notifications = last(list, "LocalNotifications", "schedule")?.options.notifications ?? [];
+  const briefs = notifications.filter((n) => n.schedule?.on);
+  const oneShots = notifications.filter((n) => n.schedule?.at);
+  check(briefs.length === 2 && briefs.every((b) => Number.isInteger(b.schedule.on.hour) && Number.isInteger(b.schedule.on.minute)), "早晚两条简报按每天重复登记", briefs);
+  check(oneShots.length === 1, "这件事登记成一条定时提醒", oneShots.map((n) => n.title));
+  check(notifications.every((n) => Number.isInteger(n.id) && n.id > 0 && n.id <= 2147483647), "通知编号都是安卓要的 32 位整数", notifications.map((n) => n.id));
+  check(new Set(notifications.map((n) => n.id)).size === notifications.length, "编号不重复");
+  check(notifications.every((n) => n.schedule.allowWhileIdle === true), "都允许在省电时照响");
+  const meeting = oneShots[0] ?? {};
+  const expected = await page.evaluate(() => {
+    const day = new Date();
+    day.setDate(day.getDate() + 2);
+    return new Date(day.getFullYear(), day.getMonth(), day.getDate(), 9, 50).getTime();
+  });
+  check(/开会/.test(meeting.title ?? ""), "标题是这件事", meeting.title);
+  check(Math.abs(new Date(meeting.schedule?.at).getTime() - expected) < 60_000, "提醒在开始前 10 分钟（后天 09:50）", { at: meeting.schedule?.at, expected: new Date(expected).toISOString() });
+  check(String(meeting.body ?? "").includes("开始"), "正文里写了开始时间", meeting.body);
+  check(new Date(meeting.schedule?.at).getTime() > Date.now(), "提醒时间是将来");
+});
+
+await step("提醒面板：系统通知已开启，测试提醒交给系统", async () => {
+  await tab("今天");
+  await page.getByRole("button", { name: "提醒设置" }).click();
+  const dialog = page.getByRole("dialog", { name: "提醒" });
+  await dialog.getByText("系统通知已开启").waitFor();
+  check((await dialog.innerText()).includes("提醒由手机系统通知栏发出"), "说明文字是应用内的说法");
+  await shot("02-native-reminder-sheet");
+  const before = (await calls()).length;
+  await dialog.getByRole("button", { name: "1 分钟后发一条测试提醒" }).click();
+  await page.getByText(/已安排，\d\d:\d\d 看通知栏/).waitFor();
+  const list = (await calls()).slice(before);
+  const names = list.map((c) => `${c.pluginId}.${c.methodName}`);
+  check(names.join(" ") === "LocalNotifications.cancel LocalNotifications.schedule", "先取消旧的，再登记新的", names);
+  const notification = last(list, "LocalNotifications", "schedule")?.options.notifications?.[0] ?? {};
+  const seconds = (new Date(notification.schedule?.at).getTime() - Date.now()) / 1000;
+  check(notification.title === "这是一条测试提醒" && seconds > 50 && seconds < 62, "一分钟后响", { title: notification.title, seconds: Math.round(seconds) });
+  testReminderId = notification.id;
+});
+
+await step("设置里的系统权限入口", async () => {
+  await tab("设置");
+  await page.getByText("系统省电可能会推迟提醒").waitFor();
+  await page.getByRole("button", { name: "去设置" }).first().click();
+  await waitForCall("SystemInfo", "openBatterySettings");
+  await backFromSystemSettings();
+  await page.getByText("电池优化已关闭，提醒不会被系统省电推迟").waitFor();
+  check(true, "电池优化：跳去系统设置，回来后状态跟着变");
+  await shot("03-native-settings");
+});
+
+await step("手动粘贴通知仍可识别为待确认事项", async () => {
+  const text = await bodyText();
+  check(!/手机通知监听|自动识别通知里的日程|屏幕助手|悬浮球/.test(text), "设置里没有通知监听和悬浮窗入口");
+  await assistant();
+  await page.getByRole("button", { name: "粘贴一条通知" }).first().click();
+  const dialog = page.getByRole("dialog", { name: "粘贴一条通知" });
+  await dialog.waitFor();
+  check((await dialog.innerText()).includes("把别处看到的通知文字复制过来贴在这里就行"), "说明如何手动粘贴通知");
+  await dialog.getByPlaceholder("把通知正文贴到这里，例如：明天下午 3 点在 3 楼会议室开项目周会").fill("【会议通知】周五下午 3 点在 3 楼会议室开项目周会，请准时参加。");
+  await dialog.getByRole("button", { name: "识别里面要做的事" }).click();
+  await tab("今天");
+  await page.getByText("1 条通知待确认").waitFor({ timeout: 20_000 });
+  check(true, "粘贴的通知进了待确认");
+});
+
+await step("关掉提醒：只取消自己登记的那几条", async () => {
+  await page.getByRole("button", { name: "提醒设置" }).click();
+  const dialog = page.getByRole("dialog", { name: "提醒" });
+  await dialog.waitFor();
+  const before = (await calls()).length;
+  await dialog.getByRole("switch", { name: "到点提醒" }).click();
+  await page.waitForTimeout(1800);
+  const since = (await calls()).slice(before);
+  const cancelled = last(since, "LocalNotifications", "cancel")?.options.notifications ?? [];
+  const label = (c) => `${c.pluginId}.${c.methodName}${c.methodName === "schedule" ? `(${(c.options?.notifications ?? []).map((n) => n.title).join("、")})` : ""}`;
+  check(!since.some((c) => c.methodName === "cancelAll"), "没有一刀切地取消全部提醒", since.map(label));
+  // 此时应登记着的：后天开会的一件事，加早晚两条简报
+  check(cancelled.length === 3, "只取消了行程和早晚简报这 3 条", since.map(label));
+  check(!cancelled.some((n) => n.id === testReminderId), "一分钟后的测试提醒没被误取消", { testReminderId, cancelled });
+  check(!since.some((c) => c.methodName === "schedule"), "关掉之后不再登记新的提醒", since.map(label));
+  const schedules = count(await calls(), "LocalNotifications", "schedule");
+  await dialog.getByRole("switch", { name: "到点提醒" }).click();
+  await waitForCall("LocalNotifications", "schedule", schedules);
+  const again = last(await calls(), "LocalNotifications", "schedule")?.options.notifications ?? [];
+  check(again.length === 3, "重新打开后，3 条提醒又登记回来", again.map((n) => n.title));
+  await page.keyboard.press("Escape");
+});
+
+await step("返回键", async () => {
+  await tab("记账");
+  await page.getByRole("heading", { name: "记账", exact: true }).waitFor();
+  const before = count(await calls(), "App", "minimizeApp");
+  await emit("App", "backButton");
+  await page.getByText("条通知待确认").waitFor();
+  check(count(await calls(), "App", "minimizeApp") === before, "在别的页按返回：回到今天页，不退出");
+  await page.getByRole("button", { name: "提醒设置" }).click();
+  await page.getByRole("dialog", { name: "提醒" }).waitFor();
+  await emit("App", "backButton");
+  await page.getByRole("dialog", { name: "提醒" }).waitFor({ state: "detached" });
+  check(count(await calls(), "App", "minimizeApp") === before, "有弹层时按返回：只关弹层");
+  await emit("App", "backButton");
+  await waitForCall("App", "minimizeApp", before);
+  check(true, "在今天页按返回：退到后台");
+});
+
+await step("导出备份走系统分享", async () => {
+  await tab("设置");
+  const before = (await calls()).length;
+  await page.getByRole("button", { name: "导出备份" }).click();
+  await page.getByRole("dialog", { name: "导出备份" }).getByRole("button", { name: "导出", exact: true }).click();
+  await page.getByText("备份已生成，选择放到哪里").waitFor();
+  const list = (await calls()).slice(before);
+  const write = last(list, "Filesystem", "writeFile");
+  const share = last(list, "Share", "share");
+  check(/^拾光备份-\d{4}-\d{2}-\d{2}-\d{4}\.json$/.test(write?.options.path ?? ""), "先写进应用的缓存目录", write?.options.path);
+  const bundle = (() => {
+    try {
+      return JSON.parse(write?.options.data ?? "");
+    } catch {
+      return null;
+    }
+  })();
+  check(bundle?.format === "shiguang-backup", "文件里是备份", bundle?.format);
+  check((bundle?.events ?? []).length >= 1 && (bundle?.inbox ?? []).length === 1, "行程和待确认的通知都在", { events: bundle?.events?.length, inbox: bundle?.inbox?.length });
+  check(/项目周会/.test(bundle?.inbox?.[0]?.extraction?.title ?? ""), "粘贴进去的那条也在备份里");
+  check(bundle?.settings?.ai?.apiKey === "", "默认不带 AI Key", bundle?.settings?.ai);
+  check(share?.options.files?.length === 1 && /^file:\/\/\/.*\.json$/.test(share.options.files[0]) && share.options.dialogTitle === "把备份存到哪里", "再把文件交给系统分享面板", share?.options);
+
+  await setFlags({ shareCancel: true });
+  await page.getByRole("button", { name: "导出备份" }).click();
+  await page.getByRole("dialog", { name: "导出备份" }).getByRole("button", { name: "导出", exact: true }).click();
+  await page.getByText("已取消，没有导出备份").waitFor();
+  check((await page.getByRole("dialog", { name: "导出备份" }).count()) === 0, "取消分享不算出错");
+});
+
+await step("模型请求走原生网络通道", async () => {
+  await page.getByPlaceholder("例如智谱开放平台的 API Key").fill("test-key");
+  const before = (await calls()).length;
+  const networkBefore = network.length;
+  await page.getByRole("button", { name: "保存并测试连接" }).click();
+  await page.getByText("连接正常").waitFor({ timeout: 20_000 });
+  await page.getByText(/回复：正常/).waitFor();
+  const list = (await calls()).slice(before);
+  const request = last(list, "CapacitorHttp", "request")?.options ?? {};
+  // 保存设置会顺带重排系统提醒，所以只数模型接口的调用
+  check(list.filter((c) => c.pluginId === "CapacitorHttp").length === 1, "测试连接发了一个请求，走的是原生网络通道", list.map((c) => `${c.pluginId}.${c.methodName}`));
+  check(request.url === "https://open.bigmodel.cn/api/paas/v4/chat/completions" && request.method === "POST", "地址和方法", { url: request.url, method: request.method });
+  check(request.headers?.Authorization === "Bearer test-key" && request.headers?.["Content-Type"] === "application/json", "带上了 Key", request.headers);
+  check(typeof request.data === "string", "请求体是文字", typeof request.data);
+  const body = (() => {
+    try {
+      return JSON.parse(request.data);
+    } catch {
+      return null;
+    }
+  })();
+  check(body?.model === "glm-5.3-flash" && body.stream === false && body.messages?.[0]?.content?.[1]?.type === "image_url", "识图模型的请求：带测试图、不走流式", body?.model);
+  check(request.readTimeout === 40_000 && request.connectTimeout === 30_000 && request.responseType === "text", "超时设置", { read: request.readTimeout, connect: request.connectTimeout });
+  check(network.slice(networkBefore).every((url) => !url.includes("bigmodel.cn")), "浏览器没有直接去请求模型接口，不会被跨域拦下", network.slice(networkBefore));
+  await shot("07-native-ai-settings");
+});
+
+await step("助手：模型自己调工具（经原生通道）", async () => {
+  const now = new Date();
+  const month = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+  const today = `${month}-${String(now.getDate()).padStart(2, "0")}`;
+  // 模型接口这三轮的回复：先要查账，再要记账，最后给出回答
+  await page.evaluate(
+    ([start, end]) => {
+      const tc = window.__native.toolCall;
+      window.__native.flags.chatScript = [
+        { content: null, reasoning_content: "先查一下账本", tool_calls: [tc("call_1", "query_ledger", { startDate: start, endDate: end })] },
+        { content: null, tool_calls: [tc("call_2", "add_transaction", { type: "expense", amount: 12.5, category: "交通", note: "地铁" })] },
+        { content: "这个月餐饮花得最多。地铁那 12.5 元我记下了，确认后保存。" },
+      ];
+    },
+    [`${month}-01`, today],
+  );
+  const before = (await calls()).length;
+  await assistant();
+  await say("这个月哪类花得最多？另外记一笔地铁 12.5");
+  await page.getByText("待确认的账目", { exact: true }).waitFor({ timeout: 30_000 });
+  await page.getByText(/这个月餐饮花得最多/).waitFor({ timeout: 30_000 });
+  const card = await page.getByText("待确认的账目", { exact: true }).locator("xpath=ancestor::div[contains(@class,'rounded-[20px]')][1]").innerText();
+  check(card.includes("地铁") && card.includes("12.50") && card.includes("交通"), "模型要记的账先进待确认", card);
+  const requests = (await calls()).slice(before).filter((c) => c.pluginId === "CapacitorHttp");
+  check(requests.length === 3, "三轮对话", requests.length);
+  const bodies = requests.map((c) => JSON.parse(c.options.data));
+  check(bodies.every((b) => b.tools?.length === 8 && b.stream === false), "每轮都带着八个工具的定义（最后一个是 remember）", bodies.map((b) => b.tools?.length));
+  check((bodies[0]?.tools ?? []).at(-1)?.function?.name === "remember", "模型可以自己调 remember 记下用户说过的事", (bodies[0]?.tools ?? []).map((t) => t.function?.name));
+  // 第二轮请求：先带上模型上一轮的调用请求，再带上工具返回的结果。接口要求的形状是嵌套的 function: { name, arguments }
+  const second = bodies[1]?.messages ?? [];
+  const sentCall = second.at(-2);
+  check(sentCall?.role === "assistant" && sentCall?.tool_calls?.[0]?.type === "function" && sentCall?.tool_calls?.[0]?.function?.name === "query_ledger" && !("name" in (sentCall?.tool_calls?.[0] ?? {})), "模型的调用请求按接口要求的格式带回下一轮", sentCall);
+  check(second.at(-1)?.role === "tool" && second.at(-1)?.tool_call_id === "call_1", "工具结果紧跟着那一次调用", second.at(-1));
+  const toolMessages = bodies[2]?.messages?.filter((m) => m.role === "tool") ?? [];
+  check(toolMessages.length === 2 && /expenseYuan/.test(String(toolMessages[0]?.content ?? "")) && /12\.50/.test(String(toolMessages[1]?.content ?? "")), "两轮工具查到的数据都交还给了模型", toolMessages.map((m) => String(m.content).slice(0, 60)));
+  check(requests.every((c) => c.options.headers?.Authorization === "Bearer test-key"), "每轮都带 Key");
+  // 每次对话之前，页面先把本机的数据读出来写进提示词，并带上之前聊过的内容
+  const first = bodies[0]?.messages ?? [];
+  const prompt = String(first[0]?.content ?? "");
+  // 这一段走查没有历史数据，所以提示词里不该有“过往的规律”那一节：没有的数据不列
+  check(prompt.includes("【今天的安排】") && prompt.includes("【身体】") && !prompt.includes("【过去 28 天里的规律】"), "发给模型的提示词里有本机的数据；没有数据的那部分不编", prompt.slice(0, 200));
+  check(first.slice(1, -1).map((m) => m.role).join() === "user,assistant", "带上了这一轮之前聊过的内容", first.map((m) => m.role));
+  await shot("08-native-agent-tools");
+  await page.getByRole("button", { name: "确认，保存 1 项" }).click();
+  await page.getByText(/已保存：1 笔账已写入账本/).waitFor();
+  check(true, "确认后写入账本");
+});
+
+await step("模型接口拒绝时退回本机规则", async () => {
+  await setFlags({ httpStatus: 401, chatScript: [{ content: "正常" }] });
+  await say("今天有什么安排");
+  await page.getByText("模型没连上，这一条是本地规则回答的").waitFor({ timeout: 30_000 });
+  check(true, "答案卡片如实说明是本地规则回答的");
+  await tab("设置");
+  await page.getByRole("button", { name: "测试连接" }).click();
+  await page.getByText("没有连上").waitFor({ timeout: 20_000 });
+  check((await bodyText()).includes("401"), "测试连接如实报告 401");
+  await shot("09-native-degraded");
+});
+
+await step("账单截图：读成一笔笔账，逐笔记进账本", async () => {
+  await setFlags({ httpStatus: 200 });
+  await assistant();
+  await page.evaluate(() => {
+    window.__native.flags.chatScript = [
+      {
+        content: JSON.stringify({
+          kind: "bill",
+          app: "支付宝",
+          summary: "一屏支付账单的交易记录",
+          bills: [
+            { date: "今天", time: "20:47", merchant: "缔美丝发艺", amount: -30, type: "expense", category: "其他", account: "支付宝" },
+            { date: "今天", time: "17:32", merchant: "新余市黄菊三津汤包", amount: -3, type: "expense", category: "餐饮", account: "支付宝" },
+            { merchant: "交易关闭的那笔", amount: 0 },
+          ],
+        }),
+      },
+    ];
+  });
+  const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+  await page.locator('input[type="file"]').setInputFiles({ name: "bill.png", mimeType: "image/png", buffer: Buffer.from(png, "base64") });
+  const title = page.getByText("账单截图里读到的账目");
+  await title.waitFor({ timeout: 30_000 });
+  const card = title.locator("xpath=ancestor::div[contains(@class,'rounded-[20px]')][1]");
+  const text = await card.innerText();
+  check(text.includes("缔美丝发艺") && text.includes("−30.00") && text.includes("新余市黄菊三津汤包") && text.includes("餐饮"), "商户、金额、分类都列出来了", text);
+  check(text.includes("记进账本（2 笔）"), "确认之前不写账本", text);
+  await shot("07b-native-bill");
+  await card.getByRole("button", { name: "记进账本（2 笔）" }).click();
+  await card.getByText("已记 2 笔账").waitFor({ timeout: 15_000 });
+  check(true, "卡片换成“已记几笔”");
+  await tab("记账");
+  await page.getByRole("button", { name: "编辑：缔美丝发艺" }).waitFor({ timeout: 15_000 });
+  const booked = (await page.locator("main:visible").innerText()).includes("新余市黄菊三津汤包");
+  check(booked, "两笔都进了账本");
+  await shot("07c-native-bill-booked");
+});
+
+await step("今天的建议：真实模型经原生通道排，确认后登记成系统提醒", async () => {
+  // 每日推荐跟几点有关。新开一页，把时间定在今天上午 10 点，这一步不跟着真实时间跑
+  const realPage = page;
+  const morning = new Date();
+  morning.setHours(10, 0, 0, 0);
+  const today = `${morning.getFullYear()}-${String(morning.getMonth() + 1).padStart(2, "0")}-${String(morning.getDate()).padStart(2, "0")}`;
+  const timed = await context.newPage();
+  timed.on("console", (message) => {
+    if (message.type() === "error") consoleErrors.push(message.text());
+  });
+  timed.on("pageerror", (err) => pageErrors.push(String(err)));
+  timed.on("request", (request) => network.push(request.url()));
+  await timed.clock.setFixedTime(morning);
+  page = timed;
+  await page.goto(BASE, { waitUntil: "networkidle" });
+  // 等原生桥接上（setNativeHttp 是在 setup 里设的）：没接上时模型请求会直接走浏览器，被跨域拦下，看起来就像“模型没连上”
+  await waitForCall("LocalNotifications", "schedule");
+
+  await tab("设置");
+  await page.getByRole("button", { name: "载入示例数据" }).click();
+  await page.getByText("示例数据已载入").waitFor();
+  await tab("今天");
+  const card = page.getByTestId("daily-plan");
+  await card.waitFor({ timeout: 30_000 });
+  // 第一版显示之后，才把第二版的回复装进假桥。20:30 这会儿今天还没有别的安排，不会被挪。
+  await page.evaluate((date) => {
+    window.__native.flags.chatScript = [{ content: JSON.stringify({ date, analysis: "晚上抽半小时把书桌收拾了。", dayFocus: "整理书桌", blocks: [{ start: "20:30", end: "21:00", category: "other", title: "整理书桌", remindBeforeMin: 10 }], todos: [], tips: [], adjustments: "" }) }];
+  }, today);
+
+  const before = (await calls()).length;
+  await card.getByRole("button", { name: "换一版" }).click();
+  await card.getByText("整理书桌", { exact: true }).waitFor({ timeout: 30_000 });
+  const text = await card.innerText();
+  check(text.includes("今天的建议") && text.includes("glm-5.3-flash 按你最近的记录排的") && text.includes("20:30") && /第 2 版/.test(text), "用的是模型排的那一版，并写明是哪个模型排的", text);
+  const requests = (await calls()).slice(before).filter((c) => c.pluginId === "CapacitorHttp");
+  check(requests.length === 1, "只请求了一次模型，走的是原生网络通道", requests.map((c) => `${c.pluginId}.${c.methodName}`));
+  const body = (() => {
+    try {
+      return JSON.parse(requests[0]?.options.data);
+    } catch {
+      return null;
+    }
+  })();
+  check(body?.stream === false && body?.tools === undefined, "排建议不带工具、不走流式", { stream: body?.stream, tools: body?.tools });
+  check(body?.messages?.at(-1)?.content === `请给出 ${today} 的安排建议。`, "请模型给今天的安排", body?.messages?.at(-1)?.content);
+  const prompt = String(body?.messages?.[0]?.content ?? "");
+  check(prompt.includes("只从下面“可以参考的事”里挑") && /1\. \[/.test(prompt) && /对应行程 ev_/.test(prompt), "发给模型的是本机按记录挑出来的事", prompt.slice(-600));
+  check(requests[0]?.options.headers?.Authorization === "Bearer test-key", "带着 Key");
+  await shot("10-native-daily-plan");
+
+  // 逐项过目后确认：这一条登记成系统提醒
+  await card.getByRole("button", { name: "看看安排" }).click();
+  const sheet = page.getByRole("dialog", { name: "今天的建议" });
+  await sheet.waitFor();
+  check((await sheet.innerText()).includes("确认后才会写入日程"), "过目的那一页写明确认后才写入");
+  const scheduled = count(await calls(), "LocalNotifications", "schedule");
+  await sheet.getByRole("button", { name: "确认，加入 1 项" }).click();
+  await page.getByText(/已加入日程/).waitFor({ timeout: 20_000 });
+  await waitForCall("LocalNotifications", "schedule", scheduled);
+  const oneShots = (last(await calls(), "LocalNotifications", "schedule")?.options.notifications ?? []).filter((n) => n.schedule?.at);
+  const desk = oneShots.find((n) => /整理书桌/.test(n.title ?? ""));
+  const expected = await page.evaluate(() => {
+    const day = new Date();
+    return new Date(day.getFullYear(), day.getMonth(), day.getDate(), 20, 20).getTime();
+  });
+  check(desk !== undefined, "确认之后，这条建议登记成了一条定时提醒", oneShots.map((n) => n.title));
+  check(desk !== undefined && Math.abs(new Date(desk.schedule.at).getTime() - expected) < 60_000, "提醒在开始前 10 分钟（20:20）", { at: desk?.schedule?.at });
+  await sheet.waitFor({ state: "detached" });
+  await card.waitFor({ state: "detached" });
+  await page.locator("main:visible").getByText("整理书桌").first().waitFor({ timeout: 20_000 });
+  check(true, "写进了今天的安排，卡片收起");
+
+  await page.close();
+  page = realPage;
+});
+
+await step("语音对话：点话筒说一句，听成文字、交给助手、把回答读出来", async () => {
+  await setFlags({
+    httpStatus: 200,
+    mic: "granted",
+    recording: false,
+    tts: "ready",
+    spoken: [],
+    transcript: { status: 200, text: JSON.stringify({ text: "记一笔午饭 20" }) },
+    // 这一圈里模型先要记一笔账，再说等你确认；读完回答回到空闲
+    chatScript: [
+      { content: null, tool_calls: [{ id: "voice_1", type: "function", function: { name: "add_transaction", arguments: JSON.stringify({ type: "expense", amount: 20, category: "餐饮", note: "午饭" }) } }] },
+      { content: "好，记一笔午饭 20 元，等你确认。" },
+    ],
+  });
+  await tab("设置");
+  const card = page.getByTestId("voice-settings");
+  await card.scrollIntoViewIfNeeded();
+  const text = await card.innerText();
+  check(/不经过输入法/.test(text) && /麦克风/.test(text) && /不存盘/.test(text), "设置里说明了语音对话怎么用、数据去哪", text.slice(0, 400));
+  check(/能读中文的语音引擎/.test(text), "读出语音引擎的状态", text.slice(0, 400));
+
+  // 试一下：录一小段 → 听成文字 → 读出来
+  const before = count(await calls(), "Voice", "transcribe");
+  await card.getByRole("button", { name: /试一下：说一句话/ }).click();
+  await waitForCall("Voice", "startRecording");
+  await page.evaluate(() => window.__native.finishSpeech("autospeech", 1800));
+  await card.getByText(/听到的是：记一笔午饭 20/).waitFor({ timeout: 20_000 });
+  await waitForCall("Voice", "transcribe", before);
+  const request = (await calls()).filter((c) => c.pluginId === "Voice" && c.methodName === "transcribe").at(-1)?.options ?? {};
+  check(request.url === "https://open.bigmodel.cn/api/paas/v4/audio/transcriptions" && request.model === "glm-asr-2512", "交给原生层的是听写接口和模型", request);
+  check(request.apiKey === "test-key" && request.fields?.stream === "false", "带着 Key 和 stream=false", request);
+  const spoken = await page.evaluate(() => window.__native.flags.spoken);
+  check(spoken.at(-1)?.includes("我听到你说的是：记一笔午饭 20"), "听到的文字用手机自带的语音引擎读了一遍", spoken);
+  await shot("11-native-voice-settings");
+
+  // 回到助手页：点话筒说一句，走完整的一圈
+  await assistant();
+  const mic = page.getByTestId("voice-mic");
+  await mic.waitFor();
+  const chats = count(await calls(), "CapacitorHttp", "request");
+  await mic.click();
+  await waitForCall("Voice", "startRecording");
+  await page.getByText("正在听…说完停一下就发出去").waitFor({ timeout: 10_000 });
+  check(true, "点话筒之后开始听，状态栏说明说完停一下就发出去");
+  await page.evaluate(() => window.__native.voiceLevel(0.8));
+  await page.evaluate(() => window.__native.finishSpeech("autospeech", 1600));
+  await page.getByText("好，记一笔午饭 20 元，等你确认。").waitFor({ timeout: 30_000 });
+  check(true, "听到的话交给了助手，回答出现在对话里");
+  await waitForCall("CapacitorHttp", "request", chats);
+  const spokenAfter = await page.evaluate(() => window.__native.flags.spoken);
+  check(spokenAfter.at(-1)?.includes("记一笔午饭 20 元"), "回答也读了出来", spokenAfter.at(-1));
+  await page.evaluate(() => window.__native.speechDone("done"));
+  await page.getByRole("button", { name: "语音说一句话" }).waitFor({ timeout: 10_000 });
+  check(true, "读完自动回到空闲，话筒又变回可以再点");
+  await shot("12-native-voice-chat");
+
+  // 说完的话落到了账本的待确认卡片上
+  const actions = page.getByText("待确认的账目", { exact: true });
+  await actions.waitFor({ timeout: 20_000 });
+  check((await actions.locator("xpath=ancestor::div[contains(@class,'rounded-[20px]')][1]").innerText()).includes("午饭"), "语音说的账成了待确认的一笔");
+
+  // 连续对话：先点话筒把那条状态栏叫出来，打开“连续对话”，之后读完自动接着听
+  await setFlags({
+    transcript: { status: 200, text: JSON.stringify({ text: "今天有什么安排" }) },
+    chatScript: [{ content: "今天有两件事，都在下午。" }, { content: "正常" }],
+  });
+  const listening = count(await calls(), "Voice", "startRecording");
+  await page.getByTestId("voice-mic").click();
+  await waitForCall("Voice", "startRecording", listening);
+  await page.getByTestId("voice-bar").getByRole("button", { name: "连续对话" }).click();
+  await page.getByTestId("voice-bar").getByRole("button", { name: "连续对话" }).getAttribute("aria-pressed").then((pressed) => check(pressed === "true", "打开了连续对话"));
+  await page.getByText(/正在听…/).waitFor({ timeout: 10_000 });
+  await page.evaluate(() => window.__native.finishSpeech("autospeech", 1200));
+  await page.getByText("今天有两件事，都在下午。").waitFor({ timeout: 30_000 });
+  await page.evaluate(() => window.__native.speechDone("done"));
+  // 读完接着听下一句（先等它真的开始听了，再模拟“没听到人说话”）
+  await waitForCall("Voice", "startRecording", listening + 1);
+  await page.getByText(/正在听…/).waitFor({ timeout: 10_000 });
+  check(true, "连续对话：回答读完后自动接着听");
+  await page.evaluate(() => window.__native.finishSpeech("nospeech", 0));
+  await page.getByText(/没听到你说话/).waitFor({ timeout: 10_000 });
+  check(true, "一直没听到人说话就说一声停下，不再空转");
+  await shot("13-native-voice-continuous");
+
+  // 结束语音对话
+  await page.getByTestId("voice-bar").getByRole("button", { name: "结束" }).click();
+  await page.getByTestId("voice-bar").waitFor({ state: "detached", timeout: 10_000 });
+  check(true, "点“结束”之后语音那条收起来了");
+
+  // 麦克风没给：点话筒时说清楚去哪儿开
+  await setFlags({ mic: "prompt" });
+  await page.getByTestId("voice-mic").click();
+  await page.getByText(/要用麦克风|允许“麦克风”/).waitFor({ timeout: 10_000 });
+  check(true, "没有麦克风权限时说明去哪儿允许");
+});
+
+await step("语音对话：没填 Key 也能说，用安装包里带的离线识别", async () => {
+  // 这台假手机像国行机：没有系统自带的识别；模型也不用了（只用本机的规则）
+  await setFlags({ mic: "granted", recognizer: false, offline: true, offlineReady: false, offlineFail: null, recordingOffline: false, offlineFallbacks: 0, spoken: [], heard: ["记 一笔", "午饭 二十 块"] });
+  await tab("设置");
+  await page.locator("select").filter({ has: page.locator("option[value='demo']") }).first().selectOption("demo");
+  await page.getByRole("button", { name: "保存并测试连接" }).click();
+  await page.getByRole("button", { name: "保存并测试连接" }).waitFor({ state: "detached", timeout: 20_000 });
+
+  // 设置里：说得出三条路、这台手机有没有系统识别、离线引擎能不能加载
+  const card = page.getByTestId("voice-settings");
+  await card.scrollIntoViewIfNeeded();
+  const text = await card.innerText();
+  check(/内置的离线识别/.test(text) && /不用 Key/.test(text), "设置里说明了内置的离线识别，不用 Key", text.slice(0, 500));
+  check(/没有系统自带的语音识别/.test(text), "这台手机没有系统识别时照实说", text.slice(0, 500));
+  check((await card.locator("select").inputValue()) === "auto", "听写方式默认是自动");
+  const warms = count(await calls(), "Voice", "warmOffline");
+  await card.getByRole("button", { name: "加载一下" }).click();
+  await waitForCall("Voice", "warmOffline", warms);
+  await card.getByText(/已加载好/).waitFor({ timeout: 10_000 });
+  check(true, "可以提前把离线引擎加载好");
+  await shot("14-native-voice-offline-settings");
+
+  // 助手页：没接模型也有话筒；点一下，原生层用离线引擎边录边认
+  await assistant();
+  await page.getByText("现在由本机的规则理解你的话").waitFor({ timeout: 20_000 });
+  const mic = page.getByTestId("voice-mic");
+  await mic.waitFor({ timeout: 10_000 });
+  check(true, "没填 Key 时输入框旁边也有话筒");
+  const started = count(await calls(), "Voice", "startRecording");
+  const transcribes = count(await calls(), "Voice", "transcribe");
+  const speaks = count(await calls(), "Voice", "speak");
+  await mic.click();
+  await waitForCall("Voice", "startRecording", started);
+  const options = (await calls()).filter((c) => c.pluginId === "Voice" && c.methodName === "startRecording").at(-1)?.options ?? {};
+  check(options.offline === true, "这次录音交给离线引擎认，不发给任何接口", options);
+  await page.getByText("正在听…说完停一下就发出去").waitFor({ timeout: 10_000 });
+  await page.evaluate(() => window.__native.recordingPartial(["记 一笔"]));
+  await page.getByTestId("voice-bar").getByText("记一笔").waitFor({ timeout: 10_000 });
+  await page.evaluate(() => window.__native.recordingPartial(["记 一笔", "午饭 二十 块"]));
+  await page.getByTestId("voice-bar").getByText("记一笔，午饭二十块").waitFor({ timeout: 10_000 });
+  check(true, "边说边把认出来的字露出来：去掉词间的空格、段间补逗号");
+  await shot("15-native-voice-offline-listening");
+  await page.evaluate(() => window.__native.finishSpeech("autospeech", 2000));
+  // 前一步还留着一张待确认的卡片，这里认最新的那一张
+  await page.getByText("待确认的账目", { exact: true }).last().waitFor({ timeout: 20_000 });
+  check(count(await calls(), "Voice", "transcribe") === transcribes, "离线识别的文字直接交给助手，没有去调听写接口");
+  const pending = await page.getByText("待确认的账目", { exact: true }).last().locator("xpath=ancestor::div[contains(@class,'rounded-[20px]')][1]").innerText();
+  check(/午饭/.test(pending) && /20/.test(pending), "说出来的“记一笔，午饭二十块”成了待确认的一笔", pending);
+  await waitForCall("Voice", "speak", speaks);
+  await page.evaluate(() => window.__native.speechDone("done"));
+  await page.getByRole("button", { name: "语音说一句话" }).waitFor({ timeout: 10_000 });
+  check(true, "本机规则的回答也读了出来，读完回到空闲");
+
+  // 离线引擎在这台手机上加载不了：把原因说出来，不卡住
+  await setFlags({ offlineFail: "内置的识别引擎加载不了：走查里故意让它失败" });
+  const again = count(await calls(), "Voice", "startRecording");
+  await mic.click();
+  await waitForCall("Voice", "startRecording", again);
+  await page.getByText(/正在听/).waitFor({ timeout: 10_000 });
+  await page.evaluate(() => window.__native.finishSpeech("autospeech", 1500));
+  await page.getByText(/内置的识别引擎加载不了/).waitFor({ timeout: 10_000 });
+  check(true, "引擎加载不了时把原因告诉用户");
+  await page.getByRole("button", { name: "语音说一句话" }).waitFor({ timeout: 10_000 });
+
+  // 这台手机有系统自带的识别时，自动用它（不用 Key）；说完文字从 systemResult 来
+  await setFlags({ offlineFail: null, recognizer: true });
+  await tab("设置");
+  await card.getByText(/有系统自带的语音识别/).waitFor({ timeout: 10_000 });
+  await assistant();
+  const listens = count(await calls(), "Voice", "startSystemListening");
+  const systemSpeaks = count(await calls(), "Voice", "speak");
+  await mic.click();
+  await waitForCall("Voice", "startSystemListening", listens);
+  await page.getByText(/正在听/).waitFor({ timeout: 10_000 });
+  await page.evaluate(() => window.__native.systemPartial("这个月"));
+  await page.evaluate(() => window.__native.systemResult("这个月花了多少"));
+  await waitForCall("Voice", "speak", systemSpeaks);
+  check(true, "有系统识别时自动用它，不用 Key");
+  await page.evaluate(() => window.__native.speechDone("done"));
+  await page.getByRole("button", { name: "语音说一句话" }).waitFor({ timeout: 10_000 });
+
+  // 又接上模型，可它不做听写（404）：手里那段录音改交给离线引擎，用户不用再说一遍
+  await setFlags({ recognizer: false, transcript: { status: 404, text: "" } });
+  await tab("设置");
+  await page.locator("select").filter({ has: page.locator("option[value='demo']") }).first().selectOption("auto");
+  await page.getByRole("button", { name: "保存并测试连接" }).click();
+  await page.getByText("连接正常").waitFor({ timeout: 20_000 });
+  await assistant();
+  await page.getByText(/已连接/).waitFor({ timeout: 20_000 });
+  const turns = count(await calls(), "Voice", "startRecording");
+  const fallbacks = count(await calls(), "Voice", "transcribeOffline");
+  const http = count(await calls(), "CapacitorHttp", "request");
+  await mic.click();
+  await waitForCall("Voice", "startRecording", turns);
+  await page.getByText(/正在听/).waitFor({ timeout: 10_000 });
+  await page.evaluate(() => window.__native.finishSpeech("autospeech", 1600));
+  await waitForCall("Voice", "transcribeOffline", fallbacks);
+  await waitForCall("CapacitorHttp", "request", http);
+  await page.evaluate(() => window.__native.speechDone("done"));
+  await page.getByRole("button", { name: "语音说一句话" }).waitFor({ timeout: 20_000 });
+  check(count(await calls(), "Voice", "startRecording") === turns + 1, "模型接口不支持听写时，同一段录音改用离线引擎认，没有让用户再说一遍");
+  await shot("16-native-voice-fallback");
+});
+
+await step("全程没有控制台报错", async () => {
+  check(consoleErrors.length === 0, "console.error 为零", consoleErrors.slice(0, 5));
+  check(pageErrors.length === 0, "未捕获的页面异常为零", pageErrors.slice(0, 5));
+  const names = (await calls()).map((c) => `${c.pluginId}.${c.methodName}`);
+  check(!names.includes("LocalNotifications.cancelAll"), "全程没有用过 cancelAll（它会连临时提醒一起取消）");
+  check(!names.some((name) => /^(NotificationWatch|FloatingBall)\./.test(name)), "页面没有调用已移除的通知监听和悬浮窗插件");
+  check(network.every((url) => !url.includes("bigmodel.cn")), "全程没有从浏览器直接请求模型接口", network.filter((url) => url.includes("bigmodel.cn")));
+});
+
+await browser.close();
+console.log(`\n通过 ${passed} 项，失败 ${failed} 项。截图在 ${OUT}`);
+process.exit(failed ? 1 : 0);

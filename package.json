@@ -1,0 +1,56 @@
+{
+  "name": "life-assistant",
+  "version": "0.8.4",
+  "private": true,
+  "type": "module",
+  "description": "拾光 · 个人生活助手：AI 对话助手、排程与提醒、记账、健康截图识图、每日总结。数据全部存在本机",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/waiwai304/shiguang.git"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "test": "node --disable-warning=ExperimentalWarning --import tsx scripts/test-core.ts",
+    "check": "npm run typecheck && npm test",
+    "walkthrough": "node scripts/walkthrough.mjs",
+    "walkthrough:native": "node scripts/walkthrough-native.mjs",
+    "icons": "node scripts/make-icons.mjs",
+    "shots": "node scripts/readme-shots.mjs",
+    "model": "node scripts/fetch-model.mjs",
+    "android:sync": "npm run build && cap sync android",
+    "apk": "node scripts/build-apk.mjs"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^9.1.0",
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/node": "^24.19.4",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "playwright-core": "^1.65.2",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.1"
+  },
+  "dependencies": {
+    "@capacitor/android": "^9.1.0",
+    "@capacitor/app": "^9.0.2",
+    "@capacitor/core": "^9.1.0",
+    "@capacitor/filesystem": "^9.0.0",
+    "@capacitor/ios": "^9.1.1",
+    "@capacitor/local-notifications": "^9.0.0",
+    "@capacitor/share": "^9.0.2",
+    "@tanstack/react-query": "^5.108.5",
+    "lucide-react": "^1.88.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "tsx": "^4.23.15",
+    "zod": "^4.6.7"
+  }
+}

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 启动和切换时垫在页面底下的颜色，和浅色主题的页面底色一致（白色）。系统开了深色模式时用 values-night 里的深色 -->
+    <color name="paper">#FFFFFF</color>
+</resources>

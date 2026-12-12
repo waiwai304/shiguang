@@ -1,0 +1,593 @@
+// AI 助手里的结果卡片：一段回答、计划草案、待确认的账目与日程、截图识别结果、通知里提取的事项。
+import { useEffect, useState } from "react";
+import { Check, RefreshCw, Sparkles, Wallet } from "lucide-react";
+import { api } from "../api";
+import { useCommitActions, useConfirmPlan, useSaveRecords } from "../hooks";
+import { LEDGER_COLORS, categoryLabel, categoryMeta, fmtDateCN, fmtMinutes, formatHealthRecord, relativeDateLabel, todayLocal, toMinutes, type AiMode, type EventItem, type InboxItem, type PlanDraft, type ProposedAction, type UploadRef, type VisionResult } from "../shared";
+import { toast, Button, Card, CategoryTag, CheckCircle, Note, ThinkingDots } from "./ui";
+import { PendingItem } from "./InboxSheet";
+
+/** 这条结果是本地规则给的还是真实模型给的 */
+export function ModeTag({ mode }: { mode?: AiMode }) {
+  if (!mode) return null;
+  return (
+    <span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${mode === "demo" ? "bg-warn-soft text-warn-ink" : "bg-paper-deep text-ink-soft"}`}>
+      {mode === "demo" ? "本地规则" : "真实模型"}
+    </span>
+  );
+}
+
+function Reasoning({ text }: { text?: string }) {
+  if (!text) return null;
+  return (
+    <details className="mt-3 rounded-[12px] bg-paper px-3.5 py-2.5 text-[12px] leading-relaxed text-ink-faint">
+      <summary className="cursor-pointer select-none text-ink-soft">模型的思考过程</summary>
+      <p className="mt-1.5 line-clamp-[8]">{text}</p>
+    </details>
+  );
+}
+
+// ───────────── 一段回答 ─────────────
+
+export function AnswerCard({ answer, mode, degraded, reasoning, context }: { answer: string; mode?: AiMode; degraded?: string; reasoning?: string; context?: string }) {
+  return (
+    <Card className="reply-bubble glass-surface px-4 py-3.5">
+      <p className="whitespace-pre-wrap text-[14px] leading-relaxed text-ink">{answer}</p>
+      {(degraded || mode || context) && (
+        <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1">
+          {degraded && <span className="text-[11px] leading-snug text-warn">模型没连上，这一条是本地规则回答的</span>}
+          <ModeTag mode={mode} />
+          {/* 回答之前读了本机的哪些数据，照实告诉用户 */}
+          {context && <span className="text-[11px] leading-snug text-ink-faint">参考了：{context}</span>}
+        </div>
+      )}
+      <Reasoning text={reasoning} />
+    </Card>
+  );
+}
+
+// ───────────── 计划草案 ─────────────
+
+export interface PlanCardProps {
+  plan: PlanDraft;
+  reasoning?: string;
+  mode?: AiMode;
+  degraded?: string;
+  working: boolean;
+  status?: string;
+  /** 卡片的标题；对话里叫“计划草案”，今天页的每日推荐叫“今天的建议” */
+  title?: string;
+  /** 这份建议来自哪里、确认后由谁收尾：每日推荐确认后今天页的卡片要收起来 */
+  source?: "plan" | "daily";
+  onConfirmed?: (events: EventItem[]) => void;
+  onRegenerate: () => void;
+  onDiscard: () => void;
+}
+
+export function PlanCard({ plan, reasoning, mode, degraded, working, status, title = "计划草案", source = "plan", onConfirmed, onRegenerate, onDiscard }: PlanCardProps) {
+  // 默认全部保留，确认前可以把不想做的去掉。有时间块的序号排在前面，不限时间的待办接在后面
+  const [kept, setKept] = useState<boolean[]>([]);
+  const [phase, setPhase] = useState<"ready" | "saving" | "confirmed">("ready");
+  const confirmPlan = useConfirmPlan();
+  const [events, setEvents] = useState<EventItem[]>([]);
+  const [dropped, setDropped] = useState<string[]>([]);
+  const [onlyTodos, setOnlyTodos] = useState(false);
+
+  if (working || !plan) {
+    return (
+      <Card className="flex items-center gap-3 px-4 py-4">
+        <span className="grid size-9 shrink-0 place-items-center rounded-full bg-accent/10 text-accent">
+          <Sparkles className="size-[18px]" />
+        </span>
+        <ThinkingDots label={status ?? "正在安排"} />
+      </Card>
+    );
+  }
+
+  const todos = plan.todos ?? [];
+  const isKept = (i: number) => kept[i] ?? true;
+  const chosenBlocks = plan.blocks.filter((_, i) => isKept(i));
+  const chosenTodos = todos.filter((_, j) => isKept(plan.blocks.length + j));
+  const chosenCount = chosenBlocks.length + chosenTodos.length;
+  const toggleKept = (i: number) => setKept(Array.from({ length: plan.blocks.length + todos.length }, (_, j) => (j === i ? !isKept(j) : isKept(j))));
+  /** 这份建议里每一项的去向：助手据此越用越贴合这个人的口味。记不下来也不影响用户 */
+  const noteTaste = (keep: (i: number) => boolean) => {
+    void api.recordPlanFeedback(
+      source,
+      [...plan.blocks.map((b, i) => ({ category: b.category, start: b.start, kept: keep(i) })), ...todos.map((t, j) => ({ category: t.category, kept: keep(plan.blocks.length + j) }))],
+    );
+  };
+  const confirm = async () => {
+    if (!chosenCount) return toast("至少保留一项", "error");
+    setPhase("saving");
+    try {
+      const res = await confirmPlan.mutateAsync({ ...plan, blocks: chosenBlocks, todos: chosenTodos });
+      setEvents(res.events);
+      setDropped(res.dropped);
+      setOnlyTodos(chosenBlocks.length === 0);
+      setPhase("confirmed");
+      noteTaste(isKept);
+      toast(chosenBlocks.length ? "已加入日程，提醒也设好了" : "已加入待办，没做完会一直留着", "success");
+      onConfirmed?.(res.events);
+    } catch (err) {
+      setPhase("ready");
+      toast(err instanceof Error ? err.message : "没能加入日程", "error");
+    }
+  };
+  // “重新生成”和“不要了”都等于这份建议他不要：一样记下来
+  const regenerate = () => {
+    noteTaste(() => false);
+    onRegenerate();
+  };
+  const discard = () => {
+    noteTaste(() => false);
+    onDiscard();
+  };
+  const rescheduled = events.filter((e) => chosenBlocks.some((b) => b.eventId && b.eventId === e.id)).length;
+
+  if (phase === "confirmed") {
+    return (
+      <Card className="px-4 py-4">
+        <Note tone={degraded ? "warn" : "info"} icon={<Check />}>
+          <div className="font-medium text-ink">
+            {events.length} 项已加入 {relativeDateLabel(plan.date, todayLocal())}
+            {onlyTodos ? "的待办" : "的日程"}
+            {rescheduled > 0 && <span className="text-ink-soft">（其中 {rescheduled} 项是之前留下的，已经给它定上今天的时间）</span>}
+          </div>
+          <div className="mt-0.5">{events.map((e) => (e.untimed ? `${e.title}（不限时间）` : `${e.start} ${e.title}`)).join("；")}。</div>
+          {dropped.length > 0 && <div className="mt-1.5 text-warn">「{dropped.join("」「")}」这一天放不下了，没有建出来。</div>}
+        </Note>
+      </Card>
+    );
+  }
+
+  return (
+    <Card className="px-4 py-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="grid size-9 place-items-center rounded-full bg-accent/10 text-accent">
+          <Sparkles className="size-[18px]" />
+        </span>
+        <div className="min-w-0 flex-1">
+          <div className="font-display text-[16px] font-semibold">{title}</div>
+          <div className="text-[12px] text-ink-faint">{relativeDateLabel(plan.date, todayLocal())} · 确认后才会写入日程</div>
+        </div>
+        <ModeTag mode={mode} />
+      </div>
+
+      {plan.analysis && <p className="mt-3.5 text-[14px] leading-relaxed text-ink">{plan.analysis}</p>}
+      {plan.dayFocus && (
+        <div className="mt-2.5 flex items-baseline gap-2 text-[13px]">
+          <span className="shrink-0 font-medium text-accent">重点</span>
+          <span className="text-ink-soft">{plan.dayFocus}</span>
+        </div>
+      )}
+
+      {plan.blocks.length > 0 && (
+        <div className="mt-3.5 divide-y divide-line/70 rounded-[14px] border border-line bg-paper/60 px-3">
+          {plan.blocks.map((block, i) => {
+            const meta = categoryMeta(block.category);
+            const on = isKept(i);
+            return (
+              <div key={`${block.start}-${i}`} className={`flex items-center gap-3 py-2.5 transition-opacity ${on ? "" : "opacity-40"}`}>
+                <CheckCircle checked={on} size={22} onToggle={() => toggleKept(i)} />
+                <div className="w-[96px] shrink-0 whitespace-nowrap font-num text-[15px] leading-tight">
+                  {block.start}
+                  <span className="text-[12px] text-ink-faint"> – {block.end}</span>
+                </div>
+                <div className="w-[3px] self-stretch rounded-full" style={{ background: meta.color }} />
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-[15px]">{block.title}</div>
+                  <div className="text-[11px] text-ink-faint">
+                    {categoryLabel(block.category)} · {fmtMinutes(toMinutes(block.end) - toMinutes(block.start))} · {block.remindBeforeMin === 0 ? "开始时提醒" : `提前 ${block.remindBeforeMin} 分钟提醒`}
+                    {block.eventId && <span className="text-warn-ink"> · 之前留下的</span>}
+                  </div>
+                  {block.note && <div className="mt-0.5 line-clamp-2 text-[12px] leading-relaxed text-ink-soft">{block.note}</div>}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {todos.length > 0 && (
+        <div className={`${plan.blocks.length > 0 ? "mt-2.5" : "mt-3.5"} divide-y divide-line/70 rounded-[14px] border border-line bg-paper/60 px-3`} data-testid="plan-todos">
+          {todos.map((todo, j) => {
+            const meta = categoryMeta(todo.category);
+            const on = isKept(plan.blocks.length + j);
+            return (
+              <div key={`${todo.title}-${j}`} className={`flex items-center gap-3 py-2.5 transition-opacity ${on ? "" : "opacity-40"}`}>
+                <CheckCircle checked={on} size={22} onToggle={() => toggleKept(plan.blocks.length + j)} />
+                <div className="w-[96px] shrink-0 whitespace-nowrap text-[13px] leading-tight text-ink-soft">
+                  待办
+                  <span className="text-[12px] text-ink-faint"> · 不限时间</span>
+                </div>
+                <div className="w-[3px] self-stretch rounded-full" style={{ background: meta.color }} />
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-[15px]">{todo.title}</div>
+                  <div className="text-[11px] text-ink-faint">{categoryLabel(todo.category)} · 不提醒，没做完会一直留着</div>
+                  {todo.note && <div className="mt-0.5 line-clamp-2 text-[12px] leading-relaxed text-ink-soft">{todo.note}</div>}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {plan.blocks.length === 0 && todos.length === 0 && (
+        <p className="mt-3.5 rounded-[14px] border border-dashed border-line px-4 py-3 text-[13px] leading-relaxed text-ink-soft">这次没有排出具体的事情。换一种说法试试，比如写清楚要做什么；说了时间的会排进时间表，没说时间的记成待办。</p>
+      )}
+
+      {plan.tips.length > 0 && (
+        <ul className="mt-3.5 space-y-1.5">
+          {plan.tips.map((tip) => (
+            <li key={tip} className="flex gap-2 text-[13px] leading-relaxed text-ink-soft">
+              <span className="mt-[9px] size-1 shrink-0 rounded-full bg-accent" />
+              {tip}
+            </li>
+          ))}
+        </ul>
+      )}
+      {plan.adjustments && <p className="mt-2.5 text-[12px] leading-relaxed text-ink-faint">身体数据：{plan.adjustments}</p>}
+
+      {degraded && (
+        <div className="mt-3">
+          <Note tone="warn">真实模型调用失败，这一份是本地规则排的：{degraded}</Note>
+        </div>
+      )}
+
+      <Reasoning text={reasoning} />
+
+      <div className="mt-4 flex gap-2">
+        <Button variant="accent" className="flex-1 whitespace-nowrap px-3" onClick={confirm} loading={phase === "saving"} disabled={!chosenCount}>
+          确认，加入 {chosenCount} 项
+        </Button>
+        <Button variant="outline" className="shrink-0 px-3.5" onClick={regenerate} aria-label="重新生成">
+          <RefreshCw className="size-4" />
+        </Button>
+        <Button variant="ghost" className="shrink-0 whitespace-nowrap px-3" onClick={discard}>
+          不要了
+        </Button>
+      </div>
+    </Card>
+  );
+}
+
+// ───────────── 待确认的账目与日程 ─────────────
+
+type ActionRow =
+  | { kind: "transaction"; amount: string; expense: boolean; title: string; sub: string; color: string }
+  | { kind: "event"; when: string; timed: boolean; title: string; sub: string; color: string };
+
+function describeAction(action: ProposedAction, today: string): ActionRow {
+  if (action.kind === "transaction") {
+    const t = action.input;
+    return {
+      kind: "transaction",
+      amount: t.amount.toFixed(2),
+      expense: t.type === "expense",
+      title: t.note && t.note !== t.category ? t.note : t.category,
+      sub: [t.type === "expense" ? "支出" : "收入", t.category, t.account, relativeDateLabel(t.date ?? today, today)].filter(Boolean).join(" · "),
+      color: LEDGER_COLORS[t.category] ?? LEDGER_COLORS.其他,
+    };
+  }
+  const e = action.input;
+  const timed = !e.untimed;
+  return {
+    kind: "event",
+    when: timed ? `${e.start} – ${e.end}` : "不限时间",
+    timed,
+    title: e.title,
+    sub: [relativeDateLabel(e.date, today), categoryLabel(e.category), timed ? "" : "待办，不提醒", e.note].filter(Boolean).join(" · "),
+    color: categoryMeta(e.category).color,
+  };
+}
+
+export function ActionsCard({ actions, mode, degraded, saved, onDiscard }: { actions: ProposedAction[]; mode?: AiMode; degraded?: string; /** 在对话里说“确认”之后，父组件告诉我们已经写进去了 */ saved?: { events: number; transactions: number; timed: boolean }; onDiscard: () => void }) {
+  const commit = useCommitActions();
+  const [kept, setKept] = useState<boolean[]>([]);
+  const [phase, setPhase] = useState<"ready" | "saving" | "done">(saved ? "done" : "ready");
+  const [counts, setCounts] = useState(saved ?? { events: 0, transactions: 0, timed: false });
+
+  // 用户在对话里说“确认”：这一批由对话那边写进去了，卡片跟着换成“已保存”
+  useEffect(() => {
+    if (!saved) return;
+    setPhase("done");
+    setCounts(saved);
+  }, [saved]);
+
+  const isKept = (i: number) => kept[i] ?? true;
+  const chosen = actions.filter((_, i) => isKept(i));
+  const hasTransaction = actions.some((a) => a.kind === "transaction");
+  const hasEvent = actions.some((a) => a.kind === "event");
+  const title = hasTransaction && hasEvent ? "待确认的操作" : hasTransaction ? "待确认的账目" : "待确认的日程";
+  // 只有有钟点的行程才会设提醒；不限时间的待办不会
+  const hasTimed = chosen.some((a) => a.kind === "event" && !a.input.untimed);
+
+  const confirm = async () => {
+    if (!chosen.length) return toast("至少保留一项", "error");
+    setPhase("saving");
+    try {
+      const res = await commit.mutateAsync(chosen);
+      setCounts({ events: res.events.length, transactions: res.transactions.length, timed: hasTimed });
+      setPhase("done");
+      toast([res.transactions.length ? `记了 ${res.transactions.length} 笔账` : "", res.events.length ? `加了 ${res.events.length} 项日程` : ""].filter(Boolean).join("，"), "success");
+    } catch (err) {
+      setPhase("ready");
+      toast(err instanceof Error ? err.message : "没能保存", "error");
+    }
+  };
+
+  if (phase === "done") {
+    return (
+      <Card className="px-4 py-4">
+        <Note tone={degraded ? "warn" : "info"} icon={<Check />}>
+          <span className="font-medium text-ink">已保存：</span>
+          {[counts.transactions ? `${counts.transactions} 笔账已写入账本` : "", counts.events ? `${counts.events} 项日程已加入` : "", counts.events && counts.timed ? "提醒也设好了" : ""].filter(Boolean).join("，")}。
+        </Note>
+      </Card>
+    );
+  }
+
+  return (
+    <Card className="px-4 py-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="grid size-9 place-items-center rounded-full bg-accent/10 text-accent">
+          <Check className="size-[18px]" />
+        </span>
+        <div className="min-w-0 flex-1">
+          <div className="font-display text-[16px] font-semibold">{title}</div>
+          <div className="text-[12px] text-ink-faint">确认后才会保存，现在还没有写入</div>
+        </div>
+        <ModeTag mode={mode} />
+      </div>
+
+      <div className="mt-3 divide-y divide-line/70 rounded-[14px] border border-line bg-paper/60 px-3">
+        {actions.map((action, i) => {
+          const row = describeAction(action, todayLocal());
+          const on = isKept(i);
+          return (
+            <div key={`${row.kind}-${i}`} className={`flex items-center gap-3 py-2.5 transition-opacity ${on ? "" : "opacity-40"}`}>
+              <CheckCircle checked={on} size={22} onToggle={() => setKept(actions.map((_, j) => (j === i ? !isKept(j) : isKept(j))))} />
+              {row.kind === "transaction" ? (
+                <>
+                  <div className="flex w-[96px] shrink-0 items-center gap-1.5 font-num text-[17px] leading-tight" style={{ color: row.expense ? "var(--color-ink)" : "var(--color-good)" }}>
+                    <span className="size-2 shrink-0 rounded-full" style={{ background: row.color }} />
+                    {row.expense ? "−" : "+"}
+                    {row.amount}
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-[15px]">{row.title}</div>
+                    <div className="truncate text-[11px] text-ink-faint">{row.sub}</div>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="w-[96px] shrink-0 whitespace-nowrap font-num text-[15px] leading-tight">
+                    {row.when}
+                  </div>
+                  <div className="w-[3px] self-stretch rounded-full" style={{ background: row.color }} />
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-[15px]">{row.title}</div>
+                    <div className="truncate text-[11px] text-ink-faint">{row.sub}</div>
+                  </div>
+                </>
+              )}
+            </div>
+          );
+        })}
+      </div>
+
+      {degraded && (
+        <div className="mt-3">
+          <Note tone="warn">真实模型没连上，这些是本地规则理解出来的：{degraded}</Note>
+        </div>
+      )}
+
+      <div className="mt-4 flex gap-2">
+        <Button variant="accent" className="flex-1 whitespace-nowrap px-3" onClick={confirm} loading={phase === "saving"} disabled={!chosen.length}>
+          确认，保存 {chosen.length} 项
+        </Button>
+        <Button variant="ghost" className="shrink-0 whitespace-nowrap px-3" onClick={onDiscard}>
+          不要了
+        </Button>
+      </div>
+    </Card>
+  );
+}
+
+// ───────────── 截图识别 ─────────────
+
+export interface VisionCardProps {
+  uploads: UploadRef[];
+  result?: VisionResult;
+  mode?: AiMode;
+  degraded?: string;
+  working: boolean;
+  onDiscard: () => void;
+}
+
+export function VisionCard({ uploads, result, mode, degraded, working, onDiscard }: VisionCardProps) {
+  const save = useSaveRecords();
+  const commit = useCommitActions();
+  const [phase, setPhase] = useState<"ready" | "saving" | "saved">("ready");
+  const [savedText, setSavedText] = useState("");
+  const [kept, setKept] = useState<boolean[]>([]);
+  const date = result?.date ?? todayLocal();
+  const demo = mode === "demo";
+  const bills = result?.bills ?? [];
+  const isBill = bills.length > 0;
+  const chosenBills = bills.filter((_, i) => kept[i] ?? true);
+
+  const saveAll = async () => {
+    if (!result) return;
+    setPhase("saving");
+    try {
+      // 账单截图：逐条写成账本里的流水，或者先勾掉不想记的
+      if (isBill) {
+        if (!chosenBills.length) {
+          setPhase("ready");
+          return toast("至少保留一笔", "error");
+        }
+        const actions = chosenBills.map((bill) => ({
+          kind: "transaction" as const,
+          input: { type: bill.type, amount: bill.amount, category: bill.category || "其他", account: bill.account, note: bill.merchant, ...(bill.date ? { date: bill.date } : {}) },
+          summary: `${bill.type === "expense" ? "支出" : "收入"} ${bill.amount} 元 · ${bill.category || "其他"} · ${bill.merchant || "账单"}`,
+        }));
+        const res = await commit.mutateAsync(actions);
+        setPhase("saved");
+        setSavedText(`已记 ${res.transactions.length} 笔账`);
+        toast(`已记 ${res.transactions.length} 笔账`, "success");
+        return;
+      }
+      const records = [
+        ...result.metrics.map((m) => ({ date, kind: m.kind, label: m.label, value: m.value, unit: m.unit, workoutType: "", detail: m.detail })),
+        ...result.workouts.map((w) => ({
+          date,
+          kind: "workout",
+          label: w.type,
+          value: w.durationMin,
+          unit: "分钟",
+          workoutType: w.type,
+          detail: { distanceKm: w.distanceKm, avgHr: w.avgHr, maxHr: w.maxHr, calories: w.calories, pace: w.pace, steps: w.steps },
+        })),
+      ];
+      const res = await save.mutateAsync({ records, source: "vision" });
+      setPhase("saved");
+      setSavedText(`已保存 ${res.saved.length} 项身体数据`);
+      toast(`已保存 ${res.saved.length} 项身体数据`, "success");
+    } catch (err) {
+      setPhase("ready");
+      toast(err instanceof Error ? err.message : "保存失败", "error");
+    }
+  };
+
+  return (
+    <Card className="px-4 py-4">
+      <div className="flex items-center gap-3">
+        <span className={`grid size-9 shrink-0 place-items-center rounded-full ${isBill ? "bg-accent/10 text-accent" : "bg-study/10 text-study"}`}>
+          {isBill ? <Wallet className="size-[18px]" /> : <Sparkles className="size-[18px]" />}
+        </span>
+        <div className="min-w-0 flex-1">
+          <div className="font-display text-[16px] font-semibold">{working ? "正在读图" : isBill ? "账单截图里读到的账目" : "截图里读到的数据"}</div>
+          <div className="text-[12px] text-ink-faint">{isBill ? "逐笔过目，确认后才写进账本" : relativeDateLabel(date, todayLocal())}</div>
+        </div>
+        <ModeTag mode={mode} />
+      </div>
+
+      <div className="mt-3 flex gap-2 overflow-x-auto">
+        {uploads.map((u) => (
+          <img key={u.id} src={u.url} alt="上传的截图" className="h-28 shrink-0 rounded-[12px] border border-line object-cover" />
+        ))}
+      </div>
+
+      {working || !result ? (
+        <div className="mt-3">
+          <ThinkingDots label="正在读取截图里的数字" />
+        </div>
+      ) : (
+        <>
+          {demo && (
+            <div className="mt-3">
+              <Note tone="warn">现在是本地规则模式，没有真的识别这张图，下面是示例数据。在设置里填入 AI Key 后，才会读取图片里的真实数字。</Note>
+            </div>
+          )}
+          {degraded && (
+            <div className="mt-2">
+              <Note tone="warn">真实模型调用失败：{degraded}</Note>
+            </div>
+          )}
+          {result.summary && <p className="mt-3 text-[14px] leading-relaxed">{result.summary}</p>}
+
+          {bills.length > 0 && (
+            <div className="mt-3 divide-y divide-line/70 rounded-[14px] border border-line bg-paper/60 px-3">
+              {bills.map((bill, i) => {
+                const on = kept[i] ?? true;
+                const time = [bill.date ? fmtDateCN(bill.date) : "日期没读出来", bill.time].filter(Boolean).join(" ");
+                return (
+                  <div key={`${bill.merchant}-${i}`} className={`flex items-center gap-3 py-2.5 transition-opacity ${on ? "" : "opacity-40"}`}>
+                    <CheckCircle checked={on} size={22} onToggle={() => setKept(bills.map((_, j) => (j === i ? !on : (kept[j] ?? true))))} />
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-[15px]">{bill.merchant || "未写商户"}</div>
+                      <div className="truncate text-[11px] text-ink-faint">{[time, bill.category || "其他", bill.account].filter(Boolean).join(" · ")}</div>
+                    </div>
+                    <div className={`shrink-0 font-num text-[17px] leading-tight ${bill.type === "expense" ? "" : "text-good"}`}>
+                      {bill.type === "expense" ? "−" : "+"}
+                      {bill.amount.toFixed(2)}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {result.metrics.length > 0 && (
+            <div className="mt-3 grid grid-cols-2 gap-2">
+              {result.metrics.map((m, i) => (
+                <div key={`${m.kind}-${i}`} className="rounded-[12px] bg-paper px-2.5 py-2.5">
+                  <div className="truncate text-[11px] text-ink-faint">{m.label}</div>
+                  <div className="font-num text-[18px] leading-tight">{formatHealthRecord(m.kind, m.value, m.unit)}</div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {result.workouts.length > 0 && (
+            <div className="mt-3 space-y-2">
+              {result.workouts.map((w, i) => (
+                <div key={`${w.type}-${i}`} className="flex items-center gap-3 rounded-[12px] bg-paper px-3.5 py-3">
+                  <CategoryTag category="exercise" />
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[14px] font-medium">{w.type}</div>
+                    <div className="text-[12px] text-ink-soft">
+                      {[w.distanceKm ? `${w.distanceKm} 公里` : "", `${w.durationMin} 分钟`, w.avgHr ? `平均心率 ${Math.round(w.avgHr)}` : "", w.calories ? `${Math.round(w.calories)} 千卡` : "", w.pace].filter(Boolean).join(" · ")}
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {result.notes.filter((n) => !demo).length > 0 && (
+            <ul className="mt-3 space-y-1 text-[12px] leading-relaxed text-ink-faint">
+              {result.notes.filter((n) => !demo).map((n) => (
+                <li key={n}>· {n}</li>
+              ))}
+            </ul>
+          )}
+
+          {phase === "saved" ? (
+            <div className="mt-3">
+              <Note tone="info" icon={<Check />}>
+                <span className="font-medium text-ink">{savedText}</span>
+                {demo && "（演示数据，可在设置页一键清除）"}
+              </Note>
+            </div>
+          ) : (
+            <div className="mt-4 flex gap-2">
+              <Button variant="accent" className="flex-1" onClick={saveAll} loading={phase === "saving"} disabled={isBill ? chosenBills.length === 0 : !result.metrics.length && !result.workouts.length}>
+                {isBill ? `记进账本（${chosenBills.length} 笔）` : `保存到 ${relativeDateLabel(date, todayLocal())}`}
+              </Button>
+              <Button variant="ghost" onClick={onDiscard}>
+                不要了
+              </Button>
+            </div>
+          )}
+        </>
+      )}
+    </Card>
+  );
+}
+
+// ───────────── 通知里提取的事项 ─────────────
+
+export function NoticeCard({ item, mode }: { item: InboxItem; mode?: AiMode }) {
+  return (
+    <div>
+      <div className="mb-2 flex items-center justify-between px-1">
+        <span className="text-[12px] text-ink-faint">从通知里认出了这件事</span>
+        <ModeTag mode={mode} />
+      </div>
+      <PendingItem item={item} />
+    </div>
+  );
+}
