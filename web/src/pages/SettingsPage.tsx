@@ -1089,7 +1089,7 @@ function DataTools() {
             清空这台设备上的全部数据
           </Button>
         </div>
-        <p className="mt-4 text-[12px] leading-relaxed text-ink-faint">拾光 0.8.4 · 数据只在本机 · AI 部分接入你自己的模型接口</p>
+        <p className="mt-4 text-[12px] leading-relaxed text-ink-faint">拾光 1.0 · 数据只在本机 · AI 部分接入你自己的模型接口</p>
       </Card>
 
       <Sheet open={exportOpen} onClose={() => setExportOpen(false)} title="导出备份">

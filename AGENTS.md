@@ -77,6 +77,7 @@ npm run shots               # 重新生成 README 的截图（docs/images/），
   5. 构建脚本先检查 APK 清单，再核对 v1、v2、v3 签名并打印证书指纹，通过后才复制到 `release/`。
 - 打包后停掉 Gradle 守护进程（否则占内存）：到构建目录的 `project/android` 下运行 `gradlew.bat --stop`。
 - 版本号要改这些地方：`package.json` 的 `version`、`package-lock.json` 顶层两处 `version`（`npm version --no-git-tag-version` 会顺带改这两处，但注意它可能误改依赖项，改完检查）、`android/app/build.gradle` 的 `versionCode`/`versionName`、`ios/App/App.xcodeproj/project.pbxproj` 的 `CURRENT_PROJECT_VERSION`/`MARKETING_VERSION`、`web/src/pages/SettingsPage.tsx` 页脚的“拾光 X.Y.Z”。
+- 发一个版本的完整步骤（改版本号 → 提交并打标签 → 从提交单独克隆出来构建 → 发布前检查安装包里没有个人信息 → 建 Release）写在 docs/releasing.md。工作区里有没提交的改动时更要这样：发布包只能从提交构建，提交时也只挑自己的改动（git update-index --cacheinfo 可以只把某一份内容放进暂存区，不碰工作区）。
 
 ## 五、测试与走查的写法约定
 

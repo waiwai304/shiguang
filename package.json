@@ -1,6 +1,6 @@
 {
   "name": "life-assistant",
-  "version": "0.8.4",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
   "description": "拾光 · 个人生活助手：AI 对话助手、排程与提醒、记账、健康截图识图、每日总结。数据全部存在本机",

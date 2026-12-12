@@ -155,7 +155,7 @@ scripts/
   readme-shots.mjs     生成 README 的截图
   make-icons.mjs       生成桌面图标
   build-apk.mjs        打包
-docs/                  使用指南、数据与隐私、常见问题和本页；images/ 里是 README 的配图
+docs/                  使用指南、数据与隐私、常见问题、本页和“发一个版本”；images/ 里是 README 的配图
 assets/icon.png        应用图标的源文件（换图标后跑 npm run icons）
 AGENTS.md              给接手的人（或 AI）看的项目记忆：约定、验收标准、踩过的坑
 ```

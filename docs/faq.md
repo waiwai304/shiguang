@@ -24,8 +24,8 @@
 安装前可以在电脑上核对文件：算一下 SHA-256，再用 Android SDK Build Tools 里的 `apksigner` 看签名证书。能直接覆盖安装的版本，应该和手机上原来的那个用的是同一张证书。
 
 ```powershell
-Get-FileHash -Algorithm SHA256 -LiteralPath release/shiguang-0.8.4.apk
-apksigner verify --verbose --min-sdk-version 23 --print-certs release/shiguang-0.8.4.apk
+Get-FileHash -Algorithm SHA256 -LiteralPath shiguang-X.Y.apk
+apksigner verify --verbose --min-sdk-version 23 --print-certs shiguang-X.Y.apk
 ```
 
 `apksigner verify` 按这个应用的 minSdk 26 验证时默认跳过 v1 签名，会显示 `Verified using v1 scheme: false`；加上 `--min-sdk-version 23` 才是真实的结果。
