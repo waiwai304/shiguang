@@ -17,7 +17,7 @@ const OUT = path.join(ROOT, "docs", "images");
 const PHONE = { width: 390, height: 844 };
 const NOW = new Date("2026-12-12T09:41:00+08:00");
 /** 这个脚本生成的文件。目录里别的文件（手画的图）不动 */
-const SHOTS = ["today", "assistant", "ledger", "memory", "backup", "health", "review", "sticky-note", "daily-plan", "dark", "voice"].map((name) => `${name}.png`).concat("hero.jpg");
+const SHOTS = ["today", "assistant", "ledger", "memory", "backup", "health", "review", "sticky-note", "daily-plan", "dark", "voice", "life-log", "habits"].map((name) => `${name}.png`).concat("hero.jpg");
 
 const fail = (message) => {
   console.error(`\n${message}`);
@@ -148,6 +148,15 @@ try {
   await quiet(page);
   await shot(page, "assistant");
 
+  // 一句话记生活：拍那张等确认的卡片。这里不确认，后面的截图就不受它影响
+  await say(page, "昨晚睡了七个半小时，今天跑步三十分钟，走了八千步，打卡睡前阅读");
+  const lifeTitle = page.getByText("待确认的生活记录", { exact: true });
+  await lifeTitle.waitFor({ timeout: 20_000 });
+  await assistantDone(page);
+  await quiet(page);
+  // 对话不会自己滚到这张卡片，得先把它滚上来
+  await shootCard(page, lifeTitle.locator("xpath=ancestor::div[contains(@class,'rounded-[20px]')][1]"), "life-log");
+
   await say(page, "记住我不吃香菜");
   await shown(page).getByText(/我记下了：不吃香菜/).waitFor({ timeout: 20_000 });
   await assistantDone(page);
@@ -182,6 +191,24 @@ try {
   await page.getByRole("button", { name: "写今日总结" }).click();
   await page.getByText("给你的建议").waitFor({ timeout: 20_000 });
   await shot(page, "review");
+
+  // 数据：习惯打卡。建两个习惯，昨天和今天各打一次卡，拍得出连续天数
+  await page.getByRole("tab", { name: "习惯打卡" }).click();
+  const tracker = page.getByTestId("habit-tracker");
+  for (const name of ["睡前阅读", "拉伸"]) {
+    await tracker.getByRole("button", { name: "添加习惯" }).click();
+    const form = page.getByRole("dialog", { name: "添加习惯" });
+    await form.getByRole("textbox", { name: "习惯名称" }).fill(name);
+    await form.getByRole("button", { name: "添加", exact: true }).click();
+    await tracker.getByRole("button", { name: `${name} · 今天` }).waitFor();
+  }
+  for (const name of ["睡前阅读", "拉伸"]) {
+    await tracker.getByRole("button", { name: `${name} · 昨天` }).click();
+    await tracker.getByRole("button", { name: `${name} · 今天` }).click();
+  }
+  await tracker.getByText("今天已打卡 2 / 2").waitFor();
+  await quiet(page);
+  await shot(page, "habits");
 
   // 今天：便利贴，和“今天的建议”过目的那一页
   await tab(page, "今天");

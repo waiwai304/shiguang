@@ -12,7 +12,7 @@ export function ModeTag({ mode }: { mode?: AiMode }) {
   if (!mode) return null;
   return (
     <span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${mode === "demo" ? "bg-warn-soft text-warn-ink" : "bg-paper-deep text-ink-soft"}`}>
-      {mode === "demo" ? "本地规则" : "真实模型"}
+      {mode === "demo" ? "本地规则" : mode === "device" ? "本机模型" : "真实模型"}
     </span>
   );
 }
@@ -256,7 +256,7 @@ export function PlanCard({ plan, reasoning, mode, degraded, working, status, tit
 
 type ActionRow =
   | { kind: "transaction"; amount: string; expense: boolean; title: string; sub: string; color: string }
-  | { kind: "event"; when: string; timed: boolean; title: string; sub: string; color: string };
+  | { kind: "event" | "health" | "habit"; when: string; timed: boolean; title: string; sub: string; color: string };
 
 function describeAction(action: ProposedAction, today: string): ActionRow {
   if (action.kind === "transaction") {
@@ -270,6 +270,15 @@ function describeAction(action: ProposedAction, today: string): ActionRow {
       color: LEDGER_COLORS[t.category] ?? LEDGER_COLORS.其他,
     };
   }
+  if (action.kind === "health" || action.kind === "habit") {
+    const when = relativeDateLabel(action.input.date, today);
+    if (action.kind === "habit") {
+      return { kind: "habit", when, timed: false, title: action.input.title, sub: "习惯打卡 · 同一天只算一次", color: "var(--color-good)" };
+    }
+    const { label, kind, value, unit, workoutType, detail } = action.input;
+    const range = kind === "sleep_hours" && detail ? `${detail.start} – ${detail.end} · ` : "";
+    return { kind: "health", when, timed: false, title: workoutType || label, sub: range + formatHealthRecord(kind, value, unit), color: "var(--color-study)" };
+  }
   const e = action.input;
   const timed = !e.untimed;
   return {
@@ -282,11 +291,11 @@ function describeAction(action: ProposedAction, today: string): ActionRow {
   };
 }
 
-export function ActionsCard({ actions, mode, degraded, saved, onDiscard }: { actions: ProposedAction[]; mode?: AiMode; degraded?: string; /** 在对话里说“确认”之后，父组件告诉我们已经写进去了 */ saved?: { events: number; transactions: number; timed: boolean }; onDiscard: () => void }) {
-  const commit = useCommitActions();
+export function ActionsCard({ actions, mode, degraded, saved, onDiscard }: { actions: ProposedAction[]; mode?: AiMode; degraded?: string; /** 在对话里说“确认”之后，父组件告诉我们已经写进去了 */ saved?: { events: number; transactions: number; entries: number; timed: boolean }; onDiscard: () => void }) {
+  const commit = useCommitActions(actions);
   const [kept, setKept] = useState<boolean[]>([]);
   const [phase, setPhase] = useState<"ready" | "saving" | "done">(saved ? "done" : "ready");
-  const [counts, setCounts] = useState(saved ?? { events: 0, transactions: 0, timed: false });
+  const [counts, setCounts] = useState(saved ?? { events: 0, transactions: 0, entries: 0, timed: false });
 
   // 用户在对话里说“确认”：这一批由对话那边写进去了，卡片跟着换成“已保存”
   useEffect(() => {
@@ -299,7 +308,7 @@ export function ActionsCard({ actions, mode, degraded, saved, onDiscard }: { act
   const chosen = actions.filter((_, i) => isKept(i));
   const hasTransaction = actions.some((a) => a.kind === "transaction");
   const hasEvent = actions.some((a) => a.kind === "event");
-  const title = hasTransaction && hasEvent ? "待确认的操作" : hasTransaction ? "待确认的账目" : "待确认的日程";
+  const title = hasTransaction && hasEvent ? "待确认的操作" : hasTransaction ? "待确认的账目" : hasEvent ? "待确认的日程" : "待确认的生活记录";
   // 只有有钟点的行程才会设提醒；不限时间的待办不会
   const hasTimed = chosen.some((a) => a.kind === "event" && !a.input.untimed);
 
@@ -308,9 +317,9 @@ export function ActionsCard({ actions, mode, degraded, saved, onDiscard }: { act
     setPhase("saving");
     try {
       const res = await commit.mutateAsync(chosen);
-      setCounts({ events: res.events.length, transactions: res.transactions.length, timed: hasTimed });
+      setCounts({ events: res.events.length, transactions: res.transactions.length, entries: res.entries, timed: hasTimed });
       setPhase("done");
-      toast([res.transactions.length ? `记了 ${res.transactions.length} 笔账` : "", res.events.length ? `加了 ${res.events.length} 项日程` : ""].filter(Boolean).join("，"), "success");
+      toast([res.entries ? `记录了 ${res.entries} 项生活数据` : "", res.transactions.length ? `记了 ${res.transactions.length} 笔账` : "", res.events.length ? `加了 ${res.events.length} 项日程` : ""].filter(Boolean).join("，"), "success");
     } catch (err) {
       setPhase("ready");
       toast(err instanceof Error ? err.message : "没能保存", "error");
@@ -322,7 +331,7 @@ export function ActionsCard({ actions, mode, degraded, saved, onDiscard }: { act
       <Card className="px-4 py-4">
         <Note tone={degraded ? "warn" : "info"} icon={<Check />}>
           <span className="font-medium text-ink">已保存：</span>
-          {[counts.transactions ? `${counts.transactions} 笔账已写入账本` : "", counts.events ? `${counts.events} 项日程已加入` : "", counts.events && counts.timed ? "提醒也设好了" : ""].filter(Boolean).join("，")}。
+          {[counts.entries ? `${counts.entries} 项生活记录已保存` : "", counts.transactions ? `${counts.transactions} 笔账已写入账本` : "", counts.events ? `${counts.events} 项日程已加入` : "", counts.events && counts.timed ? "提醒也设好了" : ""].filter(Boolean).join("，")}。
         </Note>
       </Card>
     );
@@ -348,7 +357,15 @@ export function ActionsCard({ actions, mode, degraded, saved, onDiscard }: { act
           return (
             <div key={`${row.kind}-${i}`} className={`flex items-center gap-3 py-2.5 transition-opacity ${on ? "" : "opacity-40"}`}>
               <CheckCircle checked={on} size={22} onToggle={() => setKept(actions.map((_, j) => (j === i ? !isKept(j) : isKept(j))))} />
-              {row.kind === "transaction" ? (
+              {row.kind === "health" || row.kind === "habit" ? (
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="break-all text-[15px] font-medium">{row.title}</span>
+                    <span className="shrink-0 text-[12px] text-ink-soft">{row.when}</span>
+                  </div>
+                  <div className="mt-0.5 text-[14px] text-ink-soft">{row.sub}</div>
+                </div>
+              ) : row.kind === "transaction" ? (
                 <>
                   <div className="flex w-[96px] shrink-0 items-center gap-1.5 font-num text-[17px] leading-tight" style={{ color: row.expense ? "var(--color-ink)" : "var(--color-good)" }}>
                     <span className="size-2 shrink-0 rounded-full" style={{ background: row.color }} />

@@ -2,4 +2,8 @@
 import { createLocalApi } from "../../core/api";
 import { openIdbStore } from "../../core/store.idb";
 
+import { setDeviceTextGenerator } from "../../core/ai/device";
+import { generateLocalText } from "./local-model-native";
+
+setDeviceTextGenerator(generateLocalText);
 export const api = createLocalApi(openIdbStore());

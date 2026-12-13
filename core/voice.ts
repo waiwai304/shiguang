@@ -71,6 +71,8 @@ export interface VoicePrefs {
 
 export function voicePrefsOf(settings: Settings): VoicePrefs {
   const { voiceSpeak, voiceAutoStop, voiceContinuous, voiceInput, asrModel } = settings.assistant;
+  // 厂商语音服务可能联网。本机模型只允许内置 Vosk 听写，也不把回答交给系统朗读。
+  if (settings.ai.provider === "device") return { speak: false, autoStop: voiceAutoStop, continuous: false, voiceInput: "offline", asrModel: "" };
   return { speak: voiceSpeak, autoStop: voiceAutoStop, continuous: voiceContinuous, voiceInput, asrModel };
 }
 
@@ -354,8 +356,9 @@ export class VoiceLoop {
     if (this.phase === "listening" || this.phase === "transcribing" || this.phase === "thinking") return;
     if (this.phase === "speaking") {
       // 旧的那一轮到这里为止，别让它读完又接着听
-      this.epoch += 1;
+      const ticket = ++this.epoch;
       await this.deps.hush();
+      if (ticket !== this.epoch) return;
     }
     this.continuous = continuous;
     await this.turn();
@@ -405,6 +408,10 @@ export class VoiceLoop {
       }
       await sleep(this.relistenDelayMs);
       if (epoch !== this.epoch) return;
+      if (!this.continuous) {
+        this.set("idle");
+        return;
+      }
     }
   }
 }

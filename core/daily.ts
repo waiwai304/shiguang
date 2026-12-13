@@ -155,7 +155,13 @@ export function composeDay(i: Insight, all: EventItem[], settings: Settings, now
   const candidates: DailyCandidate[] = [];
   const notes: string[] = [];
   const basedOn = new Set<string>();
+  const checked = new Set(i.checkins.filter((h) => h.done).map((h) => normTitle(h.title)));
   const offer = (c: DailyCandidate) => {
+    // 只过滤助手自动补的习惯，不动用户自己留下的待办和已排日程。
+    if ((c.kind === "routine" || c.kind === "routineMemory") && checked.has(normTitle(c.title))) {
+      basedOn.add("习惯打卡");
+      return;
+    }
     if (taken.has(normTitle(c.title))) return;
     taken.add(normTitle(c.title));
     candidates.push(c);
@@ -264,8 +270,10 @@ export function composeDay(i: Insight, all: EventItem[], settings: Settings, now
   /** 今天已经有这类事了：日程上排着，或者常做的事已经作为候选挑出来了（那就不用再为凑目标补一段） */
   const hasToday = (category: Category) => i.schedule.events.some((e) => e.category === category && e.status === "pending") || candidates.some((c) => (c.kind === "routine" || c.kind === "routineMemory") && c.category === category);
   const targets = profile.targets;
-  if (!hasToday("exercise") && p.byCategory.find((c) => c.category === "exercise")!.total >= 3 && targets.workoutMinutesPerDay > 0) {
-    const weekAvg = doneMinutes("exercise") / 7;
+  const exerciseHistory = p.byCategory.find((c) => c.category === "exercise")!.total >= 3 || i.health.week.workoutMinutes > 0;
+  if (!hasToday("exercise") && exerciseHistory && i.health.today.workoutMinutes < targets.workoutMinutesPerDay) {
+    // 一次运动可能同时有日程和手表记录，不把两份时长直接相加。
+    const weekAvg = Math.max(doneMinutes("exercise"), i.health.week.workoutMinutes) / 7;
     if (weekAvg < targets.workoutMinutesPerDay * 0.8) {
       const minutes = shortSleep ? 20 : Math.min(45, Math.max(20, targets.workoutMinutesPerDay - Math.round(weekAvg)));
       offer({
@@ -453,9 +461,9 @@ export function composeDay(i: Insight, all: EventItem[], settings: Settings, now
     blocks,
     todos,
     tips,
-    adjustments: sleepHours === null ? "今天还没有身体数据，按你平时的记录排的。" : shortSleep ? `昨晚只睡了 ${sleepHours.toFixed(1)} 小时，强度大的事往后放，运动换成轻松的。` : "昨晚睡得不错，按你平时的节奏排。",
+    adjustments: sleepHours === null ? "还没有昨晚的睡眠记录，先按已有记录安排。" : shortSleep ? `昨晚只睡了 ${sleepHours.toFixed(1)} 小时，强度大的事往后放，运动换成轻松的。` : "昨晚睡得不错，按你平时的节奏排。",
   };
-  const order = ["之前没做完的待办", "今天的待办", "昨天的总结", `过去 ${HISTORY_DAYS} 天的规律`, "每日目标", "你让助手记住的事", "近 7 天身体数据", "你对建议的取舍"];
+  const order = ["之前没做完的待办", "今天的待办", "昨天的总结", `过去 ${HISTORY_DAYS} 天的规律`, "每日目标", "你让助手记住的事", "习惯打卡", "近 7 天身体数据", "你对建议的取舍"];
   const hints: DailyHint[] = candidates.map((c) => ({
     title: c.title,
     category: c.category,

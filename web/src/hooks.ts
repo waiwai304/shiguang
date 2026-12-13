@@ -152,14 +152,18 @@ export function useDeleteTransaction() {
 }
 
 /** 把助手给出、用户勾选保留的操作写进去 */
-export function useCommitActions() {
-  return useMutation({ mutationFn: (actions: ProposedAction[]) => api.commitActions(actions) });
+export function useCommitActions(original?: ProposedAction[]) {
+  return useMutation({ mutationFn: (actions: ProposedAction[]) => api.commitActions(actions, original) });
 }
 
 // ───────────── 助手记忆与每日推荐 ─────────────
 
 export function useMemories() {
   return useQuery({ queryKey: keys.memories, queryFn: () => api.memories() });
+}
+
+export function useHabitLog() {
+  return useQuery({ queryKey: ["habitLog"], queryFn: () => api.habitLog() });
 }
 
 export function useHabits() {

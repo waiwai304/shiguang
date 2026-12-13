@@ -17,6 +17,7 @@ export interface SourceImage {
 
 /** 一次最多看 4 张图；多张图一起送，模型会把重复的指标合并掉 */
 export async function analyzeImages(settings: Settings, images: SourceImage[], engine: Engine = createEngine(settings)): Promise<VisionResponse> {
+  if (settings.ai.provider === "device") throw new AppError("本机文字模型不支持识图，请手动录入数据。图片没有上传。");
   if (!images.length) throw new AppError("请先选至少一张截图");
   const { result, degraded } = await engine.vision(images.slice(0, MAX_IMAGES));
   return {

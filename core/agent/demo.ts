@@ -1,5 +1,4 @@
-// 没有接真实模型时的助手：用规则判断这句话是想记账、查账、问安排、问身体数据、看总结、要建议，还是想排计划。
-// 常用说法都能认出来；判断不了的一律当成"帮我安排"。
+// 本地处理明确的数据查询和待确认操作。本机模型仅回答开放式问题，不能执行写入。
 // 每次回答之前，入口已经把本机的数据读进了 ctx.insight：照着它来答，建议和安排才是给这个人的。
 
 import { hasHealthData, formatHealthValue } from "../../shared/health";
@@ -15,6 +14,7 @@ import { buildTrend } from "../stats";
 import { listTransactions, summarizeLedger } from "../ledger";
 import { createReview, getReview } from "../review";
 import { HISTORY_DAYS, SLOT_LABELS, buildInsight, describeContext, type Insight } from "../insight";
+import { deviceAnswer } from "../ai/device";
 import { describePatterns, weekdaysLabel } from "../ai/prompts";
 import { detectCategory, detectRange, mentionedDay, parseTransactions, readNumber } from "./parse";
 import { memoryNote, transactionAction, type AgentContext } from "./tools";
@@ -25,7 +25,7 @@ const LEDGER_NOUN_RE = /花了|花掉|花销|开销|消费|支出|收入|结余|
 const QUESTION_RE = /多少|统计|查|看看|汇总|排行|最多|最大|哪类|哪个|情况|分析|报告|总共|一共|明细|列表|花得|花得最多/;
 const LEDGER_ADD_RE = /记一?笔|记账/;
 const SCHEDULE_QUERY_RE = /(有什么|有哪些|还有什么|哪些|什么)[^，。]{0,6}(安排|事|日程|计划|待办)|(安排|日程|待办|计划)(是什么|有哪些|怎么样|如何)|(做了什么|完成了什么|完成得|完成情况)|日程表/;
-const HEALTH_WORD_RE = /睡|步数|走了多少|走多少|心率|血氧|压力|体重|卡路里|消耗|运动量|身体|健康|手表|状态/;
+const HEALTH_WORD_RE = /睡|步数|走了多少|走多少|心率|血氧|压力|体重|卡路里|消耗|运动量|运动时长|运动了|跑了|跑步|饮水|喝了多少水|身体|健康|手表|状态/;
 const HEALTH_QUESTION_RE = /多少|多久|怎么样|如何|数据|统计|看看|查|趋势|平均|报告|状态/;
 const REVIEW_QUERY_RE = /日报|总结|复盘|点评/;
 const ADVICE_RE = /建议|支招|怎么办|提醒我注意|提醒注意|注意什么/;
@@ -141,7 +141,7 @@ async function answerHealth(text: string, ctx: AgentContext, today: string): Pro
   if (wantsTrend) {
     const days = Math.min(31, Math.max(3, readNumber(daysWord?.[1] ?? "") ?? 7));
     const points = await buildTrend(ctx.store, today, days);
-    const withData = points.filter((p) => p.steps !== null || p.sleepHours !== null);
+    const withData = points.filter((p) => p.steps !== null || p.sleepHours !== null || p.workoutMinutes > 0);
     if (!withData.length) return `最近 ${days} 天还没有身体数据。把小米运动健康的截图发到「数据」页，我来识别。`;
     const avg = (pick: (p: (typeof withData)[number]) => number | null) => {
       const values = withData.map(pick).filter((v): v is number => v !== null);
@@ -159,7 +159,7 @@ async function answerHealth(text: string, ctx: AgentContext, today: string): Pro
     return `${parts.join("，")}。`;
   }
 
-  const date = mentionedDay(text, today) ?? today;
+  const date = /昨晚|昨夜/.test(text) ? today : mentionedDay(text, today) ?? today;
   const h = await summaryFor(ctx.store, date);
   if (!hasHealthData(h)) {
     return `${dayLabel(date, today)}还没有身体数据。把小米运动健康的截图发到「数据」页，或者直接发给我，我来识别。`;
@@ -171,6 +171,7 @@ async function answerHealth(text: string, ctx: AgentContext, today: string): Pro
   if (h.restingHr !== null) parts.push(`静息心率 ${Math.round(h.restingHr)} 次/分`);
   if (h.spo2 !== null) parts.push(`血氧 ${h.spo2.toFixed(1)}%`);
   if (h.stress !== null) parts.push(`压力指数 ${Math.round(h.stress)}`);
+  if (h.waterMl !== null) parts.push(`饮水 ${h.waterMl} 毫升`);
   if (h.weight !== null) parts.push(`体重 ${h.weight.toFixed(1)} 公斤`);
   if (h.workoutMinutes > 0) parts.push(`运动 ${Math.round(h.workoutMinutes)} 分钟（${[...new Set(h.workouts.map((w) => w.type))].join("、")}）`);
   else parts.push("今天还没有运动记录");
@@ -209,6 +210,8 @@ async function answerAdvice(ctx: AgentContext): Promise<string> {
   const target = ctx.settings.profile.targets;
   const h = i.health;
   const tips: string[] = [];
+  const habit = i.checkins.filter((h) => !h.done && h.week > 0).sort((a, b) => b.streak - a.streak || b.week - a.week)[0];
+  if (habit) tips.push(`「${habit.title}」近七天打卡了 ${habit.week} 天，今天还没打卡。做完后可以直接说「打卡${habit.title}」。`);
 
   if (h.today.sleepHours !== null && h.today.sleepHours < target.sleepHours - 0.5) {
     tips.push(`昨晚只睡了 ${formatHealthValue("sleep_hours", h.today.sleepHours)}，没到 ${target.sleepHours} 小时。今天别安排高强度的运动，要坚持的事放在白天，晚上早点休息。`);
@@ -434,6 +437,25 @@ export async function runDemoAgent(text: string, ctx: AgentContext, degraded?: s
     return;
   }
 
+  // 明确的提醒、带日期时间的任务沿用排程的确认卡片。普通交谈不创建待办。
+  if (ctx.settings.ai.provider === "device" && ctx.insight && !isScheduleRequest(text)) {
+    ctx.emit({ type: "status", text: "正在用本机模型回答" });
+    try {
+      const reply = await deviceAnswer(text, ctx.settings, ctx.insight, history);
+      ctx.emit({ type: "answer", aiMode: "device", text: noted ? `${reply.text}\n\n${noted}` : reply.text, context: reply.context });
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : "本机模型暂时不可用";
+      if (reason.includes("已取消")) {
+        answer("已停止本机回答。");
+        return;
+      }
+      const help = ADVICE_RE.test(text) ? await answerAdvice(ctx) : PATTERNS_RE.test(text)
+        ? answerPatterns(ctx) : "仍可用本机规则排日程、记账和查询记录。";
+      answer(`${reason}。没有切换到云端。\n${help}`);
+    }
+    return;
+  }
+
   // 6. 要建议，或者问自己最近的表现
   if (!PLAN_INTENT_RE.test(text) && ADVICE_RE.test(text)) {
     answer(await answerAdvice(ctx));
@@ -449,14 +471,21 @@ export async function runDemoAgent(text: string, ctx: AgentContext, degraded?: s
   const planInput = text.replace(new RegExp(DATE_WORD_RE.source, "g"), " ").replace(/\s+/g, " ").trim();
   const { plan, aiMode: planMode, degraded: planDegraded } = await generatePlan(ctx.store, ctx.settings, { text }, forward, ctx.engine);
   ctx.emit({ type: "plan", plan, aiMode: planMode, degraded: planDegraded ?? degraded, input: planInput });
-  if (!plan.blocks.length) {
+  if (!plan.blocks.length && !plan.todos?.length) {
     answer(
-      "这句话我没认出具体要做的事。可以这样说：\n· 上午写周报，下午跑步 5 公里，晚上学英语（排一天）\n· 提醒我周五下午 3 点去取快递（加提醒）\n· 记个待办：给妈妈买生日礼物（不限时间，没做完一直留着）\n· 午饭 32，地铁 4 块（记账）\n· 这个月花了多少 / 今天有什么安排 / 昨晚睡了多久（查数据）\n· 给我点建议 / 我最近表现怎么样（按你的记录来答）\n填入 AI Key 后，更随意的说法也能听懂。",
+      "这句话我没认出具体要做的事。可以这样说：\n· 上午写周报，下午跑步 5 公里，晚上学英语（排一天）\n· 提醒我周五下午 3 点去取快递（加提醒）\n· 记个待办：给妈妈买生日礼物（不限时间，没做完一直留着）\n· 午饭 32，地铁 4 块（记账）\n· 这个月花了多少 / 今天有什么安排 / 昨晚睡了多久（查数据）\n· 给我点建议 / 我最近表现怎么样（按你的记录来答）\n也可以在设置里选择本机模型或云端模型。",
     );
   } else if (noted) {
     // 排出了计划、这句话里又有值得长期记住的事：计划卡片之外单独说一声
-    answer(noted);
+    ctx.emit({ type: "answer", text: noted, aiMode, degraded });
   }
+}
+
+function isScheduleRequest(text: string): boolean {
+  if (/提醒我(?!注意)|待办|排一下|排进|排满|安排一下|帮我安排|帮我规划|加个?日程|记一下|记得去/.test(text)) return true;
+  if (/怎么|如何|为什么|建议|能不能|适合|聊聊|心情|感觉|好累|有点累|好烦|难过|开心|谢谢|[吗呢？?]/.test(text)) return false;
+  return /安排|计划|规划|提醒|日程|上午|下午|傍晚|晚上|早上|中午|凌晨|点半|[一二三四五六七八九十两\d]点|\d{1,2}[:：]\d{2}/.test(text)
+    || DATE_WORD_RE.test(text) || /^(跑步|锻炼|散步|读书|背单词|学习|取快递|开会)/.test(text);
 }
 
 /** 这句话里有没有金额（用来区分"记账"和"查账"） */

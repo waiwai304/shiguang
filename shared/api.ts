@@ -15,10 +15,11 @@ import type {
   VisionResult,
   VisionWorkout,
 } from "./schemas";
-import type { Category, MemoryKind } from "./schemas";
+import type { Category, MemoryKind, HealthRecordInput } from "./schemas";
+import type { HabitLog } from "./habits";
 
-/** demo：本地演示引擎；live：真实多模态模型 */
-export type AiMode = "demo" | "live";
+/** demo 本机规则，live 云端接口，device 本机文字模型 */
+export type AiMode = "demo" | "live" | "device";
 
 /** 给界面用的设置：不带 Key 本身，只说明有没有、尾号是什么 */
 export type PublicSettings = Omit<Settings, "ai"> & {
@@ -171,7 +172,9 @@ export interface LedgerMonthTotal {
 /** AI 在对话里想替用户做的事。先给用户过目，确认后才写入 */
 export type ProposedAction =
   | { kind: "transaction"; input: TransactionInput; summary: string }
-  | { kind: "event"; input: EventInput; summary: string };
+  | { kind: "event"; input: EventInput; summary: string }
+  | { kind: "health"; input: HealthRecordInput; summary: string }
+  | { kind: "habit"; input: { title: string; date: string }; summary: string };
 
 /** 和助手说一句话的过程中，陆续发生的事 */export type AgentEvent =
   | { type: "status"; text: string }
@@ -189,7 +192,8 @@ export type ProposedAction =
     }
   | { type: "actions"; actions: ProposedAction[]; aiMode: AiMode; degraded?: string }
   /** 用户在对话里说“确认”：上一轮的待确认内容刚刚真正写进去了 */
-  | { type: "confirmed"; events: number; transactions: number; timed: boolean }
+  | { type: "cancelled" }
+  | { type: "confirmed"; events: number; transactions: number; entries: number; timed: boolean }
   | { type: "error"; message: string };
 
 // ───────────── 备份 ─────────────
@@ -204,6 +208,7 @@ export interface ExportBundle {
   settings: Settings;
   events: EventItem[];
   records: HealthRecord[];
+  habits: HabitLog[];
   transactions: Transaction[];
   inbox: InboxItem[];
   reviews: Review[];
@@ -215,7 +220,7 @@ export interface ExportBundle {
   memories: MemoryItem[];
 }
 
-export const BACKUP_GROUPS = ["events", "records", "transactions", "inbox", "reviews", "chat", "memories", "settings"] as const;
+export const BACKUP_GROUPS = ["events", "records", "habits", "transactions", "inbox", "reviews", "chat", "memories", "settings"] as const;
 export type BackupGroup = (typeof BACKUP_GROUPS)[number];
 
 export interface SelectiveExportBundle {
@@ -234,6 +239,7 @@ export interface ImportPreview {
   exportedAt: string;
   events: number;
   records: number;
+  habits: number;
   transactions: number;
   inbox: number;
   reviews: number;
@@ -252,6 +258,7 @@ export interface ImportPreview {
 export interface ImportSummary {
   events: number;
   records: number;
+  habits: number;
   transactions: number;
   inbox: number;
   reviews: number;

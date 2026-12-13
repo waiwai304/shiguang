@@ -1,12 +1,13 @@
-// 根据设置决定用哪个引擎：没填 Key 走演示引擎；填了就优先用真实模型，失败时退回演示引擎并说明原因。
+// 对话可以选择本机模型。排程、提取和回顾只在选用云端时才建立远程引擎。
 import type { Settings } from "../../shared/schemas";
 import type { Extraction, PlanDraft, Review, VisionResult } from "../../shared/schemas";
-import type { PlanStreamEvent } from "../../shared/api";
+import type { AiMode, PlanStreamEvent } from "../../shared/api";
 import { DemoEngine, sampleVisionResult } from "./demo-engine";
 import { LiveEngine } from "./live";
 import type { Engine, ExtractInput, PlanContext, ReviewContext } from "./types";
 
-export function resolveAiMode(ai: Settings["ai"]): "demo" | "live" {
+export function resolveAiMode(ai: Settings["ai"]): AiMode {
+  if (ai.provider === "device") return "device";
   return ai.provider === "demo" || !ai.apiKey.trim() ? "demo" : "live";
 }
 
@@ -74,5 +75,5 @@ class ResilientEngine implements Engine {
 
 export function createEngine(settings: Settings): Engine {
   const demo = new DemoEngine();
-  return resolveAiMode(settings.ai) === "demo" ? demo : new ResilientEngine(new LiveEngine(settings.ai), demo);
+  return resolveAiMode(settings.ai) === "live" ? new ResilientEngine(new LiveEngine(settings.ai), demo) : demo;
 }

@@ -1,9 +1,10 @@
-// 智能助手的入口：填了 Key 就交给真实模型（由它决定查什么、做什么），否则用本地规则。
-// 两条路都不直接写数据，想替用户做的事统一变成"待确认的操作"。
+// 仅在云端模式下调用远端工具。本机模型对话与本地规则共享查询和待确认操作。
 // 每次对话之前都把这台机器上的数据重新读一遍：助手知道的永远是现在的样子，回答和建议才有依据。
 import { createEngine } from "../ai/engine";
 import { DemoEngine } from "../ai/demo-engine";
 import type { Engine } from "../ai/types";
+import { changeHabit } from "../habit-log";
+import { insertRecords } from "../health";
 import { insertEvent } from "../events";
 import { insertTransaction } from "../ledger";
 import { buildInsight } from "../insight";
@@ -58,7 +59,33 @@ export async function runAgent(text: string, deps: AgentDeps, emit: (event: Agen
   await runDemoAgent(trimmed, ctx, undefined, history);
 }
 
-/** 用户确认后，把一条待确认的操作真正写进去 */
-export async function commitAction(store: Store, action: ProposedAction): Promise<EventItem | Transaction> {
-  return action.kind === "transaction" ? insertTransaction(store, action.input, "ai") : insertEvent(store, action.input, "ai");
+/** 由调用方在同一个事务中提交。任意一项失败时，整批回滚。 */
+export async function commitBatch(store: Store, actions: ProposedAction[]) {
+  const events: EventItem[] = [];
+  const transactions: Transaction[] = [];
+  const records = [];
+  let entries = 0;
+  for (const action of actions) {
+    switch (action.kind) {
+      case "transaction":
+        transactions.push(await insertTransaction(store, action.input, "ai"));
+        break;
+      case "event":
+        events.push(await insertEvent(store, action.input, "ai"));
+        break;
+      case "health":
+        records.push(action.input);
+        break;
+      case "habit":
+        await changeHabit(store, { type: "check", ...action.input, done: true }, true);
+        entries += 1;
+        break;
+    }
+  }
+  if (records.length) {
+    const { saved, skipped } = await insertRecords(store, records, "manual");
+    if (skipped) throw new Error("身体数据格式不正确，这一批没有保存");
+    entries += saved.length;
+  }
+  return { events, transactions, entries };
 }

@@ -27,13 +27,13 @@ export async function loadPendingActions(store: Store): Promise<PendingActions |
   if (!Array.isArray(obj.actions) || obj.actions.length === 0) return null;
   const actions = obj.actions.filter((item): item is ProposedAction => {
     const a = (item ?? {}) as Record<string, unknown>;
-    return (a.kind === "transaction" || a.kind === "event") && typeof a.input === "object" && a.input !== null;
+    return (a.kind === "transaction" || a.kind === "event" || a.kind === "habit" || a.kind === "health") && typeof a.input === "object" && a.input !== null;
   });
   if (!actions.length) return null;
   return {
     id: typeof obj.id === "string" ? obj.id : "",
     at: typeof obj.at === "string" ? obj.at : "",
-    mode: obj.mode === "live" ? "live" : "demo",
+    mode: obj.mode === "live" || obj.mode === "device" ? obj.mode : "demo",
     actions,
   };
 }

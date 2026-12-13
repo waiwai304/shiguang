@@ -2,6 +2,7 @@
 // 点一下某件事，会贴出一张便利贴，上面可以写备注。
 import { useEffect, useMemo, useState } from "react";
 import { AlarmClock, Bell, BellOff, BookOpen, ChevronLeft, ChevronRight, ClipboardList, Footprints, HeartPulse, Moon, Plus, Sparkles, StickyNote as NoteIcon, Wallet, X } from "lucide-react";
+import { TodayHabits } from "../components/HabitTracker";
 import { useNav } from "../App";
 import { useBootstrap, useCreateEvent, useCreateReview, useDailyRecommendation, useDailyRecommendationActions, useDay, useLedger, useSaveSettings, useToggleEvent } from "../hooks";
 import {
@@ -474,6 +475,7 @@ export function TodayPage() {
             </Card>
           )}
 
+          {isToday && <TodayHabits today={today} onOpen={() => { setSection("habits"); setTab("health"); }} />}
           {date <= today && <HealthStrip summary={day.data?.summary ?? emptySummary()} onOpen={openHealth} />}
           {date <= today && <SpendingStrip date={date} onOpen={() => setTab("ledger")} />}
 

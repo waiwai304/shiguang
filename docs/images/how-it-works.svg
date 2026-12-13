@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1160 540" width="1160" height="540" role="img" aria-label="拾光的工作方式：数据都在手机里；每次对话前先读一遍本机记录，由本机规则或你自己填的模型接口给出建议，确认之后才写回">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1160 540" width="1160" height="540" role="img" aria-label="拾光的工作方式：数据都在手机里；每次对话前先读一遍本机记录，由本机规则、本机模型或你自己填的模型接口给出建议，确认之后才写回">
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
       <path d="M0 0 L10 5 L0 10 z" fill="#8d8780"/>
@@ -27,7 +27,7 @@
   <rect x="56" y="140" width="248" height="176" rx="16" fill="#fbf6f2" stroke="#e7d9d0"/>
   <text x="76" y="174" class="title">你的记录</text>
   <text x="76" y="204" class="text">行程、待办和便利贴</text>
-  <text x="76" y="230" class="text">账目、身体数据、每日总结</text>
+  <text x="76" y="230" class="text">账目、身体数据、习惯打卡、每日总结</text>
   <text x="76" y="256" class="text">对话、摘要和助手记忆</text>
   <text x="76" y="292" class="muted">全部只存在本机</text>
 
@@ -42,11 +42,13 @@
   <!-- 给出建议 -->
   <rect x="360" y="356" width="442" height="136" rx="16" fill="#ffffff" stroke="#dcd6ce"/>
   <text x="380" y="388" class="title">再给出排程、回答和建议</text>
-  <rect x="380" y="404" width="196" height="34" rx="17" fill="#f1efec"/>
-  <text x="478" y="426" text-anchor="middle" class="text">本机规则 · 默认 · 不联网</text>
-  <rect x="586" y="404" width="196" height="34" rx="17" fill="#fdf1ed" stroke="#e8b8a9"/>
-  <text x="684" y="426" text-anchor="middle" class="text">你填的模型接口 · 可选</text>
-  <text x="380" y="470" class="muted">两种都先给草案，不会自己替你写进日程</text>
+  <rect x="380" y="404" width="126" height="34" rx="17" fill="#f1efec"/>
+  <text x="443" y="426" text-anchor="middle" class="text">本机规则 · 默认</text>
+  <rect x="518" y="404" width="126" height="34" rx="17" fill="#f1efec"/>
+  <text x="581" y="426" text-anchor="middle" class="text">本机模型 · 可选</text>
+  <rect x="656" y="404" width="126" height="34" rx="17" fill="#fdf1ed" stroke="#e8b8a9"/>
+  <text x="719" y="426" text-anchor="middle" class="text">云端接口 · 可选</text>
+  <text x="380" y="470" class="muted">前两种的对话不联网；三种都先给草案，不会替你写进日程</text>
 
   <!-- 确认 -->
   <rect x="56" y="356" width="248" height="136" rx="16" fill="#1b1b1d"/>

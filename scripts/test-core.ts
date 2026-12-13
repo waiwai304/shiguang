@@ -6,6 +6,7 @@ import { executeTool, TOOL_DEFS } from "../core/agent/tools";
 import { detectRange, findMoney, parseTransactions, readNumber } from "../core/agent/parse";
 import { createLocalApi } from "../core/api";
 import { createEngine } from "../core/ai/engine";
+import { setDeviceTextGenerator, type DeviceRequest } from "../core/ai/device";
 import { setNativeHttp } from "../core/ai/client";
 import { createMemoryStore } from "../core/store";
 import type { EventRow } from "../core/store";
@@ -638,6 +639,70 @@ await step("角色卡与云模型参数只应用到聊天", async () => {
   eq((await app.exportBundle(true)).bundle.settings.ai.apiKey, "", "换地址不继续使用原来的 Key");
 });
 
+await step("本机模型与云端 Key 隔离，保留个人偏好和待确认操作", async () => {
+  const app = freshApi();
+  const id = "persona_aabbccddeeff1234";
+  await app.updateSettings({
+    ai: { provider: "device", apiKey: "mock-device-isolation", baseUrl: "https://model.example/v1", temperature: 0, topP: 0.65, maxTokens: 8000 },
+    assistant: { activePersonaId: id, customPersonas: [{ id, name: "专注搭档", instructions: "用简短的清单回答" }], voiceInput: "system", voiceSpeak: true },
+  });
+  await app.addMemory({ kind: "preference", text: "喜欢在公园散步" });
+  let network = 0;
+  const requests: DeviceRequest[] = [];
+  setNativeHttp(async () => { network++; throw new Error("不应使用网络"); });
+  setDeviceTextGenerator(async (r) => { requests.push(r); return "<think>隐藏的推理</think>先散步十分钟。"; });
+  try {
+    const boot = await app.bootstrap();
+    eq([boot.aiMode, boot.aiModel, boot.settings.ai.apiKeySet], ["device", "Qwen3 0.6B", true], "即使保存了 Key 也选择本机模型");
+    const first = await ask(app, "有点疲惫，给我点建议");
+    eq(first.answer, "先散步十分钟。", "只展示本机回复正文");
+    eq((await app.chat()).at(-1)?.mode, "device", "本机来源保存在对话历史");
+    const request = requests[0];
+    eq([request.temperature, request.topP, request.maxTokens], [0, 0.65, 512], "保留 0 温度并限制输出长度");
+    check(request.system?.includes("喜欢在公园散步") && request.system.includes("用简短的清单回答"), "个人记忆和自定义角色用于本机对话");
+    check(!/mock-device-isolation|model\.example/.test(JSON.stringify(request)), "本机提示词不含接口地址和 Key");
+    await ask(app, "还可以做点什么");
+    check(requests.at(-1)?.system?.includes("先散步十分钟"), "本机对话带上一轮上下文");
+    const before = requests.length;
+    const plan = await ask(app, "提醒我明天下午三点去取快递");
+    check(plan.events.some((e) => e.type === "plan" && e.plan.blocks.length > 0), "提醒走可确认的排程卡片");
+    const todo = await ask(app, "记个待办，给小猫买粮");
+    check(todo.events.some((e) => e.type === "plan" && e.plan.todos?.length) && !todo.answer.includes("没认出"), "不限时待办不误报没识别");
+    const tx = await ask(app, "午饭 32 元");
+    eq(tx.actions.length, 1, "本机模式下的记账也要确认");
+    const saved = await ask(app, "确认");
+    check(saved.events.some((e) => e.type === "confirmed"), "确认由程序执行");
+    eq(requests.length, before, "排程和记账不交给小模型猜测");
+    await checkRejects(() => app.analyzeImages([{ mime: "image/jpeg", base64: "AAAA" }]), /不支持识图/, "本机模式不上传图片或返回示例数据");
+    const prefs = await app.voiceSettings();
+    eq([prefs.voiceInput, prefs.speak], ["offline", false], "本机听写不用系统服务，关闭外部朗读");
+    await checkRejects(() => app.transcribeSpeech(async () => { network++; throw new Error("不应发送录音"); }), /接口/, "本机模式阻止云端听写");
+    eq((await app.testAi("vision")).ok, false, "不能通过连接测试触发云端识图");
+    eq((await app.testAi("text")).aiMode, "device", "文本测试走本机");
+    check(!requests.at(-1)?.system && !requests.at(-1)?.prompt.includes("公园"), "本机测试只用固定短句");
+    const long = await ask(app, "散心".repeat(900));
+    check(long.answer.includes("长度限制"), "过长的原话要求分段，不截断或改发云端");
+    await app.dailyRecommendation();
+    for (let n = 0; n < 13; n++) await ask(app, "陪我说一会儿话");
+    check(requests.every((r) => new TextEncoder().encode(r.prompt + (r.system ?? "")).length <= 4500), "折叠对话后提示词仍在原生上限之内");
+    const { bundle } = await app.exportBundle(false);
+    const restored = freshApi();
+    await restored.importBackup(await restored.readBackup(JSON.stringify(bundle)), "replace");
+    eq((await restored.bootstrap()).aiMode, "device", "迁移后保留本机模式");
+    setDeviceTextGenerator(null);
+    const fallback = await ask(restored, "聊聊春天");
+    check(fallback.answer.includes("没有切换到云端") && !fallback.actions.length, "没有原生引擎时说明原因，不把闲聊建成待办");
+    setDeviceTextGenerator(async () => { throw new Error("可用内存不足"); });
+    check((await ask(app, "聊聊音乐")).answer.includes("可用内存不足"), "加载失败给出原因");
+    eq(network, 0, "有 Key 时本机对话、摘要、探针、语音、图片和每日建议均不联网");
+    await app.updateSettings({ ai: { provider: "auto" } });
+    eq([(await app.bootstrap()).aiMode, (await app.voiceSettings()).voiceInput], ["live", "system"], "只有主动切回云端才恢复已有设置");
+  } finally {
+    setNativeHttp(null);
+    setDeviceTextGenerator(null);
+  }
+});
+
 await step("真实模型失败时退回本地规则", async () => {
   const live = freshApi();
   await live.seedSample();
@@ -1188,7 +1253,7 @@ await step("助手记忆：认得出哪些话值得长期记住", () => {
   eq(found("我在准备考研"), [["goal", "在准备考研"]], "进行中的目标");
   eq(found("我是学生"), [["fact", "是学生"]], "个人情况");
   // 一次性的安排、下的指令、随口一句，都不是长期的事。记错一条比漏掉一条更烦人，认不准的宁可不当成记忆
-  for (const text of ["我明天上午要开会", "每天跑步 5 公里，上午背单词", "我不太舒服", "我不能明天去", "帮我记住下周三要体检", "提醒我明天开会", "帮我安排一下周末"]) {
+  for (const text of ["我明天上午要开会", "我想明天跑步 30 分钟", "我今天不喝咖啡", "我三天后准备游泳 40 分钟", "每天跑步 5 公里，上午背单词", "我不太舒服", "我不能明天去", "帮我记住下周三要体检", "提醒我明天开会", "帮我安排一下周末"]) {
     eq(found(text), [], `“${text}”不记`);
   }
 });
@@ -2030,6 +2095,156 @@ await step("语音对话的圈：听、想、读、再听", async () => {
   await firstTurn;
   eq(flow.filter((p) => p === "listening").length, 2, "打断之后又听了一句");
   eq(interrupt.phase, "idle", "第二句读完就停");
+
+  // 打断朗读的同时结束整个对话，异步停止朗读返回后不能重新开麦。
+  let listens = 0;
+  let releaseSpeech!: () => void;
+  const speech = new Promise<void>((resolve) => { releaseSpeech = resolve; });
+  const closing = new VoiceLoop({
+    listen: async () => { listens += 1; return "第一句"; },
+    reply: async () => "回答",
+    speak: () => speech,
+    hush: () => speech,
+    drop: async () => undefined,
+    update: () => undefined,
+  });
+  const started = closing.begin();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  eq(closing.phase, "speaking", "先进入朗读状态");
+  const second = closing.begin();
+  const stop = closing.end();
+  releaseSpeech();
+  await Promise.all([started, second, stop]);
+  eq([listens, closing.phase], [1, "idle"], "打断朗读时退出，不再开麦");
+
+  let rounds = 0;
+  const gap = new VoiceLoop({
+    listen: async () => { rounds += 1; return "一句"; },
+    reply: async () => "答复",
+    speak: async () => { setTimeout(() => { gap.continuous = false; }, 0); },
+    drop: async () => undefined,
+    hush: async () => undefined,
+    update: () => undefined,
+  }, 10);
+  await gap.begin(true);
+  eq([rounds, gap.phase], [1, "idle"], "两句之间关闭连续对话，下一句不自动开始");
+});
+
+await step("生活记录：自然语言与语音共用待确认流程", async () => {
+  const store = createMemoryStore();
+  const api = createLocalApi(Promise.resolve(store));
+  const first = await ask(api, "昨晚睡了七个半小时，今天跑步三十分钟，走了八千步，打卡阅读");
+  eq(first.actions.map((a) => a.kind), ["health", "health", "health", "habit"], "一次识别多项，中文数字也能说");
+  eq([(await api.day(today)).records.length, (await api.habitLog()).length], [0, 0], "确认之前不落库");
+  const restart = createLocalApi(Promise.resolve(store));
+  const result = await ask(restart, "确认");
+  check(result.events.some((e) => e.type === "confirmed" && e.entries === 4 && e.events === 0), "重启后确认写入生活数据，不生成日程", result);
+  const day = await api.day(today);
+  eq([day.summary.sleepHours, day.summary.workoutMinutes, day.summary.workouts[0]?.type, day.summary.steps], [7.5, 30, "跑步", 8000], "昨晚睡眠按起床日，运动类型和步数保留");
+  eq((await api.day(yesterday)).summary.sleepHours, null, "昨晚的数据不重复到前一天");
+  eq(await api.habitLog(), [{ title: "阅读", dates: [today] }], "习惯和日期都在本机");
+  await ask(api, "确认");
+  eq((await api.day(today)).summary.workoutCount, 1, "重复确认不重复记运动");
+  const question = await ask(api, "昨晚睡了多久");
+  check(!question.actions.length && question.answer.includes("7 小时 30 分"), "提问会回读已保存的睡眠", question.answer);
+  const workout = await ask(api, "今天运动了多久");
+  check(!workout.actions.length && workout.answer.includes("30 分钟"), "对话可以查运动时长", workout.answer);
+  const second = await ask(api, "昨天游泳一小时十五分钟，打卡散步，今天喝水三百毫升，体重一百二十斤");
+  eq(second.actions.map((a) => a.input.date), [yesterday, yesterday, today, today], "跨日分句按说出的日期切换");
+  const chosen = second.actions.filter((a) => a.kind !== "habit");
+  const saved = await api.commitActions(chosen, second.actions);
+  eq(saved.entries, 3, "逐项勾选后可以只保存身体记录");
+  await ask(api, "保存");
+  eq([(await api.day(yesterday)).summary.workoutMinutes, (await api.habitLog()).length], [75, 1], "卡片确认后没有再保存未选中的习惯");
+  await ask(api, "喝了0.5升水");
+  await ask(api, "确认");
+  const updated = (await api.day(today)).summary;
+  eq([updated.waterMl, updated.weight], [800, 60], "饮水按杯相加，升和斤可转换");
+  const cancel = await ask(api, "记录睡眠八小时二十分");
+  eq(cancel.actions.length, 1, "可以补记精确到分钟的睡眠");
+  check((await ask(api, "取消")).events.some((e) => e.type === "cancelled"), "语音取消也撤销卡片");
+  await ask(api, "确认");
+  eq((await api.day(today)).summary.sleepHours, 7.5, "取消不会改写睡眠");
+  const overnight = await ask(api, "昨晚十一点半睡，今早七点起床");
+  const sleep = overnight.actions[0];
+  check(sleep?.kind === "health" && sleep.input.value === 7.5 && sleep.input.date === today, "明确的入睡、起床钟点可跨午夜换算", sleep);
+  await ask(api, "取消");
+  const night = await ask(api, "昨晚打卡散步，今天步数8650");
+  eq(night.actions.map((a) => a.input.date), [yesterday, today], "昨晚的打卡归昨天，步数可省略后缀");
+  await ask(api, "取消");
+  const tomorrow = await ask(api, "提醒我明天早上八点跑步三十分钟");
+  const plan = tomorrow.events.find((e) => e.type === "plan")?.plan;
+  const run = plan?.blocks[0];
+  eq([tomorrow.actions.length, plan?.date, run?.title, run?.start, run?.end], [0, addDays(today, 1), "跑步", "08:00", "08:30"], "未来提醒生成半小时计划，不当作已完成运动");
+  const study = await ask(api, "明天八点看书一个半小时");
+  eq(study.events.find((e) => e.type === "plan")?.plan.blocks[0]?.end, "09:30", "排程保留中文的一个半小时");
+  await ask(api, "取消");
+  for (const text of ["运动了三十多分钟", "昨天睡了二十五小时", "睡了七小时九十分", "喝水约一升", "没打卡阅读", "不要记录睡眠七小时"]) {
+    const reply = await ask(api, text);
+    check(!reply.actions.some((a) => a.kind === "habit" || a.kind === "health"), "概数、否定和错误时长不创建生活记录", text);
+  }
+  await checkRejects(() => api.commitActions([
+    { kind: "habit", input: { title: "测试回滚", date: today }, summary: "打卡" },
+    { kind: "health", input: { date: today, kind: "steps", value: NaN, label: "步数", unit: "步", workoutType: "" }, summary: "损坏的步数" },
+  ]), /没有保存/, "混合批次保存失败时报错");
+  eq((await api.habitLog()).length, 1, "事务回滚前一条已经处理的打卡");
+  await ask(api, "打卡冥想");
+  await api.clearChat();
+  await ask(api, "确认");
+  eq((await api.habitLog()).length, 1, "清空对话后不再提交已经看不到的打卡");
+});
+
+await step("习惯打卡：跨日、连续记录、个性化与分项迁移", async () => {
+  const store = createMemoryStore();
+  const app = createLocalApi(Promise.resolve(store));
+  await app.changeHabit({ type: "add", title: "  拉伸 " });
+  await checkRejects(() => app.changeHabit({ type: "add", title: "拉 伸" }), /已经有/, "同名习惯不重复添加");
+  await checkRejects(() => app.changeHabit({ type: "check", title: "拉伸", date: addDays(today, 1), done: true }), /过去/, "未来不能提前打卡");
+  for (const delta of [-9, -3, -2, -1, -1]) await app.changeHabit({ type: "check", title: "拉伸", date: addDays(today, delta), done: true });
+  const info = await buildInsight(store, settingsSchema.parse({}));
+  eq(info.checkins[0], { title: "拉伸", done: false, week: 3, streak: 3 }, "连续到昨天，近七天不含更早的记录");
+  check(describeContext(info).includes("习惯打卡"), "对话说明包含习惯依据");
+  check((await ask(app, "给我点建议")).answer.includes("拉伸"), "本地建议参考最近的打卡");
+  await ask(app, "打卡拉伸，打卡拉伸");
+  await ask(app, "确认");
+  const stats = await ask(app, "我的打卡情况");
+  check(stats.answer.includes("连续 4 天") && !stats.actions.length, "查打卡情况不会再记一条", stats.answer);
+  await app.changeHabit({ type: "check", title: "拉伸", date: yesterday, done: false });
+  eq((await buildInsight(store, settingsSchema.parse({}))).checkins[0].streak, 1, "撤销昨天的打卡会重算连续天数");
+  const exported = await app.exportSelectedBundle(false, ["habits"]);
+  eq(Object.keys(exported.bundle.sections), ["habits"], "只导出打卡不夹带其他生活数据");
+  const other = freshApi();
+  await other.saveRecords([{ kind: "sleep_hours", date: today, value: 7, label: "睡眠" }]);
+  const input = await other.readBackup(JSON.stringify(exported.bundle));
+  eq([input.preview.groups, input.preview.habits], [["habits"], 1], "预览按习惯数量显示");
+  await other.importBackup(input, "replace");
+  eq(await other.habitLog(), await app.habitLog(), "换机后保存全部历史打卡");
+  eq((await other.day(today)).summary.sleepHours, 7, "只覆盖习惯不影响睡眠");
+  await other.changeHabit({ type: "check", title: "拉伸", date: yesterday, done: true });
+  await other.importBackup(input, "merge");
+  eq((await other.habitLog())[0].dates.length, 5, "合并同名习惯时保留双方日期并去重");
+  const bad = await other.readBackup(JSON.stringify({ ...exported.bundle, sections: { habits: [{ title: "拉伸", dates: ["2026-02-30"] }] } }));
+  await checkRejects(() => other.importBackup(bad, "replace"), /损坏/, "无效日期不能用来覆盖打卡");
+  const legacy = (await app.exportBundle(false)).bundle;
+  eq(legacy.habits, await app.habitLog(), "完整备份包含习惯和打卡日期");
+  const older = await other.readBackup(JSON.stringify({ ...legacy, habits: undefined }));
+  await other.importBackup(older, "replace");
+  eq((await other.habitLog())[0].dates.length, 5, "覆盖旧版备份时，未包含的习惯记录保留");
+  const blank = await other.readBackup(JSON.stringify({ ...exported.bundle, sections: { habits: [] } }));
+  await other.importBackup(blank, "replace");
+  eq(await other.habitLog(), [], "明确选择空习惯分组可以覆盖");
+  await app.wipeAll();
+  eq(await app.habitLog(), [], "清空全部数据包括打卡");
+});
+
+await step("打卡和运动数据影响每日建议", async () => {
+  const { app } = await twoWeeks();
+  await app.changeHabit({ type: "add", title: "晨跑" });
+  await app.changeHabit({ type: "check", title: "晨跑", date: DAY, done: true });
+  await app.saveRecords([{ kind: "workout", date: DAY, value: 50, label: "晨跑", workoutType: "跑步", unit: "分钟" }]);
+  const rec = await app.dailyRecommendation(wedAt(7));
+  check(rec !== null && !rec.plan.blocks.some((b) => b.category === "exercise") && rec.basedOn.includes("习惯打卡"), "已打卡且运动达标，不重复建议晨跑或补运动", rec);
+  eq((await app.day(DAY)).events.length, 0, "打卡不会写入日程");
 });
 
 await step("主题设置", async () => {

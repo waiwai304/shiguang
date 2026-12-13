@@ -102,6 +102,8 @@ keyPassword=<这把密钥的密码>
 
 `ios/` 是 Capacitor 生成的 Xcode 工程，用 Swift Package Manager 管理插件，不需要 CocoaPods。改了网页或插件之后，在 Mac 上执行 `npm run build && npx cap sync ios`，再在 Xcode 里编译。编译和签名只能在 macOS 上做，安装步骤见[使用指南](guide.md#在-iphone-上安装需要一台-mac)。
 
+安卓文字对话使用 LiteRT-LM 0.19.1，Gradle 下载引擎。Qwen3 权重由用户在手机上按需安装，不随 APK 分发。`npm run model` 只下载 Vosk 语音识别模型。本机模式下若安装包没有带 Vosk，请使用文字输入。
+
 ## 发版时要改的版本号
 
 `package.json` 和 `package-lock.json` 里的 `version`、Android 的 `versionName` 与 `versionCode`、iOS 的版本号与构建号（`ios/App/App.xcodeproj/project.pbxproj` 里的 `MARKETING_VERSION` 和 `CURRENT_PROJECT_VERSION`），以及设置页页脚的版本。
@@ -110,10 +112,12 @@ keyPassword=<这把密钥的密码>
 
 ```
 core/                  业务逻辑，跑在应用里，也能在 Node 里单独测试
-  agent/               对话助手：八个工具（含 remember）、本机规则和真实模型两种实现、中文数字和日期的识别、接着上一轮说的追问
+  agent/               对话助手：八个工具（含 remember）、本机规则、本机文字模型和云端接口、中文数字和日期的识别、接着上一轮说的追问
+    life-log.ts        一句话记生活：从一句话里认出睡眠、运动、步数、饮水、体重和打卡，列成待确认的记录
   ai/                  模型接口、提示词、排程与总结的规则引擎
     coerce.ts          模型给的结构化内容不规整时，尽量修成能用的样子
     endpoint.ts        模型接口地址的校验
+    device.ts          本机模型：把角色、偏好、近期记录和对话拼成请求，测试模型，生成回答
   api.ts               页面用到的全部接口，读写本地数据
   store.ts             存储层：内存版（测试用）
   store.idb.ts         存储层：IndexedDB 版（应用里用）
@@ -124,6 +128,7 @@ core/                  业务逻辑，跑在应用里，也能在 Node 里单独
   daily.ts             每天的建议：挑候选、放进今天的空档、模型编排、换一版
   voice.ts             语音对话：听写请求怎么写、结果怎么读、这次用哪一路听写、离线认出来的字怎么整理、听→想→读→再听这一圈怎么推进（不碰麦克风和网络）
   insight.ts           每次对话前读一遍本机数据：此刻的情况，以及过去 28 天的完成规律
+  habit-log.ts         习惯和打卡记录：添加、打卡、撤销、补记和合并（存在本机的 kv 表里）
   ledger.ts            记账
   inbox.ts             手动粘贴通知、提取和待确认收件箱
   transfer.ts          备份的导入、导出
@@ -131,15 +136,18 @@ core/                  业务逻辑，跑在应用里，也能在 Node 里单独
   review.ts            每日总结
   vision.ts            截图识图
   scheduling.ts        时间块的放置与冲突处理
-shared/                类型和校验规则、日期与健康数据工具、角色卡（personas.ts）
+shared/                类型、校验规则和工具：日期与健康数据、角色卡（personas.ts）、习惯的连续天数和近七天统计（habits.ts）
 web/                   界面（React + Vite + Tailwind）
   src/theme.ts         浅色 / 深色主题：设置、跟随系统、系统栏图标
   src/native.ts        本地提醒、原生网络、备份分享、系统栏样式、录音与朗读
   src/voice.ts         语音对话：挑好用哪一路听写，把话筒、识别、朗读接到助手的会话上
+  src/local-model-native.ts  调用原生的本机模型：状态、下载、导入、删除、生成文字和进度
+  src/components/      HabitTracker（习惯打卡页和今天页的快捷打卡）、VoiceConversation（全屏语音对话）、DeviceModelSettings（本机模型的下载、导入和切换）
 android/               安卓工程
   app/src/main/java/app/shiguang/assistant/
                         SystemInfoPlugin：机型和几页系统设置的入口（电池优化、应用详情、本应用的通知设置）
                         VoicePlugin：语音对话的录音、停顿判断、听写上传和朗读
+                        LocalModelPlugin、LocalModelArtifact：模型安装、校验、CPU 推理和释放
                         OfflineSpeech：内置的离线识别引擎（加载模型、边录边认）
   app/src/main/assets/models/   离线识别的模型（npm run model 下载，不进仓库）
   keystore/            签名密钥和密码（不进仓库）

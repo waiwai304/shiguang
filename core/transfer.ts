@@ -12,6 +12,8 @@ import { chatTurnSchema, eventSchema, healthRecordSchema, inboxItemSchema, memor
 import type { Settings } from "../shared/schemas";
 import { loadChat, loadSummary, saveChat, saveSummary } from "./chat";
 import { loadMemories, mergeMemories } from "./memory";
+import { habitLogSchema } from "../shared/habits";
+import { loadHabitLog, restoreHabits } from "./habit-log";
 import { clearDailyPlan } from "./daily";
 import { clearPendingActions } from "./pending";
 import { normalizeAiEndpoint, sameAiEndpoint } from "./ai/endpoint";
@@ -21,10 +23,11 @@ const SELECTIVE_FORMAT = "shiguang-selective-backup";
 const APP_NAME = "拾光";
 
 export async function exportAll(store: Store, includeKey: boolean): Promise<ExportBundle> {
-  const [settings, eventRows, records, transactions, inbox, reviews, chat, chatSummary, memories] = await Promise.all([
+  const [settings, eventRows, records, habits, transactions, inbox, reviews, chat, chatSummary, memories] = await Promise.all([
     loadSettings(store),
     store.events.all(),
     store.healthRecords.all(),
+    loadHabitLog(store),
     store.ledger.all(),
     store.inbox.all(),
     store.reviews.all(),
@@ -40,6 +43,7 @@ export async function exportAll(store: Store, includeKey: boolean): Promise<Expo
     settings: includeKey ? settings : { ...settings, ai: { ...settings.ai, apiKey: "" } },
     events: eventRows.map(toEvent),
     records,
+    habits,
     transactions,
     inbox,
     reviews,
@@ -55,6 +59,7 @@ export async function exportSelected(store: Store, includeKey: boolean, groups: 
   const read = {
     events: async () => (await store.events.all()).map(toEvent),
     records: () => store.healthRecords.all(),
+    habits: () => loadHabitLog(store),
     transactions: () => store.ledger.all(),
     inbox: () => store.inbox.all(),
     reviews: () => store.reviews.all(),
@@ -77,6 +82,7 @@ const backupShape = z.object({
   settings: z.unknown().optional(),
   events: z.array(z.unknown()).default([]),
   records: z.array(z.unknown()).default([]),
+  habits: z.array(z.unknown()).default([]),
   transactions: z.array(z.unknown()).default([]),
   inbox: z.array(z.unknown()).default([]),
   reviews: z.array(z.unknown()).default([]),
@@ -159,6 +165,7 @@ export function readBackup(text: string): ParsedBackup {
     const date = normalizeDateInput(r.date, "");
     return date && Number.isFinite(r.value) ? { ...r, date } : null;
   });
+  const habits = validRows(file.habits, habitLogSchema);
   const transactions = validRows(file.transactions, transactionSchema, (t) => {
     const date = normalizeDateInput(t.date, "");
     return date && Number.isInteger(t.amountCents) && t.amountCents >= 0 ? { ...t, date } : null;
@@ -181,6 +188,7 @@ export function readBackup(text: string): ParsedBackup {
   const invalidByGroup = {
     events: events.invalid,
     records: records.invalid,
+    habits: habits.invalid,
     transactions: transactions.invalid,
     inbox: inbox.invalid,
     reviews: reviews.invalid,
@@ -197,6 +205,7 @@ export function readBackup(text: string): ParsedBackup {
     settings,
     events: events.rows,
     records: records.rows,
+    habits: habits.rows,
     transactions: transactions.rows,
     inbox: inbox.rows,
     reviews: reviews.rows,
@@ -210,6 +219,7 @@ export function readBackup(text: string): ParsedBackup {
       exportedAt: bundle.exportedAt,
       events: events.rows.length,
       records: records.rows.length,
+      habits: habits.rows.length,
       transactions: transactions.rows.length,
       inbox: inbox.rows.length,
       reviews: reviews.rows.length,
@@ -301,14 +311,15 @@ export async function importBackup(
     };
     if (selected.has("settings") && !preview.invalidByGroup.settings) await importSettings(db, bundle.settings, replace);
     if (replace) {
-      if ((["events", "transactions", "chat"] as const).some((group) => selected.has(group))) await clearPendingActions(db);
-      if ((["events", "records", "reviews", "memories", "settings"] as const).some((group) => selected.has(group))) await clearDailyPlan(db);
+      if ((["events", "records", "habits", "transactions", "chat"] as const).some((group) => selected.has(group))) await clearPendingActions(db);
+      if ((["events", "records", "habits", "reviews", "memories", "settings"] as const).some((group) => selected.has(group))) await clearDailyPlan(db);
     }
     return {
       chat: selected.has("chat") ? await importChat(db, bundle, replace) : 0,
       memories: selected.has("memories") ? await mergeMemories(db, bundle.memories, replace) : 0,
       events: await restoreRows("events", db.events, bundle.events.map((event) => ({ ...event, planId: null }))),
       records: await restoreRows("records", db.healthRecords, bundle.records),
+      habits: selected.has("habits") ? await restoreHabits(db, bundle.habits, replace) : 0,
       transactions: await restoreRows("transactions", db.ledger, bundle.transactions),
       inbox: await restoreRows("inbox", db.inbox, bundle.inbox),
       reviews: await restoreRows("reviews", db.reviews, bundle.reviews),

@@ -24,3 +24,6 @@
 -keep class org.vosk.** { *; }
 -keep class com.sun.jna.** { *; }
 -dontwarn com.sun.jna.**
+
+# LiteRT-LM 的 JNI 和序列化入口按名字调用。
+-keep class com.google.ai.edge.litertlm.** { *; }

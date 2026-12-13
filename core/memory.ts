@@ -1,6 +1,7 @@
 // 助手的长期记忆：用户在对话里说到的偏好、习惯、目标、固定安排和个人情况。
 // 对话记录只留最近几十轮，这些话却长期有效：记在这里，之后的回答、排程和每日推荐都用得上。
 // 只存在本机；用户在“设置 → 助手记忆”里看得到、删得掉，也可以关掉“从对话里记”。
+import { DATE_WORD_RE } from "../shared/dates";
 import { MEMORY_KIND_LABELS, memorySchema } from "../shared/schemas";
 import type { MemoryItem, MemoryKind } from "../shared/schemas";
 import { newId, nowIso } from "./ids";
@@ -150,6 +151,8 @@ export function extractMemories(text: string): Array<{ kind: MemoryKind; text: s
       // 没说“记住”的，只认用户在说自己的事（以“我”开头）。“每天跑步”这种是在下指令，不是在介绍自己
       if (!/^我(?:的)?/.test(body) || NOT_MEMORY_RE.test(clause)) continue;
     }
+    // 「我想明天跑步三十分钟」是一次安排，不能用来推断以后的运动目标。
+    if (DATE_WORD_RE.test(body) && !/(?:每天|天天|每周|每月|每年|每个|从.+(?:起|开始)|习惯|一般|通常|总是)/.test(body)) continue;
     const kind = kindOf(body);
     if (!kind) continue;
     const cleaned = tidy(body);

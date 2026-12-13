@@ -98,6 +98,7 @@ export interface SummaryInput {
   kind: string;
   value: number;
   createdAt: string;
+  source?: string;
   workoutType?: string;
   detail?: unknown;
   note?: string;
@@ -146,6 +147,7 @@ export function emptySummary(): HealthSummary {
     spo2: null,
     stress: null,
     weight: null,
+    waterMl: null,
     workoutMinutes: 0,
     workoutCount: 0,
     workouts: [],
@@ -178,6 +180,10 @@ export function summarize(records: SummaryInput[]): HealthSummary {
     if (!Number.isFinite(r.value)) continue;
     const kind = normalizeKind(r.kind);
     latest.set(kind, r.value);
+    // 手动和对话录入按杯累加。截图是截至该次记录的总量，之后喝的水再追加。
+    if (kind === "water" && r.value >= 0) {
+      s.waterMl = (r.source === "vision" ? 0 : s.waterMl ?? 0) + r.value;
+    }
     if (kind === "workout" && r.value > 0) {
       s.workoutMinutes += r.value;
       s.workouts.push(toWorkout(r));
@@ -194,7 +200,7 @@ export function summarize(records: SummaryInput[]): HealthSummary {
 }
 
 export function hasHealthData(h: HealthSummary): boolean {
-  return [h.steps, h.sleepHours, h.restingHr, h.spo2, h.stress, h.weight, h.calories, h.distanceKm].some((v) => v !== null) || h.workoutMinutes > 0;
+  return [h.steps, h.sleepHours, h.restingHr, h.spo2, h.stress, h.weight, h.calories, h.distanceKm, h.waterMl].some((v) => v !== null) || h.workoutMinutes > 0;
 }
 
 const HOUR_KINDS = new Set(["sleep_hours", "deep_sleep_hours", "light_sleep_hours", "rem_sleep_hours"]);
@@ -203,8 +209,9 @@ const HOUR_KINDS = new Set(["sleep_hours", "deep_sleep_hours", "light_sleep_hour
 export function formatHealthValue(kind: string, value: number): string {
   const normalized = normalizeKind(kind);
   if (HOUR_KINDS.has(normalized)) {
-    const h = Math.floor(value);
-    const m = Math.round((value - h) * 60);
+    const total = Math.round(value * 60);
+    const h = Math.floor(total / 60);
+    const m = total % 60;
     return h > 0 ? `${h} 小时 ${m} 分` : `${m} 分`;
   }
   return value.toFixed(HEALTH_KIND_META[normalized].digits);

@@ -6,6 +6,7 @@ import { useBootstrap, useDay, useDeleteRecord, useHealthRecords, useSaveRecords
 import { addDays, formatHealthRecord, hasHealthData, HEALTH_KIND_META, relativeDateLabel, todayLocal, type HealthKind } from "../shared";
 import { toast, Button, Card, Empty, Field, SectionTitle, Segmented, Select, Sheet, TextInput, useConfirm } from "../components/ui";
 import { SleepChart, StepsChart } from "../components/TrendChart";
+import { HabitTracker } from "../components/HabitTracker";
 import { ReviewSection } from "./ReviewPage";
 
 const MANUAL_KINDS: HealthKind[] = ["steps", "sleep_hours", "resting_hr", "spo2", "weight", "workout", "calories", "water", "stress", "body_fat"];
@@ -100,6 +101,7 @@ export function HealthPage({ section, onSectionChange }: { section: DataSection;
   const bootstrap = useBootstrap();
   const today = bootstrap.data?.today ?? todayLocal();
   const targets = bootstrap.data?.settings.profile.targets;
+  const device = bootstrap.data?.aiMode === "device";
   const day = useDay(today);
   const [range, setRange] = useState(7);
   const trend = useTrend(range);
@@ -129,24 +131,26 @@ export function HealthPage({ section, onSectionChange }: { section: DataSection;
       <header className="flex items-start justify-between gap-3">
         <div>
           <h1 className="font-display text-[26px] font-semibold leading-tight">数据</h1>
-          <p className="mt-0.5 text-[13px] text-ink-soft">手表和运动里的数字，每一天的回顾</p>
+          <p className="mt-0.5 text-[13px] text-ink-soft">身体数据、日常习惯与每天的回顾</p>
         </div>
         {section === "health" && (
           <div className="flex shrink-0 gap-2">
             <button onClick={() => setEntryOpen(true)} aria-label="手动录入" className="grid size-10 place-items-center rounded-full border border-line bg-card text-ink-soft">
               <Plus className="size-[18px]" />
             </button>
-            <button onClick={() => askAssistant({ kind: "vision" })} aria-label="上传截图识别" className="grid size-10 place-items-center rounded-full bg-ink text-card">
+            {!device && <button onClick={() => askAssistant({ kind: "vision" })} aria-label="上传截图识别" className="grid size-10 place-items-center rounded-full bg-ink text-card">
               <Camera className="size-[18px]" />
-            </button>
+            </button>}
           </div>
         )}
       </header>
 
-      <Segmented label="数据页的内容" value={section} onChange={onSectionChange} options={[{ value: "health", label: "身体数据" }, { value: "review", label: "每日回顾" }]} />
+      <Segmented label="数据页的内容" value={section} onChange={onSectionChange} options={[{ value: "health", label: "身体数据" }, { value: "habits", label: "习惯打卡" }, { value: "review", label: "每日回顾" }]} />
 
       {section === "review" ? (
         <ReviewSection />
+      ) : section === "habits" ? (
+        <HabitTracker today={today} />
       ) : (
         <>
       {summary && hasHealthData(summary) ? (
@@ -155,16 +159,18 @@ export function HealthPage({ section, onSectionChange }: { section: DataSection;
           <MetricTile label="昨晚睡眠" value={summary.sleepHours === null ? "—" : summary.sleepHours.toFixed(1)} unit="小时" sub={`目标 ${sleepGoal} 小时`} progress={summary.sleepHours === null ? undefined : (summary.sleepHours / sleepGoal) * 100} />
           <MetricTile label="静息心率" value={summary.restingHr === null ? "—" : String(Math.round(summary.restingHr))} unit="次/分" />
           <MetricTile label="血氧" value={summary.spo2 === null ? "—" : summary.spo2.toFixed(1)} unit="%" />
+          {summary.waterMl !== null && <MetricTile label="饮水" value={String(summary.waterMl)} unit="毫升" />}
+          {summary.weight !== null && <MetricTile label="体重" value={String(summary.weight)} unit="公斤" />}
           <MetricTile label="总消耗" value={summary.calories === null ? "—" : String(summary.calories)} unit="千卡" />
           <MetricTile label="运动" value={String(Math.round(summary.workoutMinutes))} unit="分钟" sub={summary.workoutCount ? `${summary.workoutCount} 次运动` : "今天还没有运动记录"} />
         </div>
       ) : (
         <Card>
           <Empty
-            icon={<Camera />}
+            icon={device ? <Plus /> : <Camera />}
             title="今天还没有身体数据"
-            hint="把小米运动健康、Keep 这些 App 的截图发给我，我会读出里面的步数、睡眠、心率。"
-            action={
+            hint={device ? "在手机上记录步数、睡眠时长或运动。当前使用的本机模型只支持文字。" : "把小米运动健康、Keep 这些 App 的截图发给我，我会读出里面的步数、睡眠、心率。"}
+            action={device ? <Button onClick={() => setEntryOpen(true)}>记一项数据</Button> :
               <Button variant="ink" onClick={() => askAssistant({ kind: "vision" })}>
                 上传截图
               </Button>
@@ -226,7 +232,7 @@ export function HealthPage({ section, onSectionChange }: { section: DataSection;
         <SectionTitle>记录</SectionTitle>
         {groups.length === 0 ? (
           <Card>
-            <Empty title="还没有记录" hint="上传截图或手动录入后，会显示在这里。" />
+            <Empty title="还没有记录" hint={device ? "手动录入后，会显示在这里。" : "上传截图或手动录入后，会显示在这里。"} />
           </Card>
         ) : (
           <Card className="px-4 py-1">

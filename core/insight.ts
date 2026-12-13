@@ -2,6 +2,8 @@
 // 真实模型把它写进提示词，本机规则也用它来排程、写总结。两边看的是同一份事实，给同一个人的建议才对得上。
 import { addDays, parseDateKey, toMinutes, toDateKey } from "../shared/dates";
 import { hasHealthData, summarize } from "../shared/health";
+import { habitProgress } from "../shared/habits";
+import { loadHabitLog } from "./habit-log";
 import { loadPlanTaste } from "./feedback";
 import type { PlanTaste } from "./feedback";
 import { toEvent } from "./events";
@@ -227,6 +229,7 @@ export interface Insight {
   backlog: Array<{ date: string; title: string; category: Category }>;
   /** 明天起三天里已经排好的 */
   upcoming: Array<{ date: string; title: string; start: string }>;
+  checkins: ReturnType<typeof habitProgress>[];
   health: {
     today: HealthSummary;
     week: {
@@ -285,7 +288,7 @@ export async function buildInsight(store: Store, settings: Settings, now: Date =
   const today = toDateKey(now);
   const targets = settings.profile.targets;
   const nowMin = now.getHours() * 60 + now.getMinutes();
-  const [eventRows, records, transactions, reviews, inbox, memory, taste, chatSummary] = await Promise.all([
+  const [eventRows, records, transactions, reviews, inbox, memory, taste, chatSummary, logs] = await Promise.all([
     store.events.all(),
     store.healthRecords.all(),
     store.ledger.all(),
@@ -294,6 +297,7 @@ export async function buildInsight(store: Store, settings: Settings, now: Date =
     loadMemories(store),
     loadPlanTaste(store),
     loadSummary(store),
+    loadHabitLog(store),
   ]);
   const events = eventRows.map(toEvent).sort(byDay);
   // 不限时间、还没做完的待办从更早的日子顺延过来，今天也要面对，所以算进今天的清单，不算“之前没做完的”
@@ -345,6 +349,7 @@ export async function buildInsight(store: Store, settings: Settings, now: Date =
     },
     backlog: events.filter((e) => e.date < today && e.status === "pending" && !e.untimed).slice(-8).map((e) => ({ date: e.date, title: e.title, category: e.category })),
     upcoming: events.filter((e) => e.date > today && e.date <= addDays(today, 3) && e.status === "pending").slice(0, 12).map((e) => ({ date: e.date, title: e.title, start: e.start })),
+    checkins: logs.map((row) => habitProgress(row, today)),
     health: {
       today: summarize(records.filter((r) => r.date === today)),
       week: {
@@ -390,6 +395,7 @@ export function contextParts(i: Insight): string[] {
   if (i.backlog.length) parts.push("之前没做完的事");
   if (i.upcoming.length) parts.push("接下来几天的安排");
   if (hasHealthData(i.health.today) || i.health.week.daysWithData) parts.push("近 7 天身体数据");
+  if (i.checkins.length) parts.push("习惯打卡");
   if (i.spending.count) parts.push("本月账目");
   if (i.reviews.recent.length) parts.push(`最近 ${i.reviews.recent.length} 篇总结`);
   if (i.patterns.completion.total) parts.push(`过去 ${HISTORY_DAYS} 天的完成规律`);

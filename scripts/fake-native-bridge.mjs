@@ -8,6 +8,8 @@ export function installFakeBridge() {
   const callbacks = new Map();
   // 假的“系统状态”，测试里可以随时改
   const flags = {
+    modelInstalled: false,
+    modelFail: false,
     permission: "prompt",
     ignoring: false,
     shareCancel: false,
@@ -56,7 +58,34 @@ export function installFakeBridge() {
   });
 
   // 每个插件在安卓那一侧有的方法。没列出的调用会被拒绝，这样页面多调了什么一眼就能看见
+  const modelStatus = () => ({
+    phase: flags.modelInstalled ? "ready" : "missing", model: "Qwen3 0.6B", installed: flags.modelInstalled,
+    totalBytes: 343490560, receivedBytes: flags.modelInstalled ? 343490560 : 0,
+  });
+  let cancelInstall;
   const stubs = {
+    LocalModel: {
+      status: modelStatus,
+      removeListener: ({ callbackId }) => { callbacks.delete(String(callbackId)); return {}; },
+      install: async () => {
+        win.__native.emit("LocalModel", "progress", { ...modelStatus(), phase: "downloading", receivedBytes: 171745280, message: "正在下载模型" });
+        if (flags.waitForCancel) await new Promise((_, reject) => { cancelInstall = () => reject(new Error("已取消下载")); });
+        flags.modelInstalled = true;
+        return modelStatus();
+      },
+      cancel: () => { cancelInstall?.(); cancelInstall = undefined; return {}; },
+      importModel: () => {
+        if (flags.modelFail) throw new Error("模型文件不完整或版本不符");
+        flags.modelInstalled = true;
+        return modelStatus();
+      },
+      generate: (o) => {
+        if (!flags.modelInstalled || flags.modelFail) throw new Error("本机可用内存不足");
+        if (!o.prompt) throw new Error("缺少提示词");
+        return { text: o.system ? "可以在窗边坐一会儿。" : "本机问候成功" };
+      },
+      deleteModel: () => { flags.modelInstalled = false; return modelStatus(); },
+    },
     LocalNotifications: {
       createChannel: () => ({}),
       checkPermissions: () => ({ display: flags.permission }),
@@ -94,6 +123,7 @@ export function installFakeBridge() {
     },
     // 语音对话：录音、听写、朗读。真的那套在安卓那一侧，这里只模拟“录到了、听成了什么、读完了”
     Voice: {
+      removeListener: ({ callbackId }) => { callbacks.delete(String(callbackId)); return {}; },
       status: () => ({
         recording: flags.recording,
         speaking: flags.speakingOut,
@@ -106,7 +136,8 @@ export function installFakeBridge() {
       }),
       requestPermissions: () => ((flags.mic = "granted"), { mic: flags.mic }),
       checkPermissions: () => ({ mic: flags.mic }),
-      startRecording: (options = {}) => {
+      startRecording: async (options = {}) => {
+        if (flags.micDelay) await new Promise((resolve) => setTimeout(resolve, flags.micDelay));
         if (options.offline && !flags.offline) throw Object.assign(new Error("这个安装包里没有内置的识别模型"), { code: "UNAVAILABLE" });
         if (flags.mic !== "granted") throw Object.assign(new Error("拾光要用麦克风才能听你说话。到系统设置里允许“麦克风”后再试"), { code: "PERMISSION" });
         flags.recording = true;

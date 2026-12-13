@@ -3,6 +3,7 @@
 import type { Category, PlanBlock, PlanDraft, PlanTodo, Profile } from "../../shared/schemas";
 import { categoryLabel } from "../../shared/schemas";
 import { DATE_WORD_RE, addDays, fmtMinutes, fromMinutes, mentionedDay, normalizeTimeInput, toDateKey, toMinutes } from "../../shared/dates";
+import { readNumber } from "../agent/parse";
 import { hasHealthData } from "../../shared/health";
 import { HISTORY_DAYS, SLOT_LABELS, focusTitle, normTitle, slotOf, type Slot } from "../insight";
 import { firstFit, freeSlots, resolveDayBlocks, windowFrom, type BlockSpec, type Range } from "../scheduling";
@@ -43,8 +44,6 @@ function cnHour(word: string): number {
   if (word.includes("十")) return (CN_DIGIT[word[0]] ?? 1) * 10 + (CN_DIGIT[word[2]] ?? 0);
   return CN_DIGIT[word[0]] ?? 0;
 }
-
-const CN_NUMBER: Record<string, string> = { 一: "1", 二: "2", 两: "2", 三: "3", 四: "4", 五: "5", 六: "6", 七: "7", 八: "8", 九: "9", 十: "10", 半: "0.5" };
 
 const KEYWORDS: Array<[Category, string]> = [
   [
@@ -107,10 +106,14 @@ interface Segment {
 
 function normalizeNumbers(text: string): string {
   const unitLookahead = "小时|公里|千米|分钟|刻钟|km|页|组|次|集|章|节|课|道|套|遍|轮|局|场|条|篇";
+  const amount = "[零一二两三四五六七八九十百千万]+";
   return text
-    .replace(new RegExp(`([一二两三四五六七八九十半])\\s*个?\\s*(?=${unitLookahead})`, "gi"), (m) => CN_NUMBER[m])
-    .replace(/([一二两三四五六七八九十])\s*(?=个)/g, (m) => CN_NUMBER[m])
-    .replace(/1\s*个\s*0\.5\s*小时/g, "1.5小时");
+    .replace(new RegExp(`(\\d+|${amount})\\s*个半\\s*小时`, "g"), (raw, n) => {
+      const hours = readNumber(n);
+      return hours === null ? raw : `${hours + 0.5}小时`;
+    })
+    .replace(new RegExp(`(${amount}|半)\\s*个?\\s*(?=${unitLookahead})`, "gi"), (raw, n) =>
+      n === "半" ? "0.5" : String(readNumber(n) ?? raw));
 }
 
 function tokenize(text: string): Token[] {

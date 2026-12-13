@@ -26,7 +26,6 @@ import {
   finishVoiceRecording,
   forgetRecording,
   hasVoice,
-  onRecordingLevel,
   onRecordingPartial,
   onRecordingStopped,
   onRecordingWaiting,
@@ -51,6 +50,11 @@ const errorOf = (err: unknown, fallback: string): string => (err instanceof Erro
 /** 正在听的时候界面上的“正在听 / 正在转文字” */
 type PhaseListener = (phase: "listening" | "transcribing") => void;
 
+interface ListeningSession {
+  signal: AbortSignal;
+  partial: (text: string) => void;
+}
+
 /** 听一句话的几个选项 */
 export interface ListenOptions {
   /** 说完停顿一下就自动结束 */
@@ -69,6 +73,7 @@ let currentSpeech: (() => void) | null = null;
 /** 不读了。接下来要听的时候也会先调它，免得把读的声音录进去 */
 export async function hushSpeech(): Promise<void> {
   currentSpeech?.();
+  currentSpeech = null;
   await stopSpeakingText();
 }
 
@@ -90,6 +95,7 @@ export async function sayOnce(text: string, onUnavailable: (message: string) => 
   });
   try {
     await listener.ready;
+    if (currentSpeech !== finish) return;
     let started: { id: string; started: boolean };
     try {
       started = await speakText(text);
@@ -110,7 +116,7 @@ export async function sayOnce(text: string, onUnavailable: (message: string) => 
 }
 
 /** 没听到人说话的那一类结束：不算出错，说一声就停 */
-const NO_SPEECH = "没听到你说话。点一下话筒再说一次，离麦克风近一点";
+const NO_SPEECH = "没听到你说话。靠近麦克风再试一次。";
 const MISHEARD = "没听清。周围安静一点，离麦克风近一点再说一次";
 
 /**
@@ -119,7 +125,7 @@ const MISHEARD = "没听清。周围安静一点，离麦克风近一点再说�
  * 说完了、被叫停、一直没听到声音，都算这一段结束。
  * 没听成时抛出带说明的错误（没听到人说话的那一类是 VoiceStop，quiet 为 true）。
  */
-async function recordOnce(options: ListenOptions, onPhase: PhaseListener): Promise<string> {
+async function recordOnce(options: ListenOptions, onPhase: PhaseListener, session?: ListeningSession): Promise<string> {
   const { autoStop, offline = false, allowFallback = false, onFallback } = options;
   if (!hasVoice) throw new Error("只有装成安卓应用之后才能用语音对话");
   // 正在读的回答停下再听，免得录进去自己的声音
@@ -132,6 +138,13 @@ async function recordOnce(options: ListenOptions, onPhase: PhaseListener): Promi
   let seq = -1;
   let armed = false;
   const mine = (data: { seq: number }) => armed && data.seq === seq;
+  const cancel = () => finish({ seq, reason: "cancelled", durationMs: 0 });
+  session?.signal.addEventListener("abort", cancel);
+  const partial = session && offline
+    ? onRecordingPartial((data) => {
+        if (mine(data)) session.partial(shapeOfflineTranscript(data.segments));
+      })
+    : null;
   const listener = onRecordingStopped((data) => {
     if (mine(data)) finish(data);
   });
@@ -143,8 +156,14 @@ async function recordOnce(options: ListenOptions, onPhase: PhaseListener): Promi
     : null;
   let timer: number | null = null;
   try {
-    await Promise.all([listener.ready, waiting?.ready]);
+    await Promise.all([listener.ready, waiting?.ready, partial?.ready]);
+    session?.signal.throwIfAborted();
     const started = await startVoiceRecording(autoStop, offline);
+    // 第一次申请麦克风权限时，用户可能已退出。
+    if (session?.signal.aborted) {
+      await dropVoiceRecording();
+      throw new VoiceStop("已结束语音对话", true);
+    }
     seq = started.seq;
     armed = true;
     onPhase("listening");
@@ -154,6 +173,8 @@ async function recordOnce(options: ListenOptions, onPhase: PhaseListener): Promi
       finish({ seq, reason: "error", durationMs: 0 });
     }, started.maxMs + started.waitMs + 6000);
     const stopped = await done;
+    session?.signal.throwIfAborted();
+    if (timer !== null) window.clearTimeout(timer);
     if (stopped.reason === "cancelled") throw new VoiceStop("这一段没有听", true);
     if (stopped.error) throw new Error(stopped.error);
     if (stopped.reason === "nospeech") throw new VoiceStop(NO_SPEECH, true);
@@ -166,8 +187,12 @@ async function recordOnce(options: ListenOptions, onPhase: PhaseListener): Promi
     }
     onPhase("transcribing");
     try {
-      return await api.transcribeSpeech(sendSpeech);
+      return await api.transcribeSpeech((request) => {
+        session?.signal.throwIfAborted();
+        return sendSpeech(request);
+      });
     } catch (err) {
+      session?.signal.throwIfAborted();
       if (!allowFallback || !isUnsupportedTranscriber(err)) throw err;
       // 模型接口不做听写：这一段录音还在原生层手里，让内置的离线引擎认，用户不用再说一遍
       const segments = await transcribeHeldRecording();
@@ -181,6 +206,8 @@ async function recordOnce(options: ListenOptions, onPhase: PhaseListener): Promi
     if (timer !== null) window.clearTimeout(timer);
     listener.remove();
     waiting?.remove();
+    partial?.remove();
+    session?.signal.removeEventListener("abort", cancel);
     // 听写完了或者不听了：原生层手里那段录音丢掉
     void forgetRecording();
   }
@@ -197,7 +224,7 @@ interface SystemOutcome {
  * 用手机自带的语音识别听一句话：不用 Key，厂商或谷歌的引擎，一般要联网。
  * 说完它自己结束，把文字交回来。没听成时抛出带说明的错误。
  */
-export async function hearWithSystem(onPhase: PhaseListener = () => undefined): Promise<string> {
+export async function hearWithSystem(onPhase: PhaseListener = () => undefined, session?: ListeningSession): Promise<string> {
   if (!hasVoice) throw new Error("只有装成安卓应用之后才能用语音对话");
   await hushSpeech();
   let finish: (value: SystemOutcome) => void = () => undefined;
@@ -207,6 +234,11 @@ export async function hearWithSystem(onPhase: PhaseListener = () => undefined): 
   let seq = -1;
   let armed = false;
   const mine = (data: { seq: number }) => armed && data.seq === seq;
+  const cancel = () => finish({ message: "已结束语音对话", quiet: true });
+  session?.signal.addEventListener("abort", cancel);
+  const partial = session && onSystemPartial((data) => {
+    if (mine(data)) session.partial(data.text);
+  });
   const results = onSystemResult((data) => {
     if (mine(data)) finish({ text: data.text });
   });
@@ -217,8 +249,13 @@ export async function hearWithSystem(onPhase: PhaseListener = () => undefined): 
   });
   let timer: number | null = null;
   try {
-    await Promise.all([results.ready, errors.ready]);
+    await Promise.all([results.ready, errors.ready, partial?.ready]);
+    session?.signal.throwIfAborted();
     const started = await startSystemListening();
+    if (session?.signal.aborted) {
+      await cancelSystemListening();
+      throw new VoiceStop("已结束语音对话", true);
+    }
     seq = started.seq;
     armed = true;
     onPhase("listening");
@@ -237,6 +274,8 @@ export async function hearWithSystem(onPhase: PhaseListener = () => undefined): 
   } finally {
     armed = false;
     if (timer !== null) window.clearTimeout(timer);
+    session?.signal.removeEventListener("abort", cancel);
+    partial?.remove();
     results.remove();
     errors.remove();
   }
@@ -251,11 +290,9 @@ export interface VoiceTalk {
   /** 能不能用：安卓应用里就有。听写有三条路，总有一条不用 Key */
   enabled: boolean;
   state: VoiceState;
-  /** 麦克风听到的音量，0 到 1；没在听的时候是 0 */
-  level: number;
-  listening: boolean;
-  speaking: boolean;
-  /** 边听边认出来的字；没在听或者还没认出来时是空字符串 */
+  /** 原生层确认开始后才允许手动结束这一句 */
+  capturing: boolean;
+  /** 边听边认出来的字，等最终结果期间保留 */
   heard: string;
   /** 说完停一下就自动发送 */
   autoStop: boolean;
@@ -285,9 +322,13 @@ async function askMachine(): Promise<VoiceStatus> {
  * live 为真（接了真实模型）时听写可以走模型接口；busy 为真（助手正在回答上一句）时不开始新的听。
  */
 export function useVoiceTalk(options: { enabled: boolean; active: boolean; live: boolean; busy: () => boolean; reply: (text: string) => Promise<string> }): VoiceTalk {
-  const { enabled, active } = options;
+  const { enabled } = options;
   const [state, setState] = useState<VoiceState>({ phase: "idle" });
-  const [level, setLevel] = useState(0);
+  const [capturing, setCapturing] = useState(false);
+  const attempt = useRef(0);
+  const capture = useRef<AbortController | null>(null);
+  // 麦克风权限弹窗的结果可能晚到，上一轮收尾后再打开下一轮。
+  const pending = useRef<Promise<string> | null>(null);
   const [heard, setHeard] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
   const [autoStop, setAutoStop] = useState(true);
@@ -297,7 +338,7 @@ export function useVoiceTalk(options: { enabled: boolean; active: boolean; live:
   const machine = useRef<VoiceStatus | null>(null);
   /** 这次打开应用以来，模型接口已经说过“不支持听写”：后面直接用离线的，别每句都白试一次 */
   const modelUnsupported = useRef(false);
-  /** 这一句正在用哪条路听：点话筒结束、点“结束”时要停对应的那个 */
+  /** 「说完了」和「结束对话」需要通知正在使用的录音或系统识别服务 */
   const routeInUse = useRef<VoiceRoute | null>(null);
   /** 这一次手动改过“连续对话”：读设置回来时别把它盖回去 */
   const continuousTouched = useRef(false);
@@ -320,44 +361,74 @@ export function useVoiceTalk(options: { enabled: boolean; active: boolean; live:
   if (!loopRef.current) {
     loopRef.current = new VoiceLoop({
       listen: async (onPhase) => {
+        const controller = new AbortController();
+        capture.current = controller;
+        const { signal } = controller;
+        if (pending.current) await pending.current.catch(() => undefined);
+        signal.throwIfAborted();
         // 助手还在回上一句就先等一会儿：连续对话时回答刚结束，页面的 busy 可能还没刷新过来
         for (let i = 0; i < 30 && live.current.busy(); i += 1) await new Promise((resolve) => setTimeout(resolve, 100));
+        signal.throwIfAborted();
         if (live.current.busy()) throw new VoiceStop("助手还在回答上一句，等它说完再继续");
         // 每一句都重新问一下：手机上有没有系统识别，可能是刚变的
         machine.current = await askMachine();
-        const p = prefs.current ?? (await api.voiceSettings().catch(() => null));
-        if (p) prefs.current = p;
-        const pref: VoiceInput = p?.voiceInput ?? "auto";
+        const p = await api.voiceSettings().catch(() => null);
+        signal.throwIfAborted();
+        if (!p) throw new VoiceStop("无法读取听写设置，请重新打开助手");
+        prefs.current = p;
+        const pref = p.voiceInput;
         const route = routeFor(pref);
         routeInUse.current = route;
-        if (route === "system") return hearWithSystem(onPhase);
-        return recordOnce(
-          { autoStop: p?.autoStop ?? true, offline: route === "offline", allowFallback: pref === "auto", onFallback: () => void (modelUnsupported.current = true) },
-          onPhase,
-        );
+        setAutoStop(route === "system" || p.autoStop);
+        const session: ListeningSession = {
+          signal,
+          partial: (text) => {
+            if (!signal.aborted) setHeard(text);
+          },
+        };
+        const progress: PhaseListener = (phase) => {
+          if (signal.aborted) return;
+          setCapturing(phase === "listening");
+          onPhase(phase);
+        };
+        const listening = route === "system"
+          ? hearWithSystem(progress, session)
+          : recordOnce(
+              { autoStop: p.autoStop, offline: route === "offline", allowFallback: pref === "auto", onFallback: () => void (modelUnsupported.current = true) },
+              progress,
+              session,
+            );
+        pending.current = listening;
+        try {
+          return await listening;
+        } finally {
+          if (pending.current === listening) pending.current = null;
+        }
       },
       reply: (text) => live.current.reply(text),
       speak: async (text) => {
         setNotice(null);
-        await sayOnce(text, setNotice);
+        const ticket = attempt.current;
+        const speak = await api.voiceSettings().then((p) => p.speak).catch(() => false);
+        if (speak && ticket === attempt.current) await sayOnce(text, setNotice);
       },
       hush: hushSpeech,
       drop: async () => {
+        capture.current?.abort();
         if (routeInUse.current === "system") await cancelSystemListening();
-        else await dropVoiceRecording();
-        routeInUse.current = null;
+        else if (routeInUse.current) await dropVoiceRecording();
       },
       // 轮次自己停下时（没听到、出错、点了结束）界面上的“连续对话”也跟着关掉，别让人以为还在听
       update: (next) => {
         setState(next);
-        if (next.phase !== "listening") setHeard("");
-        if (next.phase === "idle") routeInUse.current = null;
+        if (next.phase !== "listening") setCapturing(false);
+        if (next.phase !== "listening" && next.phase !== "transcribing") setHeard("");
         if (loopRef.current && !loopRef.current.continuous) setContinuousState(false);
       },
     });
   }
 
-  // 进了页面才知道那几项开关；录音的音量也在这里订阅
+  // 进了页面才知道那几项开关
   useEffect(() => {
     if (!enabled) return;
     let alive = true;
@@ -380,56 +451,22 @@ export function useVoiceTalk(options: { enabled: boolean; active: boolean; live:
       const route = resolveVoiceInput(p.voiceInput, { offline: status.offline, system: status.recognizer, live: live.current.live });
       if (route === "offline") void warmOfflineEngine().catch(() => undefined);
     })();
-    const levels = onRecordingLevel((data) => setLevel(data.level));
     return () => {
       alive = false;
-      levels.remove();
+      attempt.current += 1;
       void loopRef.current?.end();
     };
   }, [enabled]);
 
-  // 边听边认出来的字（离线识别、手机自带的识别才有）：正在听的时候显示在状态栏上
-  useEffect(() => {
-    if (!enabled) return;
-    const whileListening = (show: () => void) => {
-      if (loopRef.current?.phase === "listening") show();
-    };
-    const offline = onRecordingPartial((data) => whileListening(() => setHeard(shapeOfflineTranscript(data.segments))));
-    const system = onSystemPartial((data) => whileListening(() => setHeard(data.text)));
-    return () => {
-      offline.remove();
-      system.remove();
-    };
-  }, [enabled]);
-
-  // 切走了别一直录、一直读
-  useEffect(() => {
-    if (active) return;
-    void loopRef.current?.end();
-    setNotice(null);
-  }, [active]);
-
-  // 没在听的时候音量条归零
-  useEffect(() => {
-    if (state.phase === "listening" || state.phase === "transcribing") return;
-    setLevel(0);
-  }, [state.phase]);
-
-  // 停下之后的那句说明（没听到、太快、出错）过一会儿自己收起来
-  useEffect(() => {
-    if (state.phase !== "idle" || (!state.note && !notice)) return;
-    const timer = window.setTimeout(() => {
-      setState({ phase: "idle" });
-      setNotice(null);
-    }, 8000);
-    return () => window.clearTimeout(timer);
-  }, [state, notice]);
-
   const begin = useCallback(() => {
     const loop = loopRef.current;
-    if (!loop || !enabled) return;
+    if (!loop || !enabled || !live.current.active) return;
+    const ticket = ++attempt.current;
+    setState({ phase: "listening" });
+    setNotice(null);
     void (async () => {
-      const p = prefs.current ?? (await api.voiceSettings().catch(() => null));
+      const p = await api.voiceSettings().catch(() => null);
+      if (ticket !== attempt.current || !live.current.active) return;
       if (p) {
         prefs.current = p;
         loop.speakReplies = p.speak;
@@ -440,18 +477,24 @@ export function useVoiceTalk(options: { enabled: boolean; active: boolean; live:
         }
         setAutoStop(p.autoStop);
       }
-      setNotice(null);
       setHeard("");
       await loop.begin(loop.continuous);
     })();
   }, [enabled]);
 
   const finish = useCallback(() => {
+    if (!capturing || loopRef.current?.phase !== "listening") return;
+    setCapturing(false);
+    setState({ phase: "transcribing" });
     void (routeInUse.current === "system" ? finishSystemListening() : finishVoiceRecording());
-  }, []);
+  }, [capturing]);
 
   const end = useCallback(() => {
+    attempt.current += 1;
+    continuousTouched.current = false;
+    setNotice(null);
     void loopRef.current?.end();
+    routeInUse.current = null;
   }, []);
 
   const setContinuous = useCallback((next: boolean) => {
@@ -464,13 +507,10 @@ export function useVoiceTalk(options: { enabled: boolean; active: boolean; live:
     void api.updateSettings({ assistant: { voiceContinuous: next } }).catch(() => undefined);
   }, []);
 
-  const listening = state.phase === "listening" || state.phase === "transcribing";
   return {
     enabled,
     state,
-    level,
-    listening,
-    speaking: state.phase === "speaking",
+    capturing,
     heard,
     autoStop,
     continuous,

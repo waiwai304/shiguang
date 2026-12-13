@@ -14,7 +14,7 @@ import { SettingsPage } from "./pages/SettingsPage";
 
 export type Tab = "today" | "ledger" | "health" | "assistant" | "settings";
 /** “数据”页里的两块：身体数据、每日回顾 */
-export type DataSection = "health" | "review";
+export type DataSection = "health" | "habits" | "review";
 
 interface Nav {
   tab: Tab;

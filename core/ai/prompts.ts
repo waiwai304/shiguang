@@ -25,6 +25,7 @@ function describeHealth(h: HealthSummary): string {
   if (h.restingHr !== null) parts.push(`静息心率 ${Math.round(h.restingHr)} 次/分`);
   if (h.spo2 !== null) parts.push(`血氧 ${one(h.spo2)}%`);
   if (h.stress !== null) parts.push(`压力 ${one(h.stress)}`);
+  if (h.waterMl !== null) parts.push(`饮水 ${h.waterMl} 毫升`);
   if (h.weight !== null) parts.push(`体重 ${one(h.weight, 1)} 公斤`);
   for (const w of h.workouts) {
     const extra = [w.distanceKm ? `${w.distanceKm} 公里` : "", w.avgHr ? `平均心率 ${Math.round(w.avgHr)}` : ""].filter(Boolean);
@@ -134,6 +135,10 @@ export function describeInsight(i: Insight): string {
     sections.push(`【接下来几天已经排好的】\n${[...byDay.entries()].map(([date, items]) => `${relativeDateLabel(date, i.today)}（${fmtDateCN(date)}）：${items.join("；")}`).join("\n")}`);
   }
 
+  if (i.checkins.length) {
+    const lines = i.checkins.slice(0, 10).map((h) => `${h.title} · 近七天 ${h.week} 天，连续 ${h.streak} 天，今天${h.done ? "已" : "未"}打卡`);
+    sections.push(`【习惯打卡】${lines.join("；")}。未打卡不代表没有做，今天已打卡的习惯不再重复建议。`);
+  }
   const h = i.health;
   const health = [`今天：${describeHealth(h.today)}`];
   if (h.week.daysWithData) {

@@ -5,7 +5,10 @@ import { createEngine, resolveAiMode } from "./ai/engine";
 import { LiveEngine } from "./ai/live";
 import type { SourceImage } from "./vision";
 import { analyzeImages } from "./vision";
-import { commitAction, runAgent } from "./agent";
+import { changeHabit, loadHabitLog, HABIT_LOG_KEY, type HabitChange } from "./habit-log";
+import type { HabitLog } from "../shared/habits";
+import { lifeReply } from "./agent/life-log";
+import { commitBatch, runAgent } from "./agent";
 import { createReview, getReview, listReviews } from "./review";
 import { acceptInbox, dismissInbox, ingestNotification, listInbox, pendingCount } from "./inbox";
 import { buildTrend, progressOf } from "./stats";
@@ -26,6 +29,7 @@ import { recordPlanFeedback as savePlanFeedback } from "./feedback";
 import { addMemory as putMemory, forgetAllMemories as removeAllMemories, forgetMemory as removeMemory, loadMemories } from "./memory";
 import { foldChat } from "./summary";
 import { clearPendingActions, isCancelText, isConfirmText, isStrongConfirmText, loadPendingActions, savePendingActions } from "./pending";
+import { DEVICE_MODEL, testDeviceModel } from "./ai/device";
 import { transcribeSpeech, voicePrefsOf, type SpeechSend, type VoicePrefs } from "./voice";
 import { newId, nowIso } from "./ids";
 import type { Store } from "./store";
@@ -101,7 +105,7 @@ export interface LocalApi {
   /** 清空对话记录。助手记下的偏好、行程、账目这些数据不受影响 */
   clearChat(): Promise<void>;
   /** 用户确认后，把待确认的操作写进去 */
-  commitActions(actions: ProposedAction[]): Promise<{ events: EventItem[]; transactions: Transaction[] }>;
+  commitActions(actions: ProposedAction[], original?: ProposedAction[]): Promise<{ events: EventItem[]; transactions: Transaction[]; entries: number }>;
   /** 用户不要这一批了：清掉“对话里说确认”要用的记录 */
   discardPendingActions(actions?: ProposedAction[]): Promise<void>;
   /**
@@ -120,6 +124,8 @@ export interface LocalApi {
   forgetAllMemories(): Promise<void>;
   /** 从记录里看出来的常做的事：几次、通常几点、多在周几。不另外保存 */
   habits(): Promise<HabitSummary[]>;
+  habitLog(): Promise<HabitLog[]>;
+  changeHabit(change: HabitChange): Promise<void>;
   /** 记下用户对一份建议计划的取舍：哪些建议留下来了 */
   recordPlanFeedback(source: "plan" | "daily", items: Array<{ category: Category; start?: string; kept: boolean }>): Promise<void>;
 
@@ -195,7 +201,7 @@ export function createLocalApi(storePromise: Promise<Store>): LocalApi {
         now: new Date().toISOString(),
         today: today(),
         aiMode: resolveAiMode(settings.ai),
-        aiModel: settings.ai.visionModel,
+        aiModel: settings.ai.provider === "device" ? DEVICE_MODEL : settings.ai.textModel,
         settings: toPublicSettings(settings),
         inboxPending: await pendingCount(store),
         hasSampleData: await hasSample(store),
@@ -324,6 +330,7 @@ export function createLocalApi(storePromise: Promise<Store>): LocalApi {
       const pending = await loadPendingActions(store);
       if (pending && isCancelText(trimmed)) {
         await clearPendingActions(store);
+        emit({ type: "cancelled" });
         const answer = "好，这次先不写进去。";
         emit({ type: "answer", text: answer, aiMode: pending.mode });
         await appendChat(store, { id: newId("ch"), at: nowIso(), user: trimmed, assistant: answer, mode: pending.mode, produced: [] });
@@ -331,16 +338,14 @@ export function createLocalApi(storePromise: Promise<Store>): LocalApi {
       }
       if (pending && isConfirmText(trimmed)) {
         emit({ type: "status", text: "正在把待确认的内容写进去" });
-        const events: EventItem[] = [];
-        const transactions: Transaction[] = [];
-        for (const action of pending.actions) {
-          const saved = await commitAction(store, action);
-          if (action.kind === "transaction") transactions.push(saved as Transaction);
-          else events.push(saved as EventItem);
-        }
-        await clearPendingActions(store);
+        const { events, transactions, entries } = await store.atomicWrite(async (db) => {
+          if ((await loadPendingActions(db))?.id !== pending.id) throw new Error("待确认内容已经变化，请重新查看");
+          const saved = await commitBatch(db, pending.actions);
+          await clearPendingActions(db);
+          return saved;
+        });
         await dataChanged();
-        emit({ type: "confirmed", events: events.length, transactions: transactions.length, timed: events.some((e) => !e.untimed) });
+        emit({ type: "confirmed", events: events.length, transactions: transactions.length, entries, timed: events.some((e) => !e.untimed) });
         const answer = await savedActionsAnswer(store, pending.actions, transactions, events);
         emit({ type: "answer", text: answer, aiMode: pending.mode });
         await appendChat(store, { id: newId("ch"), at: nowIso(), user: trimmed, assistant: answer, mode: pending.mode, produced: [] });
@@ -351,6 +356,19 @@ export function createLocalApi(storePromise: Promise<Store>): LocalApi {
         const answer = "现在没有等你确认的内容。要记账直接说花了多少；排好的安排也要在卡片上过目后才会写进日程。";
         emit({ type: "answer", text: answer, aiMode: resolveAiMode(settings.ai) });
         await appendChat(store, { id: newId("ch"), at: nowIso(), user: trimmed, assistant: answer, mode: resolveAiMode(settings.ai), produced: [] });
+        return;
+      }
+      // 明确的生活记录在本机解析。此处不调用模型，也不把这句话当作日程或长期偏好。
+      const life = await lifeReply(store, trimmed, today());
+      if (life) {
+        const { answer, actions } = life;
+        if (actions.length) await savePendingActions(store, actions, "demo");
+        emit({ type: "answer", text: answer, aiMode: "demo" });
+        if (actions.length) emit({ type: "actions", actions, aiMode: "demo" });
+        await appendChat(store, {
+          id: newId("ch"), at: nowIso(), user: trimmed, assistant: answer,
+          mode: "demo", produced: actions.length ? ["actions"] : [],
+        });
         return;
       }
       // 窗口外的旧对话攒够一批了，先压成摘要：这次的回答就用得上更早的上下文
@@ -384,23 +402,24 @@ export function createLocalApi(storePromise: Promise<Store>): LocalApi {
 
     async clearChat() {
       const store = await storePromise;
-      await clearChatStore(store);
+      await store.atomicWrite(async (db) => {
+        await clearChatStore(db);
+        await clearPendingActions(db);
+      });
       await dataChanged();
     },
 
-    async commitActions(actions) {
+    async commitActions(actions, original = actions) {
       const store = await storePromise;
-      const events: EventItem[] = [];
-      const transactions: Transaction[] = [];
-      for (const action of actions) {
-        const saved = await commitAction(store, action);
-        if (action.kind === "transaction") transactions.push(saved as Transaction);
-        else events.push(saved as EventItem);
-      }
-      // 卡片上确认过了：对话里那句“确认”就不该再把同一批写一遍
-      await clearPendingActions(store);
+      const result = await store.atomicWrite(async (db) => {
+        const saved = await commitBatch(db, actions);
+        // 旧卡片或截图里的账单不应取消正在等待确认的新一批。
+        const pending = await loadPendingActions(db);
+        if (pending && JSON.stringify(pending.actions) === JSON.stringify(original)) await clearPendingActions(db);
+        return saved;
+      });
       await dataChanged();
-      return { events, transactions };
+      return result;
     },
 
     async discardPendingActions(actions) {
@@ -439,6 +458,13 @@ export function createLocalApi(storePromise: Promise<Store>): LocalApi {
 
     async forgetAllMemories() {
       await removeAllMemories(await storePromise);
+      await dataChanged();
+    },
+
+    habitLog: async () => loadHabitLog(await storePromise),
+    async changeHabit(change) {
+      const store = await storePromise;
+      await store.atomicWrite((db) => changeHabit(db, change));
       await dataChanged();
     },
 
@@ -516,7 +542,8 @@ export function createLocalApi(storePromise: Promise<Store>): LocalApi {
 
     async testAi(target): Promise<AiTestResponse> {
       const settings = await loadSettings(await storePromise);
-      const engine = target ? new LiveEngine(settings.ai) : createEngine(settings);
+      if (settings.ai.provider === "device") return testDeviceModel(target);
+      const engine = target && settings.ai.provider === "auto" ? new LiveEngine(settings.ai) : createEngine(settings);
       const model = target === "text" ? settings.ai.textModel : engine.model;
       try {
         const res = await engine.test(target);
@@ -547,7 +574,7 @@ export function createLocalApi(storePromise: Promise<Store>): LocalApi {
         store.inbox.clear(),
         store.reviews.clear(),
         // “全部清空”也删除旧版本遗留的通知监听设置与日志。
-        ...["profile", "ai", "reminders", "appearance", "assistant", "seededAt", "chat", "chatSummary", "memories", "planFeedback", "dailyPlan", "pendingActions", "notifications", "watchLog"].map((key) => store.kv.set(key, null)),
+        ...["profile", "ai", "reminders", "appearance", "assistant", "seededAt", "chat", "chatSummary", "memories", "planFeedback", "dailyPlan", "pendingActions", HABIT_LOG_KEY, "notifications", "watchLog"].map((key) => store.kv.set(key, null)),
       ]);
       await dataChanged();
     },

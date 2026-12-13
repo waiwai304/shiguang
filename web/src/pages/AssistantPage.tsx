@@ -1,8 +1,10 @@
 // AI 助手：说几句话排一天、记一笔账、查这个月花了多少、问安排或身体数据；
 // 也可以直接点话筒用语音说（安卓应用里），或者上传手表截图识别数据、粘贴通知生成行程。
 // 要写入的内容一律先给出待确认的卡片。
-import { useEffect, useRef, useState } from "react";
-import { Camera, ClipboardPaste, Mic, Send, Sparkles, Trash2 } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { VoiceConversation, type VoiceCaption } from "../components/VoiceConversation";
+import { cancelLocalModel } from "../local-model-native";
+import { Camera, ClipboardPaste, Mic, Send, Sparkles, Square, Trash2 } from "lucide-react";
 import { useNav } from "../App";
 import { api } from "../api";
 import { compressImage, toSourceImage } from "../images";
@@ -55,7 +57,7 @@ interface ActionsMessage {
   degraded?: string;
   state: "ready" | "discarded" | "done";
   /** 在对话里说“确认”写进去的，或者卡片上报的保存结果 */
-  saved?: { events: number; transactions: number; timed: boolean };
+  saved?: { events: number; transactions: number; entries: number; timed: boolean };
 }
 
 interface VisionMessage {
@@ -90,6 +92,7 @@ type MessageDraft = WithoutId<Message>;
 const EXAMPLES = [
   { tag: "排一天", text: "明天上午写周报，下午跑步 5 公里，晚上学英语" },
   { tag: "记一笔", text: "记一笔午饭 32，地铁 4 块" },
+  { tag: "记生活", text: "昨晚睡了七个半小时，跑步三十分钟，打卡阅读" },
   { tag: "查账", text: "这个月吃饭花了多少" },
   { tag: "问安排", text: "明天有什么安排" },
   { tag: "要建议", text: "给我点建议" },
@@ -107,6 +110,7 @@ export function AssistantPage({ active, intent, onIntentHandled }: { active: boo
   /** 本机保存的旧对话读完了没有。读完之前不显示“从头开始”的引导卡片 */
   const [restored, setRestored] = useState(false);
   const [input, setInput] = useState("");
+  const [voiceStart, setVoiceStart] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [noticeOpen, setNoticeOpen] = useState(false);
   const seq = useRef(1);
@@ -190,10 +194,40 @@ export function AssistantPage({ active, intent, onIntentHandled }: { active: boo
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const closeVoice = useCallback(() => {
+    voice.end();
+    setVoiceStart(null);
+  }, [voice.end]);
+
+  useEffect(() => {
+    if (!active && voiceStart !== null) closeVoice();
+  }, [active, voiceStart, closeVoice]);
+
+  // 只展示这次进入语音对话之后的消息。沿用聊天记录，不再另存字幕或录音。
+  const captions = useMemo(() => {
+    const lines: VoiceCaption[] = [];
+    if (voiceStart === null) return lines;
+    for (const m of messages) {
+      if (m.id < voiceStart) continue;
+      const add = (speaker: VoiceCaption["speaker"], text: string) => lines.push({ id: m.id, speaker, text });
+      if (m.kind === "user") add("你", m.text);
+      if (m.kind === "turn" && m.answer) add("拾光", m.answer);
+      if (m.kind === "error") add("提示", m.text);
+      if (m.kind === "actions" && m.state !== "discarded") {
+        add(m.state === "done" ? "已保存" : "待确认", m.actions.map((item) => item.summary).join("、"));
+      }
+      if (m.kind === "plan" && m.state === "ready") {
+        const items = [...m.plan.blocks, ...(m.plan.todos ?? [])];
+        add("计划草案", items.map((item) => item.title).join("、") + "。结束对话后可在助手里确认。");
+      }
+    }
+    return lines;
+  }, [messages, voiceStart]);
+
   // 内容一有变化就跟着滚到底，进展、回答、卡片都是内容
   useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-  }, [messages, busy, voice.state.phase]);
+    if (voiceStart === null) endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+  }, [messages, busy, voiceStart]);
 
   // 这一页是藏着而不是卸掉的，重新显示时直接跳到最新的那条
   useEffect(() => {
@@ -244,13 +278,14 @@ export function AssistantPage({ active, intent, onIntentHandled }: { active: boo
         } else if (ev.type === "actions") {
           produced = true;
           push({ kind: "actions", actions: ev.actions, mode: ev.aiMode, degraded: ev.degraded, state: "ready" });
-        } else if (ev.type === "confirmed") {
+        } else if (ev.type === "confirmed" || ev.type === "cancelled") {
           // 用户在对话里说了“确认”：上一轮那张卡片已经真的写进去了，卡片换成“已保存”
           setMessages((prev) => {
             const index = [...prev].reverse().findIndex((m) => m.kind === "actions" && (m as ActionsMessage).state === "ready");
             if (index < 0) return prev;
             const at = prev.length - 1 - index;
-            return prev.map((m, i) => (i === at ? ({ ...(m as ActionsMessage), state: "done", saved: { events: ev.events, transactions: ev.transactions, timed: ev.timed } } as Message) : m));
+            if (ev.type === "cancelled") return prev.map((m, i) => (i === at ? { ...m as ActionsMessage, state: "discarded" } : m));
+            return prev.map((m, i) => (i === at ? ({ ...(m as ActionsMessage), state: "done", saved: { events: ev.events, transactions: ev.transactions, entries: ev.entries, timed: ev.timed } } as Message) : m));
           });
         } else if (ev.type === "error") {
           failed = true;
@@ -308,10 +343,12 @@ export function AssistantPage({ active, intent, onIntentHandled }: { active: boo
         setInput(`${fmtDateCN(intent.date)} `);
         inputRef.current?.focus();
       } else inputRef.current?.focus();
-    } else if (intent.kind === "vision") fileRef.current?.click();
+    } else if (intent.kind === "vision") {
+      if (aiMode !== "device") fileRef.current?.click();
+    }
     else setNoticeOpen(true);
     onIntentHandled();
-  }, [intent, onIntentHandled, today]);
+  }, [intent, onIntentHandled, today, aiMode]);
 
   const regenerate = (m: PlanMessage) => {
     update<PlanMessage>(m.id, { state: "discarded" });
@@ -336,33 +373,12 @@ export function AssistantPage({ active, intent, onIntentHandled }: { active: boo
     }
   };
 
-  /** 语音那条状态栏上的一句话。正在听、又已经认出字来了，就把字露出来 */
-  const voiceHint =
-    voice.state.note ??
-    voice.notice ??
-    (voice.state.phase === "listening"
-      ? voice.heard
-        ? voice.heard
-        : voice.autoStop
-          ? "正在听…说完停一下就发出去"
-          : "正在听…说完再点一下话筒"
-      : voice.state.phase === "transcribing"
-        ? "正在转文字…"
-        : voice.state.phase === "thinking"
-          ? "助手在想…"
-          : voice.state.phase === "speaking"
-            ? "正在读回答…点话筒可以打断"
-            : voice.continuous
-              ? "在等你说话。点话筒开始，说完停一下就发出去"
-              : "");
-  const showVoiceBar = voice.enabled && (voice.state.phase !== "idle" || voice.continuous || Boolean(voice.state.note) || Boolean(voice.notice));
-
   return (
     <div className="flex flex-1 flex-col gap-3">
       <header className="flex items-center justify-between gap-3">
         <div>
           <h1 className="font-display text-[26px] font-semibold leading-tight">AI 助手</h1>
-          <p className="mt-0.5 text-[13px] text-ink-soft">{aiMode === "demo" ? "现在由本机的规则理解你的话" : `已连接 ${modelName}`}</p>
+          <p className="mt-0.5 text-[13px] text-ink-soft">{aiMode === "demo" ? "现在由本机的规则理解你的话" : aiMode === "device" ? `本机对话 · ${modelName}` : `已连接 ${modelName}`}</p>
         </div>
         <div className="flex shrink-0 items-center gap-2">
           {messages.length > 0 && (
@@ -401,10 +417,10 @@ export function AssistantPage({ active, intent, onIntentHandled }: { active: boo
               ))}
             </div>
             <div className="mt-4 grid grid-cols-2 gap-2">
-              <Button variant="outline" className="px-3" onClick={() => fileRef.current?.click()}>
+              {aiMode !== "device" && <Button variant="outline" className="px-3" onClick={() => fileRef.current?.click()}>
                 <Camera className="size-4" />
                 上传手表截图
-              </Button>
+              </Button>}
               <Button variant="outline" className="px-3" onClick={() => setNoticeOpen(true)}>
                 <ClipboardPaste className="size-4" />
                 粘贴一条通知
@@ -413,8 +429,7 @@ export function AssistantPage({ active, intent, onIntentHandled }: { active: boo
             {aiMode === "demo" && (
               <div className="mt-4">
                 <Note tone="warn">
-                  现在没有连接真实模型：排程、记账、查账、问安排和身体数据这些常见说法由本机规则处理，识图返回的是示例数据。在设置里填入 AI Key
-                  后，会换成真实模型来理解，更随意的说法也能听懂。
+                  本机规则可以排程、记账、查安排和身体数据，识图仅展示示例。在设置里可以安装安卓本机文字模型，或接入支持识图的云端模型。
                 </Note>
               </div>
             )}
@@ -513,38 +528,17 @@ export function AssistantPage({ active, intent, onIntentHandled }: { active: boo
 
       {/* 聊天较长时，输入区仍留在底部导航上方。 */}
       <div className="sticky bottom-[calc(var(--tabbar-h)+8px)] z-30 mt-auto pt-3">
-        {showVoiceBar && (
-          <div data-testid="voice-bar" className="glass-surface mb-2 flex items-center gap-2.5 rounded-[18px] border px-3.5 py-2.5">
-            {voice.listening ? <VoiceLevel level={voice.level} /> : <Mic className={`size-4 shrink-0 ${voice.speaking ? "text-accent" : "text-ink-faint"}`} />}
-            <div className="min-w-0 flex-1 text-[13px] leading-snug text-ink">{voiceHint}</div>
-            <button
-              onClick={() => voice.setContinuous(!voice.continuous)}
-              aria-pressed={voice.continuous}
-              aria-label="连续对话"
-              className={`shrink-0 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] transition ${voice.continuous ? "border-accent bg-accent/10 text-accent-deep" : "border-line text-ink-soft"}`}
-            >
-              连续对话
-            </button>
-            <button onClick={voice.end} aria-label="结束语音对话" className="shrink-0 whitespace-nowrap rounded-full border border-line px-2.5 py-1 text-[11px] text-ink-soft">
-              结束
-            </button>
-          </div>
-        )}
         <div className="glass-surface flex items-end gap-1 rounded-[25px] border p-1.5">
-          <button onClick={() => fileRef.current?.click()} aria-label="上传截图" className="grid size-10 shrink-0 place-items-center rounded-full text-ink-soft hover:bg-paper">
+          {aiMode !== "device" && <button onClick={() => fileRef.current?.click()} aria-label="上传截图" className="grid size-10 shrink-0 place-items-center rounded-full text-ink-soft hover:bg-paper">
             <Camera className="size-5" />
-          </button>
+          </button>}
           <TextArea
             ref={inputRef}
             rows={1}
             value={input}
             placeholder="想做什么、想问什么"
             className="chat-input resize-none! border-0 bg-transparent px-1 py-2 focus:bg-transparent"
-            onChange={(e) => {
-              setInput(e.target.value);
-              // 一边在听一边又打字：听的那一段就不要了，以打的字为准
-              if (voice.listening && e.target.value) voice.end();
-            }}
+            onChange={(e) => setInput(e.target.value)}
             onKeyDown={(e) => {
               // 输入法里按回车是选字，不是发送
               if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -556,14 +550,22 @@ export function AssistantPage({ active, intent, onIntentHandled }: { active: boo
           <button onClick={() => setNoticeOpen(true)} aria-label="粘贴一条通知" className="grid size-10 shrink-0 place-items-center rounded-full text-ink-soft hover:bg-paper">
             <ClipboardPaste className="size-5" />
           </button>
-          {voice.enabled && (!input.trim() || voice.listening) ? (
+          {aiMode === "device" && busy && messages.some((m) => m.kind === "turn" && m.status === "正在用本机模型回答" && m.state === "working") ? (
+            <button type="button" aria-label="停止本机回答" className="grid size-10 shrink-0 place-items-center rounded-full bg-ink text-card"
+              onClick={() => void cancelLocalModel().catch(() => toast("暂时无法停止", "error"))}>
+              <Square className="size-4" />
+            </button>
+          ) : voice.enabled && !input.trim() ? (
             <button
-              onClick={() => (voice.listening ? voice.finish() : voice.begin())}
-              disabled={voice.state.phase === "thinking" || (busy && !voice.listening)}
-              aria-label={voice.listening ? "说完了，发出去" : "语音说一句话"}
-              title={voice.listening ? "说完了，发出去" : "语音说一句话"}
+              onClick={() => {
+                setVoiceStart(seq.current);
+                voice.begin();
+              }}
+              disabled={busy || !restored}
+              aria-label="语音说一句话"
+              title="语音对话"
               data-testid="voice-mic"
-              className={`grid size-10 shrink-0 place-items-center rounded-full transition active:scale-95 disabled:opacity-35 ${voice.listening ? "animate-pulse bg-accent text-white" : "bg-paper text-ink-soft"}`}
+              className="grid size-10 shrink-0 place-items-center rounded-full bg-paper text-ink-soft transition active:scale-95 disabled:opacity-35"
             >
               <Mic className="size-[18px]" />
             </button>
@@ -580,19 +582,11 @@ export function AssistantPage({ active, intent, onIntentHandled }: { active: boo
         </div>
       </div>
 
+      {active && voiceStart !== null && (
+        <VoiceConversation voice={voice} captions={captions} device={aiMode === "device"} onEnd={closeVoice} />
+      )}
       <NoticeSheet open={noticeOpen} onClose={() => setNoticeOpen(false)} onResult={handleNoticeResult} />
     </div>
-  );
-}
-
-/** 话筒听到的音量：几根小柱子，中间那根最高 */
-function VoiceLevel({ level }: { level: number }) {
-  return (
-    <span className="flex h-4 shrink-0 items-end gap-[3px]" aria-hidden>
-      {[0.45, 0.75, 1, 0.8, 0.5].map((scale, index) => (
-        <span key={index} className="w-[3px] rounded-full bg-accent transition-all duration-150" style={{ height: `${4 + Math.max(0.06, Math.min(1, level * scale)) * 12}px` }} />
-      ))}
-    </span>
   );
 }
 

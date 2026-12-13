@@ -75,8 +75,8 @@ export const DEFAULT_AI_BASE_URL = "https://open.bigmodel.cn/api/paas/v4";
 export const DEFAULT_AI_MODEL = "glm-5.3-flash";
 
 export const aiSettingsSchema = z.object({
-  /** auto：填了 Key 就用真实模型，否则走本地演示引擎 */
-  provider: z.enum(["auto", "demo"]).default("auto"),
+  /** auto 有 Key 时联网，device 只用本机模型和规则，demo 只用规则 */
+  provider: z.enum(["auto", "demo", "device"]).default("auto"),
   baseUrl: z.string().default(DEFAULT_AI_BASE_URL),
   apiKey: z.string().default(""),
   visionModel: z.string().default(DEFAULT_AI_MODEL),
@@ -375,6 +375,7 @@ export const healthSummarySchema = z.object({
   spo2: z.number().nullable(),
   stress: z.number().nullable(),
   weight: z.number().nullable(),
+  waterMl: z.number().nullable().default(null),
   workoutMinutes: z.number(),
   workoutCount: z.number(),
   workouts: z.array(visionWorkoutSchema),
@@ -466,7 +467,7 @@ export const chatTurnSchema = z.object({
   user: z.string(),
   /** 助手的文字回答；只给出了计划或待确认的操作时为空 */
   assistant: z.string().default(""),
-  mode: z.enum(["demo", "live"]).default("demo"),
+  mode: z.enum(["demo", "live", "device"]).default("demo"),
   /** 这一轮还给出了什么 */
   produced: z.array(z.enum(["plan", "actions"])).default([]),
   /** 排计划时用的原话（已去掉日期说法）和排的日子。用户接着说“后天呢”“再加一个”时要靠它 */
@@ -534,7 +535,7 @@ export const dailyPlanSchema = z.object({
   plan: planDraftSchema.optional(),
   /** 参考了哪些数据 */
   basedOn: z.array(z.string()).default([]),
-  aiMode: z.enum(["demo", "live"]).default("demo"),
+  aiMode: z.enum(["demo", "live", "device"]).default("demo"),
   degraded: z.string().optional(),
   /** 第几版 */
   variant: z.number().int().min(1).default(1),

@@ -74,6 +74,12 @@ const say = async (text) => {
   await input().press("Enter");
 };
 const bodyText = () => page.locator("body").innerText();
+const voicePanel = () => page.getByRole("dialog", { name: "语音对话" });
+const voiceButton = (name) => voicePanel().getByRole("button", { name, exact: true });
+const endVoice = async () => {
+  await voiceButton("结束对话").click();
+  await voicePanel().waitFor({ state: "detached" });
+};
 /** 测试提醒的编号：后面重排提醒时，它不该被取消 */
 let testReminderId = 0;
 
@@ -481,7 +487,7 @@ await step("语音对话：点话筒说一句，听成文字、交给助手、�
   const card = page.getByTestId("voice-settings");
   await card.scrollIntoViewIfNeeded();
   const text = await card.innerText();
-  check(/不经过输入法/.test(text) && /麦克风/.test(text) && /不存盘/.test(text), "设置里说明了语音对话怎么用、数据去哪", text.slice(0, 400));
+  check(/不经过输入法/.test(text) && /麦克风/.test(text) && /不存盘/.test(text) && /说完了/.test(text) && /结束对话/.test(text), "设置里说明了语音对话怎么用、数据去哪", text.slice(0, 400));
   check(/能读中文的语音引擎/.test(text), "读出语音引擎的状态", text.slice(0, 400));
 
   // 试一下：录一小段 → 听成文字 → 读出来
@@ -505,26 +511,34 @@ await step("语音对话：点话筒说一句，听成文字、交给助手、�
   const chats = count(await calls(), "CapacitorHttp", "request");
   await mic.click();
   await waitForCall("Voice", "startRecording");
-  await page.getByText("正在听…说完停一下就发出去").waitFor({ timeout: 10_000 });
-  check(true, "点话筒之后开始听，状态栏说明说完停一下就发出去");
+  await voiceButton("说完了").waitFor({ timeout: 10_000 });
+  const bounds = await voicePanel().boundingBox();
+  check(bounds.width === PHONE.width && bounds.height === PHONE.height && await voicePanel().getByText(/停顿一下自动发送/).isVisible(), "点话筒进入全屏语音对话，并说明停顿发送");
+  const orb = voicePanel().getByTestId("voice-orb");
+  check(await orb.evaluate((el) => el.getAnimations({ subtree: true }).some((a) => a.animationName === "voice-breathe")), "气泡有呼吸动画");
   await page.evaluate(() => window.__native.voiceLevel(0.8));
+  await page.waitForFunction(() => document.querySelector(".voice-orb")?.style.transform.startsWith("scale(1."));
+  check(await orb.evaluate((el) => el.style.transform.startsWith("scale(1.")), "气泡随录音音量放大");
   await page.evaluate(() => window.__native.finishSpeech("autospeech", 1600));
-  await page.getByText("好，记一笔午饭 20 元，等你确认。").waitFor({ timeout: 30_000 });
+  await voicePanel().getByText("好，记一笔午饭 20 元，等你确认。").waitFor({ timeout: 30_000 });
+  await voiceButton("打断并说话").waitFor();
   check(true, "听到的话交给了助手，回答出现在对话里");
   await waitForCall("CapacitorHttp", "request", chats);
   const spokenAfter = await page.evaluate(() => window.__native.flags.spoken);
   check(spokenAfter.at(-1)?.includes("记一笔午饭 20 元"), "回答也读了出来", spokenAfter.at(-1));
   await page.evaluate(() => window.__native.speechDone("done"));
-  await page.getByRole("button", { name: "语音说一句话" }).waitFor({ timeout: 10_000 });
+  await voiceButton("继续说话").waitFor({ timeout: 10_000 });
   check(true, "读完自动回到空闲，话筒又变回可以再点");
+  check(await voicePanel().locator('[data-speaker="你"]').count() === 1, "云端听写完成后保留一条用户字幕");
   await shot("12-native-voice-chat");
+  await endVoice();
 
   // 说完的话落到了账本的待确认卡片上
   const actions = page.getByText("待确认的账目", { exact: true });
   await actions.waitFor({ timeout: 20_000 });
   check((await actions.locator("xpath=ancestor::div[contains(@class,'rounded-[20px]')][1]").innerText()).includes("午饭"), "语音说的账成了待确认的一笔");
 
-  // 连续对话：先点话筒把那条状态栏叫出来，打开“连续对话”，之后读完自动接着听
+  // 连续对话：先点话筒打开全屏对话，打开“连续对话”，之后读完自动接着听
   await setFlags({
     transcript: { status: 200, text: JSON.stringify({ text: "今天有什么安排" }) },
     chatScript: [{ content: "今天有两件事，都在下午。" }, { content: "正常" }],
@@ -536,12 +550,15 @@ await step("语音对话：点话筒说一句，听成文字、交给助手、�
   await page.getByTestId("voice-bar").getByRole("button", { name: "连续对话" }).getAttribute("aria-pressed").then((pressed) => check(pressed === "true", "打开了连续对话"));
   await page.getByText(/正在听…/).waitFor({ timeout: 10_000 });
   await page.evaluate(() => window.__native.finishSpeech("autospeech", 1200));
-  await page.getByText("今天有两件事，都在下午。").waitFor({ timeout: 30_000 });
+  await voicePanel().getByText("今天有两件事，都在下午。").waitFor({ timeout: 30_000 });
+  await voiceButton("打断并说话").waitFor();
   await page.evaluate(() => window.__native.speechDone("done"));
   // 读完接着听下一句（先等它真的开始听了，再模拟“没听到人说话”）
   await waitForCall("Voice", "startRecording", listening + 1);
   await page.getByText(/正在听…/).waitFor({ timeout: 10_000 });
   check(true, "连续对话：回答读完后自动接着听");
+  await voiceButton("连续对话").click();
+  check(await voiceButton("连续对话").getAttribute("aria-pressed") === "false", "这句听完后不再自动开麦");
   await page.evaluate(() => window.__native.finishSpeech("nospeech", 0));
   await page.getByText(/没听到你说话/).waitFor({ timeout: 10_000 });
   check(true, "一直没听到人说话就说一声停下，不再空转");
@@ -550,13 +567,14 @@ await step("语音对话：点话筒说一句，听成文字、交给助手、�
   // 结束语音对话
   await page.getByTestId("voice-bar").getByRole("button", { name: "结束" }).click();
   await page.getByTestId("voice-bar").waitFor({ state: "detached", timeout: 10_000 });
-  check(true, "点“结束”之后语音那条收起来了");
+  check(true, "结束对话后回到聊天页");
 
   // 麦克风没给：点话筒时说清楚去哪儿开
   await setFlags({ mic: "prompt" });
   await page.getByTestId("voice-mic").click();
   await page.getByText(/要用麦克风|允许“麦克风”/).waitFor({ timeout: 10_000 });
   check(true, "没有麦克风权限时说明去哪儿允许");
+  await endVoice();
 });
 
 await step("语音对话：没填 Key 也能说，用安装包里带的离线识别", async () => {
@@ -564,8 +582,9 @@ await step("语音对话：没填 Key 也能说，用安装包里带的离线识
   await setFlags({ mic: "granted", recognizer: false, offline: true, offlineReady: false, offlineFail: null, recordingOffline: false, offlineFallbacks: 0, spoken: [], heard: ["记 一笔", "午饭 二十 块"] });
   await tab("设置");
   await page.locator("select").filter({ has: page.locator("option[value='demo']") }).first().selectOption("demo");
-  await page.getByRole("button", { name: "保存并测试连接" }).click();
-  await page.getByRole("button", { name: "保存并测试连接" }).waitFor({ state: "detached", timeout: 20_000 });
+  const saveMode = shown().getByRole("button", { name: "保存", exact: true }).first();
+  await saveMode.click();
+  await saveMode.waitFor({ state: "detached", timeout: 20_000 });
 
   // 设置里：说得出三条路、这台手机有没有系统识别、离线引擎能不能加载
   const card = page.getByTestId("voice-settings");
@@ -594,14 +613,20 @@ await step("语音对话：没填 Key 也能说，用安装包里带的离线识
   await waitForCall("Voice", "startRecording", started);
   const options = (await calls()).filter((c) => c.pluginId === "Voice" && c.methodName === "startRecording").at(-1)?.options ?? {};
   check(options.offline === true, "这次录音交给离线引擎认，不发给任何接口", options);
-  await page.getByText("正在听…说完停一下就发出去").waitFor({ timeout: 10_000 });
+  await voiceButton("说完了").waitFor({ timeout: 10_000 });
   await page.evaluate(() => window.__native.recordingPartial(["记 一笔"]));
   await page.getByTestId("voice-bar").getByText("记一笔").waitFor({ timeout: 10_000 });
   await page.evaluate(() => window.__native.recordingPartial(["记 一笔", "午饭 二十 块"]));
   await page.getByTestId("voice-bar").getByText("记一笔，午饭二十块").waitFor({ timeout: 10_000 });
   check(true, "边说边把认出来的字露出来：去掉词间的空格、段间补逗号");
+  check(await voicePanel().getByTestId("voice-partial").count() === 1, "临时字幕就地更新，不追加重复行");
   await shot("15-native-voice-offline-listening");
-  await page.evaluate(() => window.__native.finishSpeech("autospeech", 2000));
+  const stops = count(await calls(), "Voice", "stopRecording");
+  await voiceButton("说完了").click();
+  await waitForCall("Voice", "stopRecording", stops);
+  await voicePanel().getByText("正在转文字…").waitFor();
+  check(await voiceButton("请稍候").isDisabled() && await voicePanel().getByTestId("voice-partial").isVisible(), "结束输入后保留字幕，等待结果时不能重复发送");
+  await page.evaluate(() => window.__native.finishSpeech("manual", 2000));
   // 前一步还留着一张待确认的卡片，这里认最新的那一张
   await page.getByText("待确认的账目", { exact: true }).last().waitFor({ timeout: 20_000 });
   check(count(await calls(), "Voice", "transcribe") === transcribes, "离线识别的文字直接交给助手，没有去调听写接口");
@@ -609,8 +634,49 @@ await step("语音对话：没填 Key 也能说，用安装包里带的离线识
   check(/午饭/.test(pending) && /20/.test(pending), "说出来的“记一笔，午饭二十块”成了待确认的一笔", pending);
   await waitForCall("Voice", "speak", speaks);
   await page.evaluate(() => window.__native.speechDone("done"));
-  await page.getByRole("button", { name: "语音说一句话" }).waitFor({ timeout: 10_000 });
+  await voiceButton("继续说话").waitFor({ timeout: 10_000 });
   check(true, "本机规则的回答也读了出来，读完回到空闲");
+  check(await voicePanel().locator('[data-speaker="你"]').count() === 1 && await voicePanel().getByTestId("voice-partial").count() === 0, "最终字幕替换临时字幕");
+  await voiceButton("继续说话").click();
+  await voiceButton("说完了").waitFor();
+  await page.evaluate(() => {
+    const bridge = window.__native;
+    bridge.recordingPartial(["明天", "早上 八点 提醒 我 跑步"]);
+    bridge.emit("Voice", "recordingPartial", { seq: bridge.flags.recordingSeq - 1, segments: ["迟到的旧字幕"] });
+  });
+  const log = voicePanel().getByRole("log");
+  await log.getByText(/提醒我跑步/).waitFor();
+  const textNow = await log.innerText();
+  check(textNow.includes("午饭二十块") && !textNow.includes("迟到的旧字幕") && await log.locator('[data-speaker="你"]').count() === 2, "多轮字幕依次保留，忽略上轮迟到结果");
+  await shot("15a-native-voice-captions");
+  await page.setViewportSize({ width: 320, height: 568 });
+  const theme = await page.evaluate(() => document.documentElement.dataset.theme);
+  await page.evaluate(() => { document.documentElement.dataset.theme = "dark"; });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.evaluate(() => window.__native.recordingPartial(["明天早上八点提醒我跑步".repeat(12)]));
+  await log.getByText(/跑步明天/).waitFor();
+  await page.waitForTimeout(400);
+  check(await log.evaluate((el) => el.scrollTop > 0 && el.scrollHeight - el.scrollTop - el.clientHeight < 3), "小屏长字幕自动滚动到末尾");
+  check(await voicePanel().evaluate((el) => Array.from(el.querySelectorAll("footer button")).every((b) => b.getBoundingClientRect().bottom <= innerHeight && b.scrollWidth <= b.clientWidth)), "小屏两个按钮保持可见");
+  check(await voicePanel().getByTestId("voice-orb").evaluate((el) => el.getAnimations({ subtree: true }).length === 0), "减少动态效果时气泡静止");
+  await shot("15b-native-voice-small-dark");
+  await page.evaluate((saved) => { document.documentElement.dataset.theme = saved; }, theme);
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.setViewportSize(PHONE);
+  const drops = count(await calls(), "Voice", "cancelRecording");
+  await endVoice();
+  await waitForCall("Voice", "cancelRecording", drops);
+  await page.evaluate(() => window.__native.finishSpeech("autospeech", 1700));
+  check(count(await calls(), "Voice", "stopRecording") === stops + 1 && !await page.getByText(/跑步明天/).count(), "结束对话丢弃未发的一句，没有第二次发送");
+  await setFlags({ micDelay: 450 });
+  const delayed = count(await calls(), "Voice", "startRecording");
+  await mic.click();
+  await waitForCall("Voice", "startRecording", delayed);
+  await page.evaluate(() => document.dispatchEvent(new Event("shiguang:back")));
+  await voicePanel().waitFor({ state: "detached" });
+  await waitForCall("Voice", "cancelRecording", drops + 2);
+  check(!await page.evaluate(() => window.__native.flags.recording), "返回键退出后，迟到的麦克风授权不会继续录音");
+  await setFlags({ micDelay: 0 });
 
   // 离线引擎在这台手机上加载不了：把原因说出来，不卡住
   await setFlags({ offlineFail: "内置的识别引擎加载不了：走查里故意让它失败" });
@@ -621,7 +687,9 @@ await step("语音对话：没填 Key 也能说，用安装包里带的离线识
   await page.evaluate(() => window.__native.finishSpeech("autospeech", 1500));
   await page.getByText(/内置的识别引擎加载不了/).waitFor({ timeout: 10_000 });
   check(true, "引擎加载不了时把原因告诉用户");
-  await page.getByRole("button", { name: "语音说一句话" }).waitFor({ timeout: 10_000 });
+  await voiceButton("继续说话").waitFor({ timeout: 10_000 });
+
+  await endVoice();
 
   // 这台手机有系统自带的识别时，自动用它（不用 Key）；说完文字从 systemResult 来
   await setFlags({ offlineFail: null, recognizer: true });
@@ -634,11 +702,25 @@ await step("语音对话：没填 Key 也能说，用安装包里带的离线识
   await waitForCall("Voice", "startSystemListening", listens);
   await page.getByText(/正在听/).waitFor({ timeout: 10_000 });
   await page.evaluate(() => window.__native.systemPartial("这个月"));
+  await voicePanel().getByText(/这个月/).waitFor();
+  const systemStops = count(await calls(), "Voice", "stopSystemListening");
+  await voiceButton("说完了").click();
+  await waitForCall("Voice", "stopSystemListening", systemStops);
+  check(await voicePanel().isVisible(), "手机自带识别点说完了只结束本句");
   await page.evaluate(() => window.__native.systemResult("这个月花了多少"));
   await waitForCall("Voice", "speak", systemSpeaks);
   check(true, "有系统识别时自动用它，不用 Key");
-  await page.evaluate(() => window.__native.speechDone("done"));
-  await page.getByRole("button", { name: "语音说一句话" }).waitFor({ timeout: 10_000 });
+  await voiceButton("打断并说话").click();
+  await waitForCall("Voice", "startSystemListening", listens + 1);
+  await voiceButton("说完了").waitFor();
+  check(!await page.evaluate(() => window.__native.flags.speakingOut), "打断朗读后再听下一句");
+  await page.evaluate(() => {
+    Object.defineProperty(document, "hidden", { configurable: true, value: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+    delete document.hidden;
+  });
+  await voicePanel().waitFor({ state: "detached" });
+  check(!await page.evaluate(() => window.__native.flags.systemListening), "应用进入后台时结束系统听写并关闭语音页");
 
   // 又接上模型，可它不做听写（404）：手里那段录音改交给离线引擎，用户不用再说一遍
   await setFlags({ recognizer: false, transcript: { status: 404, text: "" } });
@@ -657,10 +739,105 @@ await step("语音对话：没填 Key 也能说，用安装包里带的离线识
   await page.evaluate(() => window.__native.finishSpeech("autospeech", 1600));
   await waitForCall("Voice", "transcribeOffline", fallbacks);
   await waitForCall("CapacitorHttp", "request", http);
+  await voiceButton("打断并说话").waitFor();
   await page.evaluate(() => window.__native.speechDone("done"));
-  await page.getByRole("button", { name: "语音说一句话" }).waitFor({ timeout: 20_000 });
+  await voiceButton("继续说话").waitFor({ timeout: 20_000 });
+  await endVoice();
   check(count(await calls(), "Voice", "startRecording") === turns + 1, "模型接口不支持听写时，同一段录音改用离线引擎认，没有让用户再说一遍");
   await shot("16-native-voice-fallback");
+});
+
+await step("本机模型：取消、校验、安装、离线聊天和删除", async () => {
+  await tab("设置");
+  const card = page.getByTestId("device-model");
+  const press = (name) => card.getByRole("button", { name, exact: true }).click({ timeout: 8000 });
+  await card.waitFor({ timeout: 8000 });
+  const prior = await calls();
+  check(count(prior, "LocalModel", "install") === 0 && count(prior, "LocalModel", "generate") === 0, "进入设置没有自行下载或推理");
+  await setFlags({ waitForCancel: true });
+  await press("下载模型");
+  await card.getByText("50%").waitFor({ timeout: 5000 });
+  await press("取消");
+  await card.getByText("已取消下载").waitFor({ timeout: 5000 });
+  check(count(await calls(), "LocalModel", "cancel") === 1, "下载显示进度，可以取消");
+  await setFlags({ waitForCancel: false, modelFail: true });
+  await press("从文件导入");
+  await card.getByText(/文件不完整/).waitFor({ timeout: 5000 });
+  check(!await card.getByText("使用本机模型").count(), "校验失败不能启用");
+  await setFlags({ modelFail: false });
+  await press("从文件导入");
+  await press("测试本机模型");
+  await card.getByText(/本机问候成功/).waitFor({ timeout: 5000 });
+  check(!last(await calls(), "LocalModel", "generate").options.system, "测试不含个人上下文");
+  await press("使用本机模型");
+  await card.getByText(/正在使用/).waitFor({ timeout: 8000 });
+  await page.locator(".z-\\[90\\]").waitFor({ state: "detached", timeout: 6000 });
+  await card.scrollIntoViewIfNeeded();
+  await shot("17-native-device-model");
+  await tab("数据");
+  await shown().getByRole("button", { name: "手动录入", exact: true }).waitFor();
+  check(!await shown().getByRole("button", { name: "上传截图识别" }).count(), "数据页本机模式保留手动录入并移除识图入口");
+  await tab("设置");
+  await card.getByText(/正在使用/).waitFor({ timeout: 8000 });
+  check(!await shown().getByPlaceholder("例如智谱开放平台的 API Key").count(), "选用本机模型后隐藏云端凭据与探针");
+  await assistant();
+  await page.getByText(/本机对话 · Qwen3/).waitFor({ timeout: 8000 });
+  check(!await page.getByRole("button", { name: "上传截图" }).count(), "文字模型不提供识图");
+  await setFlags({ recognizer: true, offline: true, heard: ["如何", "放松"] });
+  const mic = page.getByRole("button", { name: "语音说一句话" });
+  const start = count(await calls(), "Voice", "startRecording");
+  const spoken = count(await calls(), "Voice", "speak");
+  await mic.click();
+  await waitForCall("Voice", "startRecording", start);
+  check(await page.evaluate(() => window.__native.flags.recordingOffline), "即使系统识别可用，本机模型仍走离线听写");
+  await page.evaluate(() => window.__native.finishSpeech("autospeech", 1600));
+  await voicePanel().getByText("可以在窗边坐一会儿。").waitFor({ timeout: 8000 });
+  check(!await voiceButton("连续对话").count(), "本机模型不提供自动连续录音");
+  await endVoice();
+  await mic.waitFor({ timeout: 8000 });
+  check(count(await calls(), "Voice", "speak") === spoken, "本机模式不把回答交给系统朗读");
+  // 在本机模型模式通过语音记录生活，不调用外部接口。
+  const generated = count(await calls(), "LocalModel", "generate");
+  await setFlags({ heard: ["昨晚 睡了 七 个 半 小时", "跑步 三十 分钟", "打卡 阅读"] });
+  await mic.click();
+  await voiceButton("说完了").waitFor();
+  await page.evaluate(() => window.__native.recordingPartial());
+  await voicePanel().getByText(/七个半小时/).waitFor();
+  await voiceButton("说完了").click();
+  await page.evaluate(() => window.__native.finishSpeech("manual", 2300));
+  await voicePanel().getByText(/整理了 3 项生活记录/).waitFor();
+  await voiceButton("继续说话").click();
+  await voiceButton("说完了").waitFor();
+  await setFlags({ heard: ["确认"] });
+  await page.evaluate(() => window.__native.finishSpeech("autospeech", 1200));
+  await voicePanel().getByText(/都写进去了/).waitFor();
+  await shot("17-native-life-voice");
+  await endVoice();
+  await page.getByText(/3 项生活记录已保存/).first().waitFor();
+  check(count(await calls(), "LocalModel", "generate") === generated, "本地语音记录与确认不需要调用模型");
+  await tab("数据");
+  await page.getByRole("tab", { name: "习惯打卡" }).click();
+  await page.getByRole("button", { name: "阅读 · 今天" }).waitFor();
+  check(true, "语音确认后可在打卡页看到结果");
+  await assistant();
+  await say("陪我聊聊窗外的风景");
+  await page.getByText("可以在窗边坐一会儿。").nth(1).waitFor({ timeout: 8000 });
+  const request = last(await calls(), "LocalModel", "generate").options;
+  check(request.prompt === "陪我聊聊窗外的风景" && request.system.includes("拾光") && !JSON.stringify(request).includes("test-key"), "对话带上下文，原生模型不接收云端 Key");
+  await setFlags({ modelFail: true });
+  await say("再聊一会儿吧");
+  await page.getByText(/本机可用内存不足/).waitFor({ timeout: 8000 });
+  check(count(await calls(), "CapacitorHttp", "request") === count(prior, "CapacitorHttp", "request"), "已存 Key 时本机测试、聊天和加载失败都不触发云端请求");
+  await setFlags({ modelFail: false });
+  await tab("设置");
+  await press("删除模型");
+  await page.getByRole("dialog", { name: "删除本机模型？" }).getByRole("button", { name: "删除", exact: true }).click();
+  await card.getByText(/未安装/).waitFor({ timeout: 8000 });
+  check(await shown().locator("select").filter({ has: page.locator("option[value='demo']") }).first().inputValue() === "demo", "删除当前模型后只用本机规则");
+  await press("下载模型");
+  await card.getByText(/校验通过/).waitFor({ timeout: 8000 });
+  check(count(await calls(), "LocalModel", "install") === 2, "取消后仍能重新下载");
+  check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "手机宽度下没有横向溢出");
 });
 
 await step("全程没有控制台报错", async () => {

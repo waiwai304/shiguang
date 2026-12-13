@@ -50,11 +50,11 @@
 ## 四、常用命令与验收标准
 
 ```bash
-npm run check               # tsc --noEmit + 回归测试（0.8.4 通过 566 项）
+npm run check               # tsc --noEmit + 回归测试（1.3 通过 645 项）
 npm run build               # 构建 dist/
 npm run preview             # 另开终端，127.0.0.1:5180
-npm run walkthrough         # Chrome 无头走查（0.8.4 通过 141 项），截图 demo-shots/
-npm run walkthrough:native  # 假原生桥走查（0.8.4 通过 107 项），截图 demo-shots/native/
+npm run walkthrough         # Chrome 无头走查（1.3 通过 150 项），截图 demo-shots/
+npm run walkthrough:native  # 假原生桥走查（1.3 通过 140 项），截图 demo-shots/native/
 npm run apk                 # check → build → cap sync → 复制到构建目录 → gradlew assembleRelease → 核对 → 复制到 release/
 npm run icons               # 改了 assets/icon.png 后重新生成图标
 npm run model               # 下载离线识别的模型（不进仓库）。克隆下来之后、要打带离线识别的包之前跑一次
@@ -302,6 +302,20 @@ npm run shots               # 重新生成 README 的截图（docs/images/），
   - 提示条 3.2 秒才消失。截图前用 `quiet()` 等 `.z-[90]` 那个容器没了再截。找“已保存”要限定在提示条的容器里，否则会匹配到助手页里藏着的“已保存：”，等不到它出现。
   - 示例数据里没有“给妈妈买生日礼物”这件待办。要先在助手里说“记一个待办：给妈妈买生日礼物”并确认，后面才点得开便利贴。
   - 语音那张要在建页面**之前**给 context 装假桥（`addInitScript(installFakeBridge)`），再把 `__native.flags` 设成没有系统识别、离线引擎已加载，点话筒，推 `recordingPartial`。
+  - 1.3 加了两张。`life-log.png` 是在助手里说一句“昨晚睡了七个半小时，今天跑步三十分钟，走了八千步，打卡睡前阅读”之后那张待确认的卡片：拍完不确认，后面的截图就不受它影响；对话不会自己滚到这张卡片，要用 `shootCard` 把它滚上来。`habits.png` 要先在“习惯打卡”里建两个习惯、昨天和今天各打一次卡，才拍得出连续天数；建过习惯之后“今天”页会多出一排打卡按钮，所以 `dark.png` 排在它后面截。
   - 门面图 `hero.jpg` 是一段 HTML（左边的图标和三行字，右边三台“手机”）用 Chrome 截出来的；`how-it-works.svg` 是手画的，脚本不动它。
   - 出错时在系统临时目录里留一张 `readme-shots-fail.png` 和页面文字。
 - **按“全新克隆”验证过再说“能构建”**：在另一个目录 `git clone` 一份，照 README 的步骤走一遍（`npm ci` → `npm run check` → `npm run build` → `npm run model` → `npm run apk`），再把打出来的包和原来的对比 `classes.dex` 和网页脚本的校验值。验证用的那份克隆放在本机的临时目录里（位置见 `AGENTS.local.md`），用完删掉。0.8.4 整理完之后这样验证过一次：克隆里 `npm ci` → `check`（566 项）→ `build` → `model`（13 个文件）→ `apk` 全部通过，打出来的包和原来的 `release/shiguang-0.8.4.apk` 解开后逐个相同。**在 Windows 上解 APK 会丢文件**：资源名被压缩后，`res/` 里有 12 对文件名只差大小写，`unzip` 会拿一个覆盖另一个，475 个条目只剩 463 个（之前记的“463 个逐个相同”和那次扫描，就是这么漏了 12 个）。解包、对比、扫描都要用碰到大小写冲突就另存名字的方式，并核对“解出的文件数 = 中央目录里的条目数”（1.0 发版时按 475 个重查过，0.8.4 和 1.0 都是干净的）。注意那次能签出名，是因为共享的构建副本里留着 `android/keystore/`；在全新的构建目录里打（比如发版时的隔离目录），克隆里没有密钥就会停在 `validateSigningRelease`，提示 `Keystore file not set for signing config release`，要先把另行备份的 `android/keystore/` 复制进克隆（1.0 发版时踩到）。换一台机器要先自己生成密钥。
+
+## 二十、1.1 到 1.3：本机模型、全屏语音对话、生活记录和习惯打卡
+
+1.1 和 1.2 没有单独发布，1.3 的 Release 一起说明了它们。各项怎么用写在 `docs/guide.md`（“三种模式”“安装本机模型”“记录睡眠、运动和生活习惯”“语音对话”）。
+
+- **三种方式**：本机规则（默认，不联网）、本机模型（64 位 ARM 的安卓，文字对话在手机上生成）、云端接口（使用方式选“自动”并且保存了 Key 才启用）。前两种不会自己切到云端。设置里 `ai.provider` 的值是 `"auto" | "demo" | "device"`。
+- **本机模型**：`core/ai/device.ts`、`android/app/src/main/java/app/shiguang/assistant/LocalModelPlugin.java` 和 `LocalModelArtifact.java`、`web/src/local-model-native.ts`、`web/src/components/DeviceModelSettings.tsx`。引擎是 `com.google.ai.edge.litertlm:litertlm-android:0.19.1`，由 Gradle 下载，所以安装包从 65 MB 左右变成 88 MB 左右。Qwen3 0.6B 的权重（约 344 MB）既不在仓库里也不在安装包里：用户在手机上点“下载模型”，或者从文件导入；应用校验文件大小和 SHA-256，对不上就不启用。`npm run model` 下载的仍然只是 Vosk 的语音识别模型。
+- **语音对话**改成了全屏页（`web/src/components/VoiceConversation.tsx`）：「说完了」发送这一句，「继续说话」接着说，「结束对话」退出；气泡随音量起伏。本机模型模式下只用内置的离线听写，回答只显示文字。
+- **生活记录**（`core/agent/life-log.ts`）：一句话里按分句和日期认出睡眠、运动时长、步数、饮水、体重和打卡，先列成待确认的卡片，说「确认」或者点按钮才保存（`core/agent/index.ts` 批量写入；有一条坏了，整批回滚）。说出入睡和起床两个钟点时算的是间隔，判断不了夜里醒着的时间。同一天的睡眠、步数、体重取最后一次，运动时长按次相加，饮水按单次的量记。规则认不全所有说法，所以卡片上要让人核对日期和数字。
+- **习惯打卡**（`core/habit-log.ts`、`shared/habits.ts`、`web/src/components/HabitTracker.tsx`）：习惯和打卡日期存在本机的 kv 表里。同名习惯同一天只算一次；连续天数算到今天，今天还没打卡就先算到昨天；打卡不会完成同名的待办。「今天」页显示前六个习惯的快捷按钮。问「我的打卡情况」能看每项的进度。
+- **备份**：习惯是独立的分组 `habits`，可以单独导出和恢复；合并时按名称和日期去重。导入不含这个分组的旧备份时，本机的打卡不会被清空。读习惯备份要用 1.3 或更新的版本。
+- **每天的建议和对话前的读取**都带上了习惯：已经打过卡的习惯不再建议，运动达标的那天不再补运动目标；发给模型的摘要里有习惯名称和打卡进度，并写明“没打卡不等于没做”。
+- **验证**（2026-12-13，发 1.3 之前在这台机器上重跑）：`check` 645 项、`walkthrough` 150 项、`walkthrough:native` 140 项，全部通过。和以前一样没有真机：安装、离线识别的准确率、本机模型的速度和内存占用，都没有在手机上试过。

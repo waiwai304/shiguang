@@ -38,6 +38,7 @@ import {
   type ThemeOption,
 } from "../shared";
 import { toast, Button, Card, Field, Note, Select, Sheet, TextInput, TextArea, Toggle, useConfirm } from "../components/ui";
+import { DeviceModelSettings } from "../components/DeviceModelSettings";
 import { PersonaSettings } from "../components/PersonaSettings";
 
 /** 一个可以单独保存的设置区块，有改动时才出现保存按钮 */
@@ -123,7 +124,7 @@ function AiSettings() {
   const bootstrap = useBootstrap();
   const { persist, saving } = usePersist();
   const ai = bootstrap.data?.settings.ai;
-  const [provider, setProvider] = useState<"auto" | "demo">(ai?.provider ?? "auto");
+  const [provider, setProvider] = useState<"auto" | "demo" | "device">(ai?.provider ?? "auto");
   const [baseUrl, setBaseUrl] = useState(ai?.baseUrl ?? DEFAULT_AI_BASE_URL);
   const [visionModel, setVisionModel] = useState(ai?.visionModel ?? DEFAULT_AI_MODEL);
   const [textModel, setTextModel] = useState(ai?.textModel ?? DEFAULT_AI_MODEL);
@@ -137,6 +138,7 @@ function AiSettings() {
   const [testing, setTesting] = useState<AiProbeTarget | null>(null);
 
   useEffect(() => {
+    setTestResult(null);
     setProvider(ai?.provider ?? "auto");
     setBaseUrl(ai?.baseUrl ?? DEFAULT_AI_BASE_URL);
     setVisionModel(ai?.visionModel ?? DEFAULT_AI_MODEL);
@@ -195,17 +197,21 @@ function AiSettings() {
   };
 
   return (
-    <SettingsCard title="AI 接入" description="填入支持识图的模型接口后，对话助手、排程、识图和每日总结都会换成真实模型的结果。" dirty={dirty} saving={saving} onSave={saveAll}>
-      <Field label="使用方式" hint="选“自动”时，填了 Key 就用真实模型，否则用本机的规则。">
+    <SettingsCard title="AI 接入" description="选择适合你的方式。记录保存在手机上，使用云端时会发送本次请求所需的内容。" dirty={dirty} saving={saving} onSave={saveAll}>
+      <Field label="使用方式" hint={provider === "device" ? "已保存的云端 Key 不会用于本机模式。" : "没有 Key 时，自动模式使用本机规则。"}>
         <Select
           value={provider}
-          onChange={(v) => setProvider(v as "auto" | "demo")}
+          onChange={(v) => setProvider(v as "auto" | "demo" | "device")}
           options={[
-            { value: "auto", label: "自动：有 Key 就用真实模型" },
+            { value: "auto", label: "自动 · 有 Key 时使用云端" },
+            ...(ai?.provider === "device" ? [{ value: "device", label: "本机模型 · Qwen3 0.6B" }] : []),
             { value: "demo", label: "只用本机的规则，不联网" },
           ]}
         />
       </Field>
+      <DeviceModelSettings selected={ai?.provider === "device"} dirty={dirty || saving || testing !== null}
+        switchTo={(next) => persist({ ai: { provider: next } }, next === "device" ? "已启用本机模型" : "已切换到本机规则")} />
+      {provider === "auto" && <>
       <Field label="API Key" hint={ai?.apiKeySet
         ? addressChanged ? "接口地址已修改，保存时会清除原来的 Key。请填写新地址的 Key。" : `已保存一个 Key（${ai.apiKeyHint}）。这里留空表示继续用它。`
         : "Key 保存在本机，用于向你填写的模型接口验证身份。"}>
@@ -252,22 +258,24 @@ function AiSettings() {
         </Field>
       </div>
 
-      <details className="rounded-2xl border border-line bg-paper/65 px-3.5 py-2.5">
+      </>}
+      {provider !== "demo" && <details className="rounded-2xl border border-line bg-paper/65 px-3.5 py-2.5">
         <summary className="cursor-pointer text-[14px] font-medium">生成参数</summary>
-        <p className="mb-3 mt-2 text-[12px] text-ink-soft">用于对话回复。留空使用应用默认值。</p>
+        <p className="mb-3 mt-2 text-[12px] text-ink-soft">{provider === "device" ? "用于本机和云端对话。本机默认回复 256 Token，最多 512。" : "用于对话回复。留空使用应用默认值。"}</p>
         <div className="grid grid-cols-2 gap-3">
           <Field label="温度（0–2）">
-            <TextInput type="number" min="0" max="2" step="any" placeholder="0.4" value={temperature} onChange={(e) => setTemperature(e.target.value)} />
+            <TextInput type="number" min="0" max="2" step="any" placeholder={provider === "device" ? "0.7" : "0.4"} value={temperature} onChange={(e) => setTemperature(e.target.value)} />
           </Field>
           <Field label="采样范围 Top P">
             <TextInput type="number" min="0.01" max="1" step="any" placeholder="模型默认" value={topP} onChange={(e) => setTopP(e.target.value)} />
           </Field>
           <Field label="最大输出 Token">
-            <TextInput type="number" min="1" max="131072" step="1" placeholder="6000" value={maxTokens} onChange={(e) => setMaxTokens(e.target.value)} />
+            <TextInput type="number" min="1" max="131072" step="1" placeholder={provider === "device" ? "256" : "6000"} value={maxTokens} onChange={(e) => setMaxTokens(e.target.value)} />
           </Field>
         </div>
-      </details>
+      </details>}
 
+      {provider === "auto" && <>
       <div>
         <div className="flex flex-wrap gap-2">
           <Button variant="outline" onClick={() => void test("vision")} disabled={testing !== null || saving} loading={testing === "vision"}>
@@ -296,6 +304,7 @@ function AiSettings() {
         接入之后，每次和助手说话会发给模型接口三样东西：你说的这句话、最近几轮对话、以及从这台设备的数据里整理出的一份摘要（今天的安排、没做完的事、近
         7 天身体数据、本月账目、最近的总结和过去 28 天的完成规律）。不填 Key 时这些都不会离开手机。
       </Note>
+      </> }
     </SettingsCard>
   );
 }
@@ -441,7 +450,7 @@ function AssistantSettings() {
         </details>
       )}
 
-      <Note>{aiMode === "demo" ? "这些只存在本机，不会离开这台设备。" : "这些只存在本机；和助手对话时，会连同上下文一起发给你自己填的模型接口。"}</Note>
+      <Note>{aiMode !== "live" ? "这些只存在本机，不会离开这台设备。" : "这些只存在本机；和助手对话时，会连同上下文一起发给你自己填的模型接口。"}</Note>
     </SettingsCard>
   );
 }
@@ -701,7 +710,8 @@ function VoiceSettings() {
   const bootstrap = useBootstrap();
   const { persist, saving } = usePersist();
   const assistant = bootstrap.data?.settings.assistant;
-  const live = (bootstrap.data?.aiMode ?? "demo") === "live";
+  const live = bootstrap.data?.aiMode === "live";
+  const device = bootstrap.data?.aiMode === "device";
   const status = useSystemState(voiceStatus, null);
   const [mic, setMic] = useState("prompt");
   const [asrModel, setAsrModel] = useState("");
@@ -721,7 +731,7 @@ function VoiceSettings() {
   const baseUrl = bootstrap.data?.settings.ai.baseUrl ?? DEFAULT_AI_BASE_URL;
   const fallbackModels = defaultAsrModels(baseUrl);
   const saved = assistant?.asrModel ?? "";
-  const voiceInput: VoiceInput = assistant?.voiceInput ?? "auto";
+  const voiceInput: VoiceInput = device ? "offline" : assistant?.voiceInput ?? "auto";
   const ttsText =
     status?.tts === "ready"
       ? "手机里有能读中文的语音引擎"
@@ -781,6 +791,7 @@ function VoiceSettings() {
           ? await hearWithSystem((phase) => setTrying(phase))
           : await hearOnce({ autoStop: true, offline: chosen === "offline", allowFallback: voiceInput === "auto" }, (phase) => setTrying(phase));
       setResult({ ok: true, text });
+      if (device) return;
       setTrying("speaking");
       await sayOnce(`我听到你说的是：${text}`, (message) => setResult({ ok: true, text: `${text}（${message}）` }));
     } catch (err) {
@@ -805,7 +816,7 @@ function VoiceSettings() {
     <Card className="p-5" testId="voice-settings">
       <h2 className="font-display text-[18px] font-semibold">语音对话</h2>
       <p className="mt-1 text-[13px] leading-relaxed text-ink-soft">
-        在 AI 助手右下角点话筒，直接说话就行：应用自己录，不经过输入法；说的话换成文字有三条路（不用 Key 也能用），回答用手机自带的语音引擎读出来。说完停一下就发出去。
+        在 AI 助手点话筒进入全屏对话，不经过输入法。点「说完了」发送这一句，点「结束对话」退出并放弃还在录的内容。
       </p>
 
       {!hasVoice ? (
@@ -829,6 +840,7 @@ function VoiceSettings() {
             />
           </div>
 
+          {device ? <Note>使用本机模型时，只用内置离线听写，回答只显示文字。原来的听写和朗读偏好会保留。</Note> : <>
           <Field label="听写方式" hint="把说的话换成文字，用哪一边。“自动”会挑这台手机上最准的那个；没填 Key 时用内置的离线识别，不用任何设置。">
             <Select
               value={voiceInput}
@@ -849,15 +861,17 @@ function VoiceSettings() {
             checked={assistant?.voiceSpeak ?? true}
             onChange={(next) => void persist({ assistant: { voiceSpeak: next } }, next ? "会读出回答" : "回答只显示文字")}
           />
+          </>}
           <ToggleRow
             label="说完停一下就发送"
-            hint="说到这儿停一下（一秒半左右）就发出去；关掉后要再点一下话筒才算说完"
+            hint="停顿约一秒半就发送。关闭后可点「说完了」发送，手机自带识别由系统判断停顿。"
             checked={assistant?.voiceAutoStop ?? true}
-            onChange={(next) => void persist({ assistant: { voiceAutoStop: next } }, next ? "停顿一下就发送" : "说完点话筒才发送")}
+            onChange={(next) => void persist({ assistant: { voiceAutoStop: next } }, next ? "停顿一下就发送" : "可以点「说完了」发送")}
           />
+          {!device && <>
           <ToggleRow
             label="连续对话"
-            hint="回答读完后自动接着听，像打电话一样；助手在读的时候点话筒可以打断"
+            hint="回答结束后自动接着听，朗读时点「打断并说话」可以直接说下一句"
             checked={assistant?.voiceContinuous ?? false}
             onChange={(next) => void persist({ assistant: { voiceContinuous: next } }, next ? "回答完会接着听" : "回答完就停")}
           />
@@ -873,13 +887,14 @@ function VoiceSettings() {
             </div>
           </Field>
 
+          </>}
           <div>
             <Button variant="outline" onClick={() => void tryVoice()} loading={trying !== null}>
               <Mic className="size-4" />
               {trying === "listening" ? "正在听…说一句话" : trying === "transcribing" ? "正在听写…" : trying === "speaking" ? "正在读…" : "试一下：说一句话"}
             </Button>
             <p className="mt-2 text-[12px] leading-relaxed text-ink-faint">
-              {chosen === "offline" ? "用内置的离线识别试：会录一小段、在这台手机上认成文字，再把听到的读出来。" : chosen === "system" ? "用手机自带的识别试：会录一小段、交给手机的识别服务，再把听到的读出来。" : "会录一小段、听成文字，再把听到的读出来。"}
+              {device ? "在手机上把录音转成文字。" : chosen === "offline" ? "用内置的离线识别试：会录一小段、在这台手机上认成文字，再把听到的读出来。" : chosen === "system" ? "用手机自带的识别试：会录一小段、交给手机的识别服务，再把听到的读出来。" : "会录一小段、听成文字，再把听到的读出来。"}
               离线识别只认得清短句，听不出来时会把原因写在这儿。
             </p>
             {result && (
@@ -893,10 +908,8 @@ function VoiceSettings() {
           </div>
 
           <Note>
-            只在你点了话筒之后才录音，切到别的应用、切到后台就停；录音不存盘，也不进备份。用内置的离线识别时，声音只在这台手机上认一遍，不发给任何人；
-            用手机自带的识别时，声音交给手机的识别服务（厂商或谷歌的，一般要联网）；用模型接口时，录音只发给你自己填的接口。
-            <br />
-            麦克风权限会让部分安全软件更敏感；不用语音时不用给这个权限，打字的用法不受影响。
+            点话筒后才用麦克风，切到后台就会停止。录音不存盘，也不进备份。离线听写只在这台手机上处理。
+            {!device && "手机识别和朗读可能联网。使用模型接口听写时，录音会发给你填写的接口。"}
           </Note>
         </div>
       )}
@@ -914,6 +927,7 @@ function backupTime(iso: string): string {
 const BACKUP_LABELS: Record<BackupGroup, string> = {
   events: "行程与待办",
   records: "身体与运动数据",
+  habits: "习惯与打卡记录",
   transactions: "账目",
   inbox: "通知收件箱",
   reviews: "每日回顾",
@@ -1035,7 +1049,7 @@ function DataTools() {
     });
 
   const wipeAll = async () => {
-    if (!(await confirm({ title: "清空这台设备上的全部数据？", message: "行程、身体数据、账目、通知、总结、对话记录、助手记忆和设置都会被删除，无法恢复。换手机请用上面的“导出备份”，不要用这个。", confirmText: "全部清空", danger: true }))) return;
+    if (!(await confirm({ title: "清空这台设备上的全部数据？", message: "行程、身体数据、账目、通知、总结、对话记录、助手记忆和设置都会被删除，无法恢复。下载的模型可以在 AI 接入里单独删除。换手机请先导出备份。", confirmText: "全部清空", danger: true }))) return;
     await run("wipe", () => api.wipeAll(), "已清空");
   };
 
@@ -1089,7 +1103,7 @@ function DataTools() {
             清空这台设备上的全部数据
           </Button>
         </div>
-        <p className="mt-4 text-[12px] leading-relaxed text-ink-faint">拾光 1.0 · 数据只在本机 · AI 部分接入你自己的模型接口</p>
+        <p className="mt-4 text-[12px] leading-relaxed text-ink-faint">拾光 1.3 · 记录保存在本机 · 可选择本机模型或云端接口</p>
       </Card>
 
       <Sheet open={exportOpen} onClose={() => setExportOpen(false)} title="导出备份">
