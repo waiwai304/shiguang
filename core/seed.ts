@@ -2,14 +2,12 @@
 import { loadSettings } from "./settings";
 import { addDays, toMinutes, todayLocal } from "../shared/dates";
 import type { Category, EventStatus } from "../shared/schemas";
-import { ingestNotification } from "./inbox";
+import { ingestNotification, readInbox } from "./inbox";
 import { insertEvent } from "./events";
 import { insertRecords } from "./health";
 import { createReview } from "./review";
 import { insertTransaction } from "./ledger";
 import type { Store } from "./store";
-
-const SAMPLE_APP = "示例通知";
 
 /** 一天的行程模板，时间互不重叠 */
 const EVENT_POOL: Array<[title: string, category: Category, start: string, end: string]> = [
@@ -134,7 +132,7 @@ export async function clearSample(store: Store): Promise<void> {
   for (const row of await store.events.all()) if (row.source === "sample") await store.events.delete(row.id);
   for (const row of await store.healthRecords.all()) if (row.source === "sample") await store.healthRecords.delete(row.id);
   for (const row of await store.ledger.all()) if (row.source === "sample") await store.ledger.delete(row.id);
-  for (const row of await store.inbox.all()) if (row.sourceApp === SAMPLE_APP) await store.inbox.delete(row.id);
+  for (const row of await readInbox(store)) if (row.origin === "sample") await store.inbox.delete(row.id);
   const today = todayLocal();
   for (const row of await store.reviews.all()) if (row.model === "demo" && row.date < today) await store.reviews.delete(row.id);
   await store.kv.set("seededAt", null);
@@ -162,11 +160,11 @@ export async function seedSample(store: Store, force = false): Promise<boolean> 
 
   const settings = await loadSettings(store);
   await createReview(store, settings, addDays(today, -1));
-  await ingestNotification(store, settings, { title: "项目管理群", text: "【会议通知】明天下午 3 点在 3 楼会议室开项目周会，请各位准时参加。", sourceApp: SAMPLE_APP });
+  await ingestNotification(store, settings, { title: "项目管理群", text: "【会议通知】明天下午 3 点在 3 楼会议室开项目周会，请各位准时参加。", origin: "sample" });
   await ingestNotification(
     store,
     settings,
-    { title: "菜鸟驿站", text: "你的快递已到菜鸟驿站（科技园店），取件码 8-3-221，请在明天 20:00 前来领取。", sourceApp: SAMPLE_APP },
+    { title: "菜鸟驿站", text: "你的快递已到菜鸟驿站（科技园店），取件码 8-3-221，请在明天 20:00 前来领取。", origin: "sample" },
   );
 
   await store.kv.set("seededAt", new Date().toISOString());

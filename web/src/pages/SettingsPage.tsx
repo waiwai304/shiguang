@@ -1,7 +1,7 @@
 // "设置"页：AI 接入、助手记忆、个人画像、提醒、数据与备份。
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Download, Eye, EyeOff, FlaskConical, Mic, Trash2, Upload, X } from "lucide-react";
+import { ArrowLeft, Bell, Brain, ChevronRight, CircleUserRound, Database, MessagesSquare, Moon, SlidersHorizontal, Download, Eye, EyeOff, FlaskConical, Mic, Trash2, Upload, X } from "lucide-react";
 import { api } from "../api";
 import { saveBackup } from "../backup";
 import {
@@ -39,6 +39,7 @@ import {
 } from "../shared";
 import { toast, Button, Card, Field, Note, Select, Sheet, TextInput, TextArea, Toggle, useConfirm } from "../components/ui";
 import { DeviceModelSettings } from "../components/DeviceModelSettings";
+import { activePersona } from "../../../shared/personas";
 import { PersonaSettings } from "../components/PersonaSettings";
 
 /** 一个可以单独保存的设置区块，有改动时才出现保存按钮 */
@@ -928,6 +929,7 @@ const BACKUP_LABELS: Record<BackupGroup, string> = {
   events: "行程与待办",
   records: "身体与运动数据",
   habits: "习惯与打卡记录",
+  diary: "日记与分组",
   transactions: "账目",
   inbox: "通知收件箱",
   reviews: "每日回顾",
@@ -1049,7 +1051,7 @@ function DataTools() {
     });
 
   const wipeAll = async () => {
-    if (!(await confirm({ title: "清空这台设备上的全部数据？", message: "行程、身体数据、账目、通知、总结、对话记录、助手记忆和设置都会被删除，无法恢复。下载的模型可以在 AI 接入里单独删除。换手机请先导出备份。", confirmText: "全部清空", danger: true }))) return;
+    if (!(await confirm({ title: "清空这台设备上的全部数据？", message: "日记、习惯、行程、身体数据、账目、通知、总结、对话记录、助手记忆和设置都会被删除，无法恢复。下载的模型可以在 AI 接入里单独删除。换手机请先导出备份。", confirmText: "全部清空", danger: true }))) return;
     await run("wipe", () => api.wipeAll(), "已清空");
   };
 
@@ -1099,17 +1101,20 @@ function DataTools() {
               清除示例数据
             </Button>
           )}
+        </div>
+        <div className="mt-5 border-t border-line pt-4">
+          <p className="mb-2 text-[13px] text-ink-soft">删除本机数据</p>
           <Button variant="danger" block onClick={wipeAll} loading={busy === "wipe"}>
             清空这台设备上的全部数据
           </Button>
         </div>
-        <p className="mt-4 text-[12px] leading-relaxed text-ink-faint">拾光 1.3 · 记录保存在本机 · 可选择本机模型或云端接口</p>
       </Card>
 
       <Sheet open={exportOpen} onClose={() => setExportOpen(false)} title="导出备份">
         <div className="space-y-4">
           <p className="text-[14px] leading-relaxed text-ink-soft">勾选要保存到 JSON 文件的数据。</p>
           <BackupGroupChoices available={BACKUP_GROUPS} selected={exportGroups} onChange={setExportGroups} />
+          {exportGroups.includes("diary") && <Note tone="warn">备份中会包含日记全文，拿到文件的人可以直接阅读。</Note>}
           {exportGroups.includes("settings") && <ToggleRow label="把 AI Key 也放进去" hint="任何拿到这个文件的人都能看到你的 Key。" checked={includeKey} onChange={setIncludeKey} />}
           <Button variant="accent" block onClick={exportBackup} disabled={!exportGroups.length} loading={busy === "export"}>
             导出
@@ -1160,21 +1165,71 @@ function DataTools() {
   );
 }
 
-export function SettingsPage() {
+const MODULES = {
+  ai: { title: "AI 接入", icon: SlidersHorizontal, panel: AiSettings },
+  persona: { title: "AI 角色卡", icon: MessagesSquare, panel: PersonaSettings },
+  memory: { title: "助手记忆", icon: Brain, panel: AssistantSettings },
+  voice: { title: "语音对话", icon: Mic, panel: VoiceSettings },
+  profile: { title: "个人画像", icon: CircleUserRound, panel: ProfileSettings },
+  appearance: { title: "外观", icon: Moon, panel: AppearanceSettings },
+  reminders: { title: "提醒", icon: Bell, panel: ReminderSettings },
+  data: { title: "数据与备份", icon: Database, panel: DataTools },
+};
+export type SettingsModule = keyof typeof MODULES;
+const CATEGORIES: { title: string; modules: SettingsModule[] }[] = [
+  { title: "我的偏好", modules: ["profile", "appearance", "reminders"] },
+  { title: "AI 与对话", modules: ["ai", "persona", "memory", "voice"] },
+  { title: "数据管理", modules: ["data"] },
+];
+
+export function SettingsPage({ current, onSelect }: { current: SettingsModule | null; onSelect: (next: SettingsModule | null) => void }) {
+  const { data } = useBootstrap();
+  if (!data) return null;
+  if (current) {
+    const Panel = MODULES[current].panel;
+    return (
+      <div className="flex flex-col gap-2" key={current}>
+        <button onClick={() => onSelect(null)} aria-label="返回设置" className="-ml-2 flex min-h-11 w-fit items-center gap-1.5 px-2 text-[15px] font-medium text-accent-deep">
+          <ArrowLeft size={18} />设置
+        </button>
+        <Panel />
+      </div>
+    );
+  }
+  const { profile, assistant, reminders, appearance } = data.settings;
+  const detail: Record<SettingsModule, string> = {
+    profile: profile.name || "作息与目标",
+    appearance: { light: "浅色", dark: "深色", system: "跟随系统" }[appearance.theme],
+    reminders: reminders.enabled ? "已开启" : "已关闭",
+    ai: data.aiMode === "demo" ? "本机规则" : data.aiMode === "device" ? "本机模型" : data.aiModel,
+    persona: activePersona(assistant).name,
+    memory: assistant.memory ? "已开启" : "已关闭",
+    voice: hasVoice ? "听写与朗读" : "使用说明",
+    data: "导出与恢复",
+  };
   return (
-    <div className="flex flex-col gap-4">
-      <header>
-        <h1 className="font-display text-[26px] font-semibold leading-tight">设置</h1>
-        <p className="mt-0.5 text-[13px] text-ink-soft">让助手更懂你</p>
-      </header>
-      <AiSettings />
-      <PersonaSettings />
-      <AssistantSettings />
-      <VoiceSettings />
-      <ProfileSettings />
-      <AppearanceSettings />
-      <ReminderSettings />
-      <DataTools />
+    <div className="flex flex-col gap-5" data-testid="settings-index">
+      <h1 className="font-display text-[26px] font-semibold leading-tight">设置</h1>
+      {CATEGORIES.map(({ title, modules }) => (
+        <section key={title} aria-label={title}>
+          <h2 className="mb-2 px-2 text-[13px] font-medium text-ink-soft">{title}</h2>
+          <div className="glass-surface divide-y divide-line/70 overflow-hidden rounded-[20px] border">
+            {modules.map((key) => {
+              const { title: label, icon: Icon } = MODULES[key];
+              return (
+                <button key={key} aria-label={label} onClick={() => onSelect(key)}
+                  className="flex min-h-[54px] w-full items-center gap-3 px-4 text-left transition active:bg-paper-deep">
+                  <Icon size={19} strokeWidth={1.7} className="shrink-0 text-ink-soft" />
+                  <span className="shrink-0 text-[15px] font-medium">{label}</span>
+                  <span className="ml-auto min-w-0 truncate text-[13px] text-ink-soft">{detail[key]}</span>
+                  <ChevronRight className="-ml-1 shrink-0 text-ink-faint" size={16} />
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      ))}
+      <p className="text-center text-xs text-ink-soft">拾光 1.4.1 · 数据保存在本机</p>
     </div>
   );
 }

@@ -2,10 +2,13 @@
 // 存储是哪一种（手机上的 IndexedDB、测试用的内存）由调用方决定，界面不关心。
 
 import { createEngine, resolveAiMode } from "./ai/engine";
+import { askDiary } from "./ai/diary";
+import { deleteDiary, diaryIndex, readDiary, saveDiary } from "./diary";
+import type { DiaryEntry, DiaryInput, DiaryItem, DiaryScope } from "../shared/diary";
 import { LiveEngine } from "./ai/live";
 import type { SourceImage } from "./vision";
 import { analyzeImages } from "./vision";
-import { changeHabit, loadHabitLog, HABIT_LOG_KEY, type HabitChange } from "./habit-log";
+import { changeHabit, loadHabitLog, type HabitChange } from "./habit-log";
 import type { HabitLog } from "../shared/habits";
 import { lifeReply } from "./agent/life-log";
 import { commitBatch, runAgent } from "./agent";
@@ -26,8 +29,10 @@ import { appendChat, loadChat, recentTurns } from "./chat";
 import { clearChat as clearChatStore } from "./chat";
 import { buildInsight } from "./insight";
 import { recordPlanFeedback as savePlanFeedback } from "./feedback";
-import { addMemory as putMemory, forgetAllMemories as removeAllMemories, forgetMemory as removeMemory, loadMemories } from "./memory";
+import { addMemory as putMemory, forgetAllMemories as removeAllMemories, forgetMemory as removeMemory, loadMemories, memoriesStamp } from "./memory";
 import { foldChat } from "./summary";
+import { dayTimeline, searchRecords } from "./search";
+import { buildReport } from "./report";
 import { clearPendingActions, isCancelText, isConfirmText, isStrongConfirmText, loadPendingActions, savePendingActions } from "./pending";
 import { DEVICE_MODEL, testDeviceModel } from "./ai/device";
 import { transcribeSpeech, voicePrefsOf, type SpeechSend, type VoicePrefs } from "./voice";
@@ -53,7 +58,11 @@ import type {
   PlanStreamEvent,
   ProposedAction,
   PublicSettings,
+  PeriodReport,
+  ReportKind,
+  SearchResult,
   SelectiveExportBundle,
+  TimelineDay,
   TrendPoint,
   VisionResponse,
 } from "../shared/api";
@@ -86,10 +95,12 @@ export interface LocalApi {
   deleteRecord(id: string): Promise<void>;
   analyzeImages(images: SourceImage[]): Promise<VisionResponse>;
 
-  ingestNotification(input: { title: string; text: string; sourceApp?: string }): Promise<ExtractResponse>;
+  ingestNotification(input: { title: string; text: string; origin?: "paste" | "share" }): Promise<ExtractResponse>;
   inbox(status?: InboxItem["status"]): Promise<InboxItem[]>;
   acceptInbox(id: string, overrides?: Record<string, unknown>): Promise<EventItem>;
   dismissInbox(id: string): Promise<void>;
+  /** 把收件箱里的这一条直接丢掉，不留底。已经加进日程的那条不行：日程的来路靠它 */
+  dropInbox(id: string): Promise<void>;
   reviews(days: number): Promise<Review[]>;
   createReview(date: string): Promise<{ review: Review; degraded?: string }>;
 
@@ -98,8 +109,22 @@ export interface LocalApi {
   updateTransaction(id: string, patch: unknown): Promise<Transaction>;
   deleteTransaction(id: string): Promise<void>;
 
+  // ───────────── 回忆 ─────────────
+
+  /** 在日程、待办、账目和每日总结里找关键词。diary 为真时连日记一起找，只能由用户在“回忆”页里自己打开 */
+  search(query: string, options?: { diary?: boolean }): Promise<SearchResult>;
+  /** 某一天记下的东西，和往年的同一天 */
+  timeline(date: string): Promise<TimelineDay>;
+  /** 周报或月报，全部由本机的记录算出来。anchor 所在的那一周（周一起）或那一个自然月；这一期还没开始时为 null */
+  report(kind: ReportKind, anchor?: string): Promise<PeriodReport | null>;
+
   /** 和助手说一句话；过程中的回答、计划、待确认操作通过 emit 陆续给出。每句话都会先读本机数据，并带上最近几轮对话和更早对话的摘要 */
-  agent(text: string, emit: (e: AgentEvent) => void): Promise<void>;
+  agent(text: string, emit: (e: AgentEvent) => void, diary?: DiaryScope): Promise<void>;
+  diaryIndex(): Promise<DiaryItem[]>;
+  /** 打开一篇日记。只需要它的编号和版本号：改过或删掉之后，旧的那个版本号就打不开了 */
+  readDiary(ref: Pick<DiaryItem, "id" | "revision">): Promise<DiaryEntry>;
+  saveDiary(input: DiaryInput, original?: Pick<DiaryItem, "id" | "revision">): Promise<DiaryItem>;
+  deleteDiary(item: Pick<DiaryItem, "id" | "revision">): Promise<void>;
   /** 这台手机上保存的对话记录，由早到晚 */
   chat(): Promise<ChatTurn[]>;
   /** 清空对话记录。助手记下的偏好、行程、账目这些数据不受影响 */
@@ -281,6 +306,15 @@ export function createLocalApi(storePromise: Promise<Store>): LocalApi {
       await dataChanged();
     },
 
+    async dropInbox(id) {
+      const store = await storePromise;
+      const row = await store.inbox.get(id);
+      if (row && row.status !== "accepted") {
+        await store.inbox.delete(id);
+        await dataChanged();
+      }
+    },
+
     // ───────────── 每日总结 ─────────────
 
     reviews: async (days) => listReviews(await storePromise, addDays(today(), -(Math.min(90, Math.max(1, Math.round(days) || 14)) - 1)), today()),
@@ -319,12 +353,30 @@ export function createLocalApi(storePromise: Promise<Store>): LocalApi {
       await dataChanged();
     },
 
+    search: async (query, options = {}) => searchRecords(await storePromise, query, { diary: options.diary === true }),
+    timeline: async (date) => dayTimeline(await storePromise, dayOf(date)),
+    report: async (kind, anchor) => buildReport(await storePromise, await loadSettings(await storePromise), kind, dayOf(anchor)),
+
     // ───────────── 智能助手 ─────────────
 
-    agent: async (text, emit) => {
+    diaryIndex: async () => diaryIndex(await storePromise),
+    readDiary: async (ref) => readDiary(await storePromise, ref),
+    async saveDiary(input, original) {
+      const item = await (await storePromise).atomicWrite((db) => saveDiary(db, input, original));
+      await dataChanged();
+      return item;
+    },
+    async deleteDiary(item) {
+      await (await storePromise).atomicWrite((db) => deleteDiary(db, item));
+      await dataChanged();
+    },
+
+    agent: async (text, emit, diary) => {
       const store = await storePromise;
       const settings = await loadSettings(store);
       const trimmed = text.trim();
+      // 在任何记忆、摘要、待确认操作前分流。没有授权时普通调用不会查询日记目录。
+      if (diary !== undefined) return askDiary(store, settings, diary, trimmed, emit);
       // 上一轮给出的待确认内容：用户在对话里说“确认/保存”时直接写进去，
       // 不再交给模型——否则模型会顺着“确认”两个字说“都存下了”，账本其实没动
       const pending = await loadPendingActions(store);
@@ -376,6 +428,8 @@ export function createLocalApi(storePromise: Promise<Store>): LocalApi {
       // 这一轮说了什么、助手答了什么，结束后存进对话记录，下一次接着聊
       const turn: ChatTurn = { id: newId("ch"), at: nowIso(), user: trimmed, assistant: "", mode: "demo", produced: [] };
       const emitted: ProposedAction[] = [];
+      // 对话里可能记下了关于用户的事（偏好、目标）：记下了才通知界面重新读，周报里的目标进展才跟得上
+      const memoriesBefore = await memoriesStamp(store);
       await runAgent(text, { store, settings, history: recentTurns(await loadChat(store)) }, (ev) => {
         if (ev.type === "answer") {
           turn.assistant = [turn.assistant, ev.text].filter(Boolean).join("\n\n");
@@ -393,6 +447,7 @@ export function createLocalApi(storePromise: Promise<Store>): LocalApi {
         }
         emit(ev);
       });
+      if ((await memoriesStamp(store)) !== memoriesBefore) await dataChanged();
       // 记住这一批待确认的内容：下一句“确认”要能接上
       if (emitted.length) await savePendingActions(store, emitted, turn.mode);
       if (turn.user) await appendChat(store, turn);
@@ -567,15 +622,17 @@ export function createLocalApi(storePromise: Promise<Store>): LocalApi {
 
     async wipeAll() {
       const store = await storePromise;
-      await Promise.all([
-        store.events.clear(),
-        store.healthRecords.clear(),
-        store.ledger.clear(),
-        store.inbox.clear(),
-        store.reviews.clear(),
-        // “全部清空”也删除旧版本遗留的通知监听设置与日志。
-        ...["profile", "ai", "reminders", "appearance", "assistant", "seededAt", "chat", "chatSummary", "memories", "planFeedback", "dailyPlan", "pendingActions", HABIT_LOG_KEY, "notifications", "watchLog"].map((key) => store.kv.set(key, null)),
-      ]);
+      // 仅在用户确认全部清空时清除所有表，包括已停用功能遗留的键。
+      await store.atomicWrite(async (db) => {
+        await Promise.all([
+          db.events.clear(),
+          db.healthRecords.clear(),
+          db.ledger.clear(),
+          db.inbox.clear(),
+          db.reviews.clear(),
+          db.kv.clear(),
+        ]);
+      });
       await dataChanged();
     },
 

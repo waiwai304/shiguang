@@ -23,7 +23,7 @@
 - Node 24、TypeScript 7（`tsc --noEmit`，strict + noUnusedLocals）、Vite 8（root 是 `web/`，预览端口 5180）、React 19、Tailwind v4、TanStack Query v5、zod、Capacitor 9。
 - `core/` 业务逻辑（能脱离浏览器在 Node 里测）；`shared/` 类型、zod 校验、日期/健康工具；`web/` 界面；`android/` 安卓工程；`scripts/` 测试、走查、打包。
 - 页面所有读写都走 `LocalApi`（`core/api.ts` 里的 `createLocalApi(storePromise)`）。任何写入之后调 `dataChanged()`，它会派发 `document` 上的 `shiguang:data-changed`，React Query 统一失效重取。
-- 界面入口：`web/src/App.tsx`。底部四个标签：今天 / 记账 / 数据 / 设置，中间是 AI 助手按钮。“每日回顾”在“数据”页里的分段控件里（`HealthPage` 的 `section`）。
+- 界面入口：`web/src/App.tsx`。底部四个标签：今天 / 记账 / 数据 / 设置，中间是 AI 助手按钮。“每日回顾”“周报”“回忆”都在“数据”页里的分段控件里（`HealthPage` 的 `section`）。
 - 主题：颜色全部是 `web/src/index.css` 里的 CSS 变量（`@theme` 是浅色，`:root[data-theme="dark"]` 覆盖）。`web/src/theme.ts` 负责 `data-theme`、localStorage 镜像 `shiguang-theme`（`index.html` 里的内联脚本在样式加载前先上色，避免闪一下）、`meta theme-color`，以及 Capacitor 内置 `SystemBars.setStyle({style:"LIGHT"|"DARK"|"DEFAULT"})` 换系统栏图标颜色。设置项是 `appearance.theme: "light" | "dark" | "system"`。
 
 ## 三、0.4.0 的核心概念：不限时间的待办与便利贴
@@ -50,12 +50,12 @@
 ## 四、常用命令与验收标准
 
 ```bash
-npm run check               # tsc --noEmit + 回归测试（1.3 通过 645 项）
+npm run check               # tsc --noEmit + 回归测试（1.4.1 通过 805 项）
 npm run build               # 构建 dist/
 npm run preview             # 另开终端，127.0.0.1:5180
-npm run walkthrough         # Chrome 无头走查（1.3 通过 150 项），截图 demo-shots/
-npm run walkthrough:native  # 假原生桥走查（1.3 通过 140 项），截图 demo-shots/native/
-npm run apk                 # check → build → cap sync → 复制到构建目录 → gradlew assembleRelease → 核对 → 复制到 release/
+npm run walkthrough         # Chrome 无头走查（1.4.1 通过 208 项），截图 demo-shots/
+npm run walkthrough:native  # 假原生桥走查（1.4.1 通过 165 项），截图 demo-shots/native/
+npm run apk                 # check → build → cap sync → 复制到构建目录 → gradlew assembleRelease → 核对 → 复制到 release/（64 位、32 位各一个）
 npm run icons               # 改了 assets/icon.png 后重新生成图标
 npm run model               # 下载离线识别的模型（不进仓库）。克隆下来之后、要打带离线识别的包之前跑一次
 npm run shots               # 重新生成 README 的截图（docs/images/），要先 build
@@ -70,11 +70,11 @@ npm run shots               # 重新生成 README 的截图（docs/images/），
 - 工具链的位置先看环境变量 `JAVA_HOME` / `ANDROID_HOME` / `SHIGUANG_BUILD`，再看项目根目录的 `build-local.json`（不进仓库，写法见 `docs/build.md`）。`npm run apk` 只在 Windows 上跑，国内镜像要在 `build-local.json` 里写 `"mirrors": true` 才走。
 - 签名：`android/keystore/shiguang-release.jks` + `keystore.properties`，都不进仓库。**用同一张证书签名才能覆盖安装保数据**（这张证书的指纹记在 `AGENTS.local.md`）。这个目录要单独备份。
 - 打完之后核对（`aapt2`、`apksigner` 在 Android SDK 的 `build-tools/<版本>/` 里）：
-  1. `aapt2 dump badging release/shiguang-X.Y.Z.apk`：核对版本、`launchable-activity` 和权限。确认保留本地提醒权限，且没有 `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`、`SYSTEM_ALERT_WINDOW`、`FOREGROUND_SERVICE_MEDIA_PROJECTION` 或 `provides-component:'notification-listener'`。
+  1. `aapt2 dump badging release/shiguang-X.Y.Z.apk`：核对版本、`launchable-activity`、`native-code` 和权限。确认保留本地提醒权限，且没有 `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`、`SYSTEM_ALERT_WINDOW`、`FOREGROUND_SERVICE_MEDIA_PROJECTION` 或 `provides-component:'notification-listener'`。
   2. 用 `unzip -p <apk> assets/public/assets/<index-*.js> | sha256sum` 对照 `dist/assets/` 的同名脚本校验值。再搜索 APK 内的前端脚本，`NotificationWatch`、`FloatingBall`、`手机通知监听`、`屏幕助手` 都应是 0 次。
   3. `aapt2 dump xmltree --file AndroidManifest.xml <apk>`：检查没有 `NotificationWatch`、`BIND_NOTIFICATION_LISTENER_SERVICE`、`FloatingBall` 或 `mediaProjection` 声明。
   4. 把 `classes*.dex` 解到一个临时目录里，用 `rg -a` 或 `grep -a -c` 查保留的 `SystemBars`、`SystemInfo`、`warmOffline`、`vosk_model_new`，以及已移除的监听器和悬浮球类名。
-  5. 构建脚本先检查 APK 清单，再核对 v1、v2、v3 签名并打印证书指纹，通过后才复制到 `release/`。
+  5. 构建脚本对每个包先检查 APK 清单和 `native-code`（只能是自己这一种架构），再核对 v1、v2、v3 签名并打印证书指纹，通过后才复制到 `release/`：64 位是 `shiguang-X.Y.Z.apk`，32 位是 `shiguang-X.Y.Z-32bit.apk`。
 - 打包后停掉 Gradle 守护进程（否则占内存）：到构建目录的 `project/android` 下运行 `gradlew.bat --stop`。
 - 版本号要改这些地方：`package.json` 的 `version`、`package-lock.json` 顶层两处 `version`（`npm version --no-git-tag-version` 会顺带改这两处，但注意它可能误改依赖项，改完检查）、`android/app/build.gradle` 的 `versionCode`/`versionName`、`ios/App/App.xcodeproj/project.pbxproj` 的 `CURRENT_PROJECT_VERSION`/`MARKETING_VERSION`、`web/src/pages/SettingsPage.tsx` 页脚的“拾光 X.Y.Z”。
 - 发一个版本的完整步骤（改版本号 → 提交并打标签 → 从提交单独克隆出来构建 → 发布前检查安装包里没有个人信息 → 建 Release）写在 docs/releasing.md。工作区里有没提交的改动时更要这样：发布包只能从提交构建，提交时也只挑自己的改动（git update-index --cacheinfo 可以只把某一份内容放进暂存区，不碰工作区）。克隆里没有不进仓库的模型和签名密钥，要先补回去（那份文档的第 3 步）。
@@ -118,9 +118,11 @@ npm run shots               # 重新生成 README 的截图（docs/images/），
 - `android/app/build.gradle` 的 `signingConfigs.release` 启用 v1、v2 和 v3 签名。核对 v1 时运行 `apksigner verify -v --min-sdk-version 23 <apk>`，因为按应用的 minSdk 26 验证时工具默认跳过 v1。
 - `RECORD_AUDIO` 用于安卓语音对话，只有使用话筒时才申请。离线识别、本地提醒的精确闹钟和重启后恢复提醒有各自的用途，见第十节和第十六节。
 
-## 九、应用图标（0.4.3）
+## 九、应用图标（0.4.3 起；1.4 换成了「日出」）
 
-- **应用图标**：源文件是 `assets/icon.png`（1254×1254，透明底插画）。`scripts/make-icons.mjs` 用无头 Chrome 按插画的实际可见范围缩放，生成安卓五种密度的 `ic_launcher_foreground`/`ic_launcher`/`ic_launcher_round`，以及 `web/public/icon-192.png`、`icon-512.png`、`apple-touch-icon.png`。换了图就跑 `npm run icons`。自适应图标的前景按安全区 66/108 来缩（fraction 0.58），别调大，否则启动器换圆形遮罩会切到插画。桌面图标底色是 `@color/ic_launcher_background`（白色），和 `values-night` 无关。
+- **应用图标**：源文件是 `assets/icon.png`（1024×1024，透明底，四周留白）。1.4 起图形是“半个朱红的太阳升在一道墨线上”，和通知栏的小图标（`res/drawable/ic_stat_shiguang.xml`）是同一个图形；原来那张通用的 3D 插画（日历、铃铛、AI 气泡）已经不用了。`scripts/make-icons.mjs` 用无头 Chrome 按图形的实际可见范围缩放，生成安卓五种密度的 `ic_launcher_foreground`/`ic_launcher`/`ic_launcher_round`，以及 `web/public/icon-192.png`、`icon-512.png`、`apple-touch-icon.png`、iOS 的 `AppIcon-512@2x.png` 和三张启动图。换了图就跑 `npm run icons`，再跑 `npm run shots` 更新 README 的门面图（它用的是 `icon-512.png`）。
+- **比例**：脚本顶部的 `MARK`（0.74）是图形最长边占图标可见区域的比例。自适应图标的前景画在 108dp 的画布上，启动器只露出中间 72dp，所以前景按 `MARK × 72 / 108` 缩放。系统只保证直径 66dp 的安全区不被裁；现在这个图形把 `MARK` 调到 0.8 就顶到安全区的边了，再大圆形遮罩会切到图形。旧式图标（`ic_launcher.png`、`ic_launcher_round.png`）是整张露出来的，所以脚本给它们垫了白底。
+- 桌面图标底色是 `@color/ic_launcher_background`（白色），和 `values-night` 无关。
 
 ## 十、小米 / 红米的本地提醒
 
@@ -255,9 +257,9 @@ npm run shots               # 重新生成 README 的截图（docs/images/），
 
 **打包相关**：
 
-- `android/app/build.gradle`：`ndk { abiFilters 'arm64-v8a', 'armeabi-v7a' }`（引擎的原生库每种架构 10 MB，模拟器用的 x86 不带）；依赖只有 `com.alphacephei:vosk-android:0.3.75` 一行，JNA 是它带进来的。
+- `android/app/build.gradle`：`splits { abi { … } }` 按架构各打一个包（1.4 起，见第二十二节；引擎的原生库每种架构约 10 MB，模拟器用的 x86 不带）；依赖只有 `com.alphacephei:vosk-android:0.3.75` 一行，JNA 是它带进来的。
 - `proguard-rules.pro`：保留 `org.vosk.**` 和 `com.sun.jna.**`（JNA 按名字去找原生函数，类名、方法名不能被改）。
-- 核对 APK 时多看三样：`lib/arm64-v8a/libvosk.so` 和 `libjnidispatch.so` 在包里；`assets/models/vosk-model-small-cn-0.22/am/final.mdl` 在包里；`classes.dex` 里有 `org/vosk/Recognizer`、`vosk_model_new`、`warmOffline`、`transcribeOffline`（`OfflineSpeech` 自己会被 R8 改名或并进别的类，别拿它的类名去查）。
+- 核对 APK 时多看三样：`lib/arm64-v8a/libvosk.so` 和 `libjnidispatch.so` 在 64 位的包里（32 位的包在 `lib/armeabi-v7a/` 下）；`assets/models/vosk-model-small-cn-0.22/am/final.mdl` 在包里；`classes.dex` 里有 `org/vosk/Recognizer`、`vosk_model_new`、`warmOffline`、`transcribeOffline`（`OfflineSpeech` 自己会被 R8 改名或并进别的类，别拿它的类名去查）。
 - 只想编译 Java、不想打包时，到构建目录的 `project/android` 下运行 `gradlew.bat :app:compileReleaseJavaWithJavac`（本机的辅助脚本见 `AGENTS.local.md`）。同步会把工程里的 `gradle-wrapper.properties` 盖回官方地址，需要镜像的网络要在构建副本里改回去（`npm run apk` 会自动做）。
 - 模型来源：`https://alphacephei.com/vosk/models/vosk-model-small-cn-0.22.zip`，43,898,754 字节，SHA-256 `3af8b0e7e0f835ae9d414ce5df580237a3cfb08d586c9fbbb0f7ff29ad5b14ba`（官网不公布校验值，这是下载后自己算的）。地址、长度和校验值都写在 `scripts/fetch-model.mjs` 里，换模型版本时一起改，校验值不放宽。那台服务器很慢（单连接十几 KB/s），脚本分 12 段并行下载；解压时按中央目录逐个文件核对 CRC，整包先核对 SHA-256，先解到 `.part` 目录再换到正式位置。包里多出来的 README 不带进去。
 
@@ -289,6 +291,19 @@ npm run shots               # 重新生成 README 的截图（docs/images/），
 - Android 只构建 Release 产物 `app/build/outputs/apk/release/app-release.apk`。构建脚本把签过名的包复制到 `release/shiguang-X.Y.Z.apk`。同步 `android/app/src` 到构建副本时保留 `/MIR`，避免删除过的清单或 Java 源码滞留。
 - 检查 APK 的清单、DEX、网页脚本和签名，能确认删除是否进入产物。安全软件的具体触发规则和真机结果仍需厂商或设备验证。在线查毒和提交厂商误报涉及上传 APK，未经用户授权不可代为提交。
 
+### 1.4.1 清理旧收件箱来源
+
+- 收件箱只记录用户粘贴、主动分享、示例或历史记录。旧字段仅在读取时用于识别固定示例和分享标签，应用名不进入新记录、模型提示词或重新导出的备份。旧待确认事项继续可用。只有用户确认全部清空才在单个事务中清空全部表。
+- 两种架构的 APK 均由 `scripts/check-apk-code.mjs` 读取成品内的 DEX 和网页脚本，结合合并清单及组件检查，防止已删除的服务或桥接代码混入。检查范围仅限已知标记，不能据此判断具体报毒原因。
+
+### 1.4.1 之后：报毒仍在，对照包定位（2026-12-14）
+
+- 用户反馈当前安装包仍报病毒（检测名 `a.gray.BulimiaTGen.f`），并认为是通知监听引起的。核查结论：**监听通知的代码在 0.8.3 已删净，现在的包里没有**。证据：合并清单无相关权限和服务（8 个权限全是必要的）；DEX 里应用自己的类只有 5 个（MainActivity、SystemInfoPlugin、VoicePlugin、LocalModelPlugin、ShareInPlugin）；39 个敏感词全量扫描（清单、DEX、网页脚本），唯一命中的 `enabled_notification_listeners` 在 AndroidX 的 NotificationManagerCompat 内部（官方库代码，任何用它的应用都有，删不掉）。其余命中都是正常用途（AudioRecord 在自己的 VoicePlugin、BOOT_COMPLETED 在清单的提醒恢复 receiver 等）。
+- 检测名出自腾讯引擎（国产手机自带手机管家多用它），属“风险应用”提示。Cromite、ReVanced、Unciv、AdAway 等正规开源应用都被同一名字报过，同包在 VirusTotal 其它引擎不报。按厂商机制，**包名+证书+权限组合会进观察名单，进了名单改代码不一定消得掉**，要靠申诉（`m.qq.com/complaint`，要开发者本人提交）或换包名/证书。材料清单和代价写进了 `docs/faq.md`（“手机仍然提示时”和“换了证书或包名”两节）。
+- **对照包**（在 `release/`，名字带 test，用 1.4.1 的代码，仅用于定位）：`test-换包名` 是 `app.shiguang.assistant.test` + 原证书；`test-换证书` 是原包名 + 临时测试证书（60 天有效期，信息规范 CN=Shiguang Assistant…；不能发布用）。装法写在汇报里：C1 与现有应用并存；C2 同包名不同证书，要先卸载现有的才能装。
+- **对照包的构建流程**（在一个一次性的隔离目录里做，做完即删，含密钥副本；位置记在 `AGENTS.local.md`）：robocopy 复制项目（**要带上 `node_modules/@capacitor/{android,app,filesystem,local-notifications,share}` 五个目录**——`capacitor.settings.gradle` 引用它们，漏了会在配置阶段报 "Configuring project ':capacitor-app' without an existing directory"）；改 `applicationId`、`strings.xml`、`assets/capacitor.config.json` 三处包名；`gradle-wrapper.properties` 的发行包地址要换成国内镜像（项目里写的是官方地址，这台机器连不上）；seed 共享 `gradle/wrapper` + `caches/modules-2`；`GRADLE_USER_HOME` 指向隔离目录；测试证书用 keytool 生成、密码随机写进隔离目录的文件，不进对话不进仓库。打完核对 badging 的包名和 apksigner 的指纹，复制到 `release/` 后删整个隔离目录（先 `gradlew --stop`，守护进程占着的文件 `rm -rf` 会报 busy，稍等片刻重删）。
+- **没验证的**：两个对照包在用户手机上是否还报（要用户装）；正式包 1.4.1 在装过旧版的手机上报不报、和哪一版开始变。对照结果出来前的路线：C1 不报→换包名发布（数据不迁移）；C2 不报→换证书发布（同样不迁移，顺带修证书信息里 L=City/ST=State 占位词这个特征）；都不报→权限/特征问题，下一个对照是去掉 RECORD_AUDIO 或 litertlm。
+
 ## 十九、仓库、文档和 README 的截图（0.8.4 之后）
 
 项目从这时起是一个 git 仓库，放在 GitHub 上（`github.com/waiwai304/shiguang`，分支 `main`）。公开的文档里不能带个人的信息。和仓库有关的约定：
@@ -319,3 +334,35 @@ npm run shots               # 重新生成 README 的截图（docs/images/），
 - **备份**：习惯是独立的分组 `habits`，可以单独导出和恢复；合并时按名称和日期去重。导入不含这个分组的旧备份时，本机的打卡不会被清空。读习惯备份要用 1.3 或更新的版本。
 - **每天的建议和对话前的读取**都带上了习惯：已经打过卡的习惯不再建议，运动达标的那天不再补运动目标；发给模型的摘要里有习惯名称和打卡进度，并写明“没打卡不等于没做”。
 - **验证**（2026-12-13，发 1.3 之前在这台机器上重跑）：`check` 645 项、`walkthrough` 150 项、`walkthrough:native` 140 项，全部通过。和以前一样没有真机：安装、离线识别的准确率、本机模型的速度和内存占用，都没有在手机上试过。
+
+## 二十一、1.4 日记和设置导航
+
+- 日记目录存在 kv 的 diaryIndex 中，正文按 diaryText:<id> 单独存放，读写由 core/diary.ts 和 LocalApi 管理。写入、删除和恢复使用同一事务，不改 IndexedDB 版本。日记是独立备份分类 diary，旧文件缺少分类时不能清空本机记录。
+- 日记问答由 LocalApi.agent 的可选第三个参数触发。在普通助手、待确认操作和摘要之前分流到 core/ai/diary.ts。不要把日记接入 buildInsight、历史、记忆、工具或任何自动任务。日期和分组取交集，按 id、版本和模型复核，越界或记录变化时拒绝整批。授权和临时消息仅保存在助手页，不自动续用。
+- 设置首页按类别展示入口，模块按需挂载。网页走查和模拟原生走查使用 settings(模块标题) 进入详情，点底部「设置」回到首页。安卓返回键按弹层、模块、首页的顺序返回。
+
+## 二十二、安装包按架构拆分、图标换成「日出」（1.4）
+
+- **两个安装包**：`android/app/build.gradle` 里用 `splits { abi { enable true; reset(); include 'arm64-v8a', 'armeabi-v7a'; universalApk false } }` 替换了原来的 `ndk.abiFilters`，`assembleRelease` 的产物是 `app-arm64-v8a-release.apk` 和 `app-armeabi-v7a-release.apk`。`scripts/build-apk.mjs` 逐个核对清单、`native-code`（只能是自己这一种架构）和 v1、v2、v3 签名，再复制成 `release/shiguang-X.Y.Z.apk`（64 位，主包）和 `release/shiguang-X.Y.Z-32bit.apk`（32 位）。图标见第九节。
+- **大小**（1.4.0）：64 位 78,833,633 字节（75.2 MiB），32 位 55,018,923 字节（52.5 MiB）；拆分前两种架构装在一起是 88,514,664 字节（84.4 MiB）。64 位包的构成：离线识别模型 41.85 MiB（`Gr.fst` 15.76、`final.mdl` 13.90、`final.ie` 9.08、`HCLr.fst` 2.93）、`liblitertlm_jni.so` 21.64 MiB（只有 arm64-v8a）、`libvosk.so` 9.58 MiB、代码 1.06、安卓资源 0.42、网页 0.28、其余 0.26。各部分的说明写在 `docs/build.md` 的“安装包为什么有这么大”。
+- **查过、动不了的**：原生库已经 strip 干净（没有符号表和调试段）；语音模型换压缩参数不会更小（zlib 等级 9 反而大 0.33 MiB）；`.so` 在包里不压缩、按 16 KB 对齐存放（压缩能再省约 18 MiB，但装到手机上更大，还关系到 16 KB 页面的兼容），都保持原样。
+- **还能减，但要动核心，没做**：语音模型改成按需下载能减 41.9 MiB，去掉本机模型引擎能减 21.6 MiB。它们正是“不依靠外部”的部分，要减得由用户来定。
+- **32 位手机装 64 位的包会提示“解析软件包时出现问题”**。这是拆分带来的新情况，写进了 `docs/faq.md` 和 README 的安装一节。
+- **验证**（2026-12-13）：`check` 685 项、`walkthrough` 173 项、`walkthrough:native` 143 项，全部通过。在另一个构建目录里跑的 `npm run apk`（设环境变量 `SHIGUANG_BUILD`，事先把共享 Gradle 目录的 `wrapper` 和 `caches/modules-2` 复制过去，不用重新下载）。两个包的版本、权限、`native-code`、v1/v2/v3 签名和证书指纹都对；用不丢文件的方式解包，478 / 477 个条目全部解出（12 对大小写冲突的另存了名字）；除原生库和签名文件外，两个包的 472 个文件逐个相同；包里的 10 个网页脚本和 `dist/assets` 逐个相同；`version-control-info.textproto` 是 `NO_SUPPORTED_VCS_FOUND`；个人信息扫描（本机用户名、计算机名、盘符路径、邮箱、各种 Key 的格式、签名密码）0 命中。和以前一样没有真机，两个包都没有在手机上装过。
+
+## 二十三、回忆、周报月报、分享到拾光、目标拆步骤（1.4.1）
+
+四项叠在 1.4 的日记和 1.4.1 的收件箱清理之上，1.4.1 打包时代码已经在了。各项怎么用写在 `docs/guide.md`（“回忆”“周报和月报”“分享到拾光”“目标”）。
+
+- **回忆**（`core/search.ts`、`web/src/components/Recall.tsx`）：`searchRecords` 在日程、待办、账目、每日总结里按关键词找（空格分开的几个词都要出现；每类最多 20 条，总共 60 条），日记那个选项默认关着。**日记的界线不破**：时间线只读日记目录（标题、分组、字数），不读正文；只有用户自己打开“也搜日记”才搜正文，离开这一页开关就关上。给助手用的 `searchLoose`（整段找不到时拿开头、结尾各两个字再试）永远不碰日记，`search_records` 工具的说明和提示词第 16 条都写明了。
+- **周报月报**（`core/report.ts`、`web/src/pages/ReportPage.tsx`）：周从周一起算，到今天为止。上一期一件事都没排时 `previousPercent` 是 `null`，不是 0。`notes` 是规则写的固定句式，数字都从报告自己的字段来，没有的数据不出句。`get_report` 工具把同一份数据交给模型措辞。本机规则里 `isReportQuery` 排在“看某一天的总结”前面；“整理周报”“周报怎么写”不算。
+- **分享到拾光**（只有安卓）：`AndroidManifest.xml` 的 `MainActivity` 加了 `ACTION_SEND` + `text/plain` 的 intent-filter；`ShareInPlugin.java` 的 `take()` 交出启动意图里的文字（只交得出一次，交过就把意图换成空的），`handleOnNewIntent` 推 `sharedText`；页面这边 `web/src/native.ts` 的 `onSharedText` 先挂监听再 `take`，`App.tsx` 收到后弹 `ShareSheet`。卡片上三选一：挑出事项和时间（走 `ingestNotification`，`origin: "share"`）、存成日记、关掉。**没认出事项的立刻 `dropInbox`**：不然文字会以“已忽略”留在收件箱里，和卡片上写的“关掉就丢掉”对不上（已经加进日程的那条不许丢，日程的来路靠它）。接了云端时卡片上写明挑事项会把文字发给模型。假桥里有 `ShareIn` 的桩、`flags.sharedText`（冷启动）和 `__native.shareText()`（应用开着时）。iOS 和网页版没有这个入口。
+- **目标拆步骤**（`core/goal.ts`）：目标不另存，就是助手记忆里 `kind: "goal"` 的一条；步骤是普通的日程，备注第一行是 `目标：<目标>`（`goalNote` / `goalOfNote`）。`goalProgress` 是“记忆里的目标”加上“备注里出现、记忆里没有的目标”，所以关掉或删掉记忆，进展照样算。`parseGoal` / `parseDeadline` 从一句话里取出目标（去掉“我想”“帮我拆成几步”“三个月内”这些）和期限（N 天/周/月/年内、月底、年底、今年明年、M 月 D 日前；没说按四周）；取不出目标就返回 null，请用户再说一遍，不猜。`coerceGoalSteps` 核对模型给的步骤：没有日期或日期不存在的丢掉，早于今天、晚于期限的挪到边界上，合并重复，按日期排，不足两步算失败。三条路：云端用 `plan_goal` 工具；本机模型走 `deviceGoalSteps`（只要“第几天做”，小模型算不来日历；提示词里只有目标、今天和期限的天数）；只用本机规则时拆不了，照实说并把目标记下来，不编几步。步骤一律先进待确认。
+- **“拆”要认得窄**：光一个“拆”字可能是“拆装玩具 50 块”（那是一笔账）。`isGoalPlanQuery` 只认“拆成/拆一下/帮我拆/拆五步”“分成 N 步/阶段”“分阶段”“里程碑”；句首是“先别拆”的不算。
+- **本机规则的路由顺序**（`runDemoAgent`）：追问 → 问记忆/历史 → 记账（是拆目标时不抢，回复里说明这句里的账没记）→ 目标（先问进展，再拆步骤）→ 查账 → 问安排 → 问身体 → 周报月报 → 看总结 → 找记录 → 本机模型分支 → 建议/规律 → 排计划。
+- **对话里记下了东西要通知界面**：`api.agent` 在 `runAgent` 前后各取一次 `memoriesStamp`，变了才 `dataChanged()`。不加这一步，刚记下的目标要等查询过期（10 秒）才出现在周报里，走查里就是这么露出来的。
+- **日期会把测试盖住**：月报“上一期为空时是 `null`”这个错，上周的事件落在别的月份时走的是另一条分支，到周一才被测试逮到。和“本期 / 上一期”有关的断言，要自己另起一份数据把两种日期情况都造出来，别只靠今天恰好是星期几。
+- **窄栏里的字要 `whitespace-nowrap`**：回忆结果左边 44px 的日期栏里“12月 周一”折成两行，“一”看着像一道横线。改成 58px 并禁止折行。
+- **走查**：网页走查加了三步（搜“风筝”：日记开关、按类别筛选、点开日记、时间线、窄屏不溢出、助手找记录不碰日记；周报按周、按月来回翻；规则模式下拆目标）。应用内走查加了分享的两步（应用开着时 `shareText`、返回键关卡片；另开一个浏览器环境，先装假桥再往 `flags.sharedText` 塞文字，模拟冷启动）。README 多了 `report.png`、`recall.png`（`readme-shots.mjs` 里搜的是“英语”）。
+- **验证**（2026-12-14）：`check` 805 项、`walkthrough` 208 项、`walkthrough:native` 165 项，全部通过。`release/` 里 1.4.1 的两个包是 2026-12-13 21:01 打的，核对过：`ShareInPlugin` 在 DEX 里、`ShareInPlugin` 这个插件名登记给了 Capacitor、清单里 `MainActivity` 有 `SEND` / `DEFAULT` / `text/plain`、权限还是原来 8 个、`native-code` 各只有自己那一种、v1/v2/v3 有效、和 1.4.0 是同一张证书、478 / 477 个条目都能解出。**这两个包不含 2026-12-14 的两处改动**（月报上一期为空时的完成率、回忆日期栏的宽度），要发布得重新打包。
+- **还没验证过的**：分享入口和 `ShareInPlugin` 在真机上的行为（冷启动、应用在后台时 `onNewIntent`、各家系统的分享面板会不会列出拾光），只验证到 Java 能编译、清单和 DEX 里都在、页面这一侧的时序（假桥）。本机模型拆目标的质量完全没试过（0.6B 的小模型很可能拆不好），只用固定的假回复测了核对和兜底；云端 `plan_goal` 也只用 mock 测过协议。

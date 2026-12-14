@@ -402,27 +402,32 @@ export const extractionSchema = z.object({
 });
 export type Extraction = z.output<typeof extractionSchema>;
 
+const textOrigin = z.enum(["paste", "share", "sample"]);
+
 export const inboxItemSchema = z.object({
   id: z.string(),
   receivedAt: z.string(),
-  sourceApp: z.string().default(""),
+  origin: textOrigin.or(z.literal("legacy")).optional(),
+  // 兼容旧数据中的两种固定标签，丢弃其他来源信息。
+  sourceApp: z.unknown().optional(),
   title: z.string().default(""),
   text: z.string().default(""),
-  // 保留旧备份里的来源，新增的通知都来自手动粘贴。
-  channel: z.enum(["text", "screenshot", "phone"]).default("text"),
   status: inboxStatusSchema.default("pending"),
   extraction: extractionSchema.nullable(),
   eventId: z.string().nullable(),
   createdAt: z.string().default(""),
   updatedAt: z.string().default(""),
-});
+}).transform(({ sourceApp, ...item }) => ({
+  ...item,
+  origin: item.origin ?? (sourceApp === "示例通知" ? "sample" : sourceApp === "别的应用分享" ? "share" : "legacy"),
+} as const));
 export type InboxItem = z.output<typeof inboxItemSchema>;
 
-/** 手机送来的一条通知，最后怎么了 */
+/** 用户主动提交的文字或内置示例 */
 export const inboxIngestSchema = z.object({
   title: z.string().max(200).default(""),
   text: z.string().max(2000).default(""),
-  sourceApp: z.string().max(40).default(""),
+  origin: textOrigin.default("paste"),
 });
 
 export const inboxAcceptSchema = z.object({

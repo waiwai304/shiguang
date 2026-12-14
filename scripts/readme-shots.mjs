@@ -17,7 +17,7 @@ const OUT = path.join(ROOT, "docs", "images");
 const PHONE = { width: 390, height: 844 };
 const NOW = new Date("2026-12-12T09:41:00+08:00");
 /** 这个脚本生成的文件。目录里别的文件（手画的图）不动 */
-const SHOTS = ["today", "assistant", "ledger", "memory", "backup", "health", "review", "sticky-note", "daily-plan", "dark", "voice", "life-log", "habits"].map((name) => `${name}.png`).concat("hero.jpg");
+const SHOTS = ["today", "assistant", "ledger", "memory", "backup", "health", "review", "sticky-note", "daily-plan", "dark", "voice", "life-log", "habits", "report", "recall"].map((name) => `${name}.png`).concat("hero.jpg");
 
 const fail = (message) => {
   console.error(`\n${message}`);
@@ -54,6 +54,10 @@ const shot = async (page, name) => {
   console.log(`  ${name}.png`);
 };
 const tab = (page, label) => page.locator('nav[aria-label="主导航"]').getByRole("button", { name: label, exact: true }).click();
+const settings = async (page, name) => {
+  await tab(page, "设置");
+  await page.getByTestId("settings-index").getByRole("button", { name, exact: true }).click();
+};
 const assistant = (page) => page.getByRole("button", { name: "AI 助手" }).click();
 const input = (page) => page.getByPlaceholder("想做什么、想问什么");
 /** 助手页一直挂在文档里（切走时只是藏起来），所以找当前页面上的元素时要限定在看得见的那一块 */
@@ -80,7 +84,7 @@ const quiet = (page) => page.locator(".z-\\[90\\]").waitFor({ state: "detached",
 /** 某个标题所在的整张卡片 */
 const cardOf = (page, heading) => page.getByRole("heading", { name: heading, exact: true }).locator("xpath=ancestor::div[contains(@class,'rounded-[20px]')][1]");
 const loadSamples = async (page) => {
-  await tab(page, "设置");
+  await settings(page, "数据与备份");
   await page.getByRole("button", { name: "载入示例数据" }).click();
   await page.getByText("示例数据已载入").waitFor();
   await quiet(page);
@@ -100,7 +104,7 @@ const shootCard = async (page, card, name) => {
 };
 /** 切换外观主题，等页面换完 */
 const pickTheme = async (page, name, expected) => {
-  await tab(page, "设置");
+  await settings(page, "外观");
   const radio = page.getByRole("radio", { name });
   await radio.scrollIntoViewIfNeeded();
   await radio.click();
@@ -170,13 +174,14 @@ try {
   await quiet(page);
 
   // 设置：助手记忆（连同从记录里看出来的习惯）
-  await tab(page, "设置");
+  await settings(page, "助手记忆");
   const memoryCard = cardOf(page, "助手记忆");
   await memoryCard.locator('[data-testid="memory-list"]').waitFor();
   await memoryCard.locator("summary").click();
   await shootCard(page, memoryCard, "memory");
 
   // 设置：导出备份
+  await settings(page, "数据与备份");
   await page.getByRole("button", { name: "导出备份" }).click();
   const exporter = page.getByRole("dialog", { name: "导出备份" });
   await exporter.waitFor();
@@ -209,6 +214,17 @@ try {
   await tracker.getByText("今天已打卡 2 / 2").waitFor();
   await quiet(page);
   await shot(page, "habits");
+
+  // 数据：周报（这一周有示例记录和刚打的卡），和回忆里的搜索结果
+  await page.getByRole("tab", { name: "周报", exact: true }).click();
+  await page.getByTestId("report-card").waitFor({ timeout: 20_000 });
+  await quiet(page);
+  await shot(page, "report");
+  await page.getByRole("tab", { name: "回忆", exact: true }).click();
+  await page.getByLabel("搜索记录").fill("英语");
+  await page.getByRole("group", { name: "按类别筛选" }).getByRole("button", { name: /^日程 \d+$/ }).waitFor({ timeout: 20_000 });
+  await quiet(page);
+  await shot(page, "recall");
 
   // 今天：便利贴，和“今天的建议”过目的那一页
   await tab(page, "今天");

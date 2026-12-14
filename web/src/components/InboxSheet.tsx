@@ -5,6 +5,7 @@ import { relativeDateLabel, splitDateTime, toDateKey, todayLocal, type EventItem
 import { useInbox, useInboxAction } from "../hooks";
 import { toast, Button, CategoryTag, Empty, Note, Sheet, Toggle } from "./ui";
 
+const originLabel = { paste: "手动粘贴", share: "别的应用分享", sample: "示例通知", legacy: "历史记录" };
 const whenControl = "h-11 w-full rounded-[12px] border border-line bg-paper px-3 text-[15px] outline-none focus:border-ink/40 disabled:text-ink-soft";
 
 export function InboxSheet({ open, onClose, onAccepted }: { open: boolean; onClose: () => void; onAccepted?: (event: EventItem) => void }) {
@@ -70,7 +71,7 @@ export function PendingItem({ item, busy, onAccepted }: { item: InboxItem; busy?
   return (
     <div className="rounded-[16px] border border-line bg-paper p-4">
       <div className="mb-2 text-[12px] text-ink-faint">
-        {item.sourceApp || (item.channel === "phone" ? "手机通知" : "手动粘贴")} · {toDateKey(new Date(item.receivedAt)) === toDateKey(new Date()) ? "今天" : item.receivedAt.slice(0, 10)}
+        {originLabel[item.origin]} · {toDateKey(new Date(item.receivedAt)) === toDateKey(new Date()) ? "今天" : item.receivedAt.slice(0, 10)}
       </div>
       <div className="line-clamp-2 text-[13px] leading-relaxed text-ink-soft">
         {item.title ? `${item.title}：` : ""}

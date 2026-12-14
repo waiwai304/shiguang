@@ -239,6 +239,37 @@ export async function minimizeApp(): Promise<void> {
   await AppPlugin.minimizeApp();
 }
 
+// ───────────── 别的应用分享来的文字 ─────────────
+
+interface ShareInPlugin {
+  /** 这次打开应用时带着的那段分享文字；没有、或者已经取过一次时 text 是空字符串 */
+  take(): Promise<{ text: string }>;
+  addListener(eventName: "sharedText", listener: (data: { text: string }) => void): Promise<PluginListenerHandle>;
+}
+
+const ShareIn = registerPlugin<ShareInPlugin>("ShareIn");
+
+/** 接收分享文字的原生代码只在安卓工程里；iOS 和网页上这两件事都不做 */
+const canReceiveShare = isNativeApp && !isIOS;
+
+/**
+ * 应用开着的时候又分享了一次。要先等 ready（监听挂好了）才不会漏掉事件。
+ * 只在安卓应用里有效，别处 ready 立刻就好，也不会有事件来
+ */
+export function onSharedText(handler: (text: string) => void): { ready: Promise<void>; remove: () => void } {
+  const listen = canReceiveShare ? ShareIn.addListener("sharedText", (data) => handler(data.text)).catch(() => null) : Promise.resolve(null);
+  return {
+    ready: listen.then(() => undefined),
+    remove: () => void listen.then((handle) => handle?.remove().catch(() => undefined)),
+  };
+}
+
+/** 应用是带着分享的文字打开的：把它取出来。只取一次，之后启动意图就换回普通的了 */
+export async function takeSharedText(): Promise<string | null> {
+  if (!canReceiveShare) return null;
+  return (await ShareIn.take().catch(() => null))?.text || null;
+}
+
 // ───────────── 语音对话（点话筒直接说，不靠输入法） ─────────────
 
 /** 原生层的语音对话此刻的情况 */

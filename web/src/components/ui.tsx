@@ -60,17 +60,17 @@ export function Note({ tone = "info", icon, children }: { tone?: "info" | "warn"
   );
 }
 
-/** 分段切换：几个选项里选一个 */
+/** 分段切换：几个选项里选一个。窄屏上放不下时整条可以横向滑动，不把字挤出去 */
 export function Segmented<T extends string | number>({ value, onChange, options, label }: { value: T; onChange: (next: T) => void; options: Array<{ value: T; label: string }>; label?: string }) {
   return (
-    <div role="tablist" aria-label={label} className="flex rounded-full border border-line bg-paper p-0.5">
+    <div role="tablist" aria-label={label} className="flex overflow-x-auto rounded-full border border-line bg-paper p-0.5 [scrollbar-width:none]">
       {options.map((option) => (
         <button
           key={option.value}
           role="tab"
           aria-selected={value === option.value}
           onClick={() => onChange(option.value)}
-          className={`flex-1 rounded-full px-3 py-1.5 text-[13px] transition ${value === option.value ? "bg-card font-medium text-ink shadow-card" : "text-ink-soft"}`}
+          className={`min-h-10 shrink-0 grow whitespace-nowrap rounded-full px-1.5 py-1.5 text-[13px] transition ${value === option.value ? "bg-card font-medium text-ink shadow-card" : "text-ink-soft"}`}
         >
           {option.label}
         </button>
@@ -154,10 +154,11 @@ export function ProgressRing({ percent, size = 96, stroke = 8, color = "var(--co
 
 /** bare：里面的内容自带标题时，这里不再重复一遍，只留关闭按钮 */
 export function Sheet({ open, onClose, title, bare = false, children }: { open: boolean; onClose: () => void; title: string; bare?: boolean; children: ReactNode }) {
+  const panel = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape" && panel.current === [...document.querySelectorAll('[role="dialog"]')].at(-1)) onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -166,7 +167,7 @@ export function Sheet({ open, onClose, title, bare = false, children }: { open: 
   if (!open) return null;
   // 挂到 body 上：页面根节点带着入场动画，弹层留在里面会被吸底的导航栏盖住
   return createPortal(
-    <div className="fixed inset-0 z-[70] flex items-end justify-center sm:items-center" role="dialog" aria-modal="true" aria-label={title}>
+    <div ref={panel} className="fixed inset-0 z-[70] flex items-end justify-center sm:items-center" role="dialog" aria-modal="true" aria-label={title}>
       <div className="absolute inset-0 bg-backdrop backdrop-blur-xs" onClick={onClose} />
       <div className="glass-surface relative w-full max-w-[460px] animate-slide-up rounded-t-[28px] border px-5 pt-3 pb-safe sm:rounded-[28px]">
         <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-line" />

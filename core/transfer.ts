@@ -3,6 +3,7 @@
 import { z } from "zod";
 import { AppError } from "./errors";
 import { nowIso } from "./ids";
+import { readInbox } from "./inbox";
 import { loadSettings, updateSettings } from "./settings";
 import { toEvent, remindAtFor } from "./events";
 import type { Store, Table } from "./store";
@@ -12,6 +13,8 @@ import { chatTurnSchema, eventSchema, healthRecordSchema, inboxItemSchema, memor
 import type { Settings } from "../shared/schemas";
 import { loadChat, loadSummary, saveChat, saveSummary } from "./chat";
 import { loadMemories, mergeMemories } from "./memory";
+import { diaryEntrySchema } from "../shared/diary";
+import { exportDiary, restoreDiary } from "./diary";
 import { habitLogSchema } from "../shared/habits";
 import { loadHabitLog, restoreHabits } from "./habit-log";
 import { clearDailyPlan } from "./daily";
@@ -23,13 +26,14 @@ const SELECTIVE_FORMAT = "shiguang-selective-backup";
 const APP_NAME = "拾光";
 
 export async function exportAll(store: Store, includeKey: boolean): Promise<ExportBundle> {
-  const [settings, eventRows, records, habits, transactions, inbox, reviews, chat, chatSummary, memories] = await Promise.all([
+  const [settings, eventRows, records, habits, diary, transactions, inbox, reviews, chat, chatSummary, memories] = await Promise.all([
     loadSettings(store),
     store.events.all(),
     store.healthRecords.all(),
     loadHabitLog(store),
+    exportDiary(store),
     store.ledger.all(),
-    store.inbox.all(),
+    readInbox(store),
     store.reviews.all(),
     loadChat(store),
     loadSummary(store),
@@ -44,6 +48,7 @@ export async function exportAll(store: Store, includeKey: boolean): Promise<Expo
     events: eventRows.map(toEvent),
     records,
     habits,
+    diary,
     transactions,
     inbox,
     reviews,
@@ -60,8 +65,9 @@ export async function exportSelected(store: Store, includeKey: boolean, groups: 
     events: async () => (await store.events.all()).map(toEvent),
     records: () => store.healthRecords.all(),
     habits: () => loadHabitLog(store),
+    diary: () => exportDiary(store),
     transactions: () => store.ledger.all(),
-    inbox: () => store.inbox.all(),
+    inbox: () => readInbox(store),
     reviews: () => store.reviews.all(),
     chat: async () => ({ turns: await loadChat(store), summary: (await loadSummary(store)).text }),
     memories: () => loadMemories(store),
@@ -83,6 +89,7 @@ const backupShape = z.object({
   events: z.array(z.unknown()).default([]),
   records: z.array(z.unknown()).default([]),
   habits: z.array(z.unknown()).default([]),
+  diary: z.array(z.unknown()).default([]),
   transactions: z.array(z.unknown()).default([]),
   inbox: z.array(z.unknown()).default([]),
   reviews: z.array(z.unknown()).default([]),
@@ -166,6 +173,7 @@ export function readBackup(text: string): ParsedBackup {
     return date && Number.isFinite(r.value) ? { ...r, date } : null;
   });
   const habits = validRows(file.habits, habitLogSchema);
+  const diary = validRows(file.diary, diaryEntrySchema);
   const transactions = validRows(file.transactions, transactionSchema, (t) => {
     const date = normalizeDateInput(t.date, "");
     return date && Number.isInteger(t.amountCents) && t.amountCents >= 0 ? { ...t, date } : null;
@@ -189,6 +197,7 @@ export function readBackup(text: string): ParsedBackup {
     events: events.invalid,
     records: records.invalid,
     habits: habits.invalid,
+    diary: diary.invalid,
     transactions: transactions.invalid,
     inbox: inbox.invalid,
     reviews: reviews.invalid,
@@ -206,6 +215,7 @@ export function readBackup(text: string): ParsedBackup {
     events: events.rows,
     records: records.rows,
     habits: habits.rows,
+    diary: diary.rows,
     transactions: transactions.rows,
     inbox: inbox.rows,
     reviews: reviews.rows,
@@ -220,6 +230,7 @@ export function readBackup(text: string): ParsedBackup {
       events: events.rows.length,
       records: records.rows.length,
       habits: habits.rows.length,
+      diary: diary.rows.length,
       transactions: transactions.rows.length,
       inbox: inbox.rows.length,
       reviews: reviews.rows.length,
@@ -319,6 +330,7 @@ export async function importBackup(
       memories: selected.has("memories") ? await mergeMemories(db, bundle.memories, replace) : 0,
       events: await restoreRows("events", db.events, bundle.events.map((event) => ({ ...event, planId: null }))),
       records: await restoreRows("records", db.healthRecords, bundle.records),
+      diary: selected.has("diary") ? await restoreDiary(db, bundle.diary, replace) : 0,
       habits: selected.has("habits") ? await restoreHabits(db, bundle.habits, replace) : 0,
       transactions: await restoreRows("transactions", db.ledger, bundle.transactions),
       inbox: await restoreRows("inbox", db.inbox, bundle.inbox),

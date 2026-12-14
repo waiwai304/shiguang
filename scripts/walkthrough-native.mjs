@@ -66,6 +66,10 @@ const shot = async (name) => {
   await page.screenshot({ path: path.join(OUT, `${name}.png`) });
 };
 const tab = (label) => page.locator('nav[aria-label="主导航"]').getByRole("button", { name: label, exact: true }).click();
+const settings = async (name) => {
+  await tab("设置");
+  await page.getByTestId("settings-index").getByRole("button", { name, exact: true }).click();
+};
 const assistant = () => page.getByRole("button", { name: "AI 助手" }).click();
 const input = () => page.getByPlaceholder("想做什么、想问什么");
 const shown = () => page.locator("main:visible");
@@ -173,7 +177,7 @@ await step("提醒面板：系统通知已开启，测试提醒交给系统", as
 });
 
 await step("设置里的系统权限入口", async () => {
-  await tab("设置");
+  await settings("提醒");
   await page.getByText("系统省电可能会推迟提醒").waitFor();
   await page.getByRole("button", { name: "去设置" }).first().click();
   await waitForCall("SystemInfo", "openBatterySettings");
@@ -222,6 +226,10 @@ await step("关掉提醒：只取消自己登记的那几条", async () => {
 });
 
 await step("返回键", async () => {
+  await settings("个人画像");
+  await emit("App", "backButton");
+  await page.getByTestId("settings-index").waitFor();
+  check(true, "设置详情按返回先回到设置分类");
   await tab("记账");
   await page.getByRole("heading", { name: "记账", exact: true }).waitFor();
   const before = count(await calls(), "App", "minimizeApp");
@@ -239,7 +247,7 @@ await step("返回键", async () => {
 });
 
 await step("导出备份走系统分享", async () => {
-  await tab("设置");
+  await settings("数据与备份");
   const before = (await calls()).length;
   await page.getByRole("button", { name: "导出备份" }).click();
   await page.getByRole("dialog", { name: "导出备份" }).getByRole("button", { name: "导出", exact: true }).click();
@@ -269,6 +277,7 @@ await step("导出备份走系统分享", async () => {
 });
 
 await step("模型请求走原生网络通道", async () => {
+  await settings("AI 接入");
   await page.getByPlaceholder("例如智谱开放平台的 API Key").fill("test-key");
   const before = (await calls()).length;
   const networkBefore = network.length;
@@ -321,7 +330,11 @@ await step("助手：模型自己调工具（经原生通道）", async () => {
   const requests = (await calls()).slice(before).filter((c) => c.pluginId === "CapacitorHttp");
   check(requests.length === 3, "三轮对话", requests.length);
   const bodies = requests.map((c) => JSON.parse(c.options.data));
-  check(bodies.every((b) => b.tools?.length === 8 && b.stream === false), "每轮都带着八个工具的定义（最后一个是 remember）", bodies.map((b) => b.tools?.length));
+  const expectedTools = ["query_ledger", "add_transaction", "query_events", "search_records", "add_event",
+    "plan_day", "plan_goal", "get_health", "get_review", "get_report", "remember"];
+  const toolNames = bodies.map((body) => body.tools?.map((tool) => tool.function?.name));
+  check(bodies.length > 0 && bodies.every((body, i) => body.stream === false &&
+    JSON.stringify(toolNames[i]) === JSON.stringify(expectedTools)), "每轮只提供已定义的 11 个工具，不含跨应用读取入口", toolNames);
   check((bodies[0]?.tools ?? []).at(-1)?.function?.name === "remember", "模型可以自己调 remember 记下用户说过的事", (bodies[0]?.tools ?? []).map((t) => t.function?.name));
   // 第二轮请求：先带上模型上一轮的调用请求，再带上工具返回的结果。接口要求的形状是嵌套的 function: { name, arguments }
   const second = bodies[1]?.messages ?? [];
@@ -348,7 +361,7 @@ await step("模型接口拒绝时退回本机规则", async () => {
   await say("今天有什么安排");
   await page.getByText("模型没连上，这一条是本地规则回答的").waitFor({ timeout: 30_000 });
   check(true, "答案卡片如实说明是本地规则回答的");
-  await tab("设置");
+  await settings("AI 接入");
   await page.getByRole("button", { name: "测试连接" }).click();
   await page.getByText("没有连上").waitFor({ timeout: 20_000 });
   check((await bodyText()).includes("401"), "测试连接如实报告 401");
@@ -411,7 +424,7 @@ await step("今天的建议：真实模型经原生通道排，确认后登记�
   // 等原生桥接上（setNativeHttp 是在 setup 里设的）：没接上时模型请求会直接走浏览器，被跨域拦下，看起来就像“模型没连上”
   await waitForCall("LocalNotifications", "schedule");
 
-  await tab("设置");
+  await settings("数据与备份");
   await page.getByRole("button", { name: "载入示例数据" }).click();
   await page.getByText("示例数据已载入").waitFor();
   await tab("今天");
@@ -483,7 +496,7 @@ await step("语音对话：点话筒说一句，听成文字、交给助手、�
       { content: "好，记一笔午饭 20 元，等你确认。" },
     ],
   });
-  await tab("设置");
+  await settings("语音对话");
   const card = page.getByTestId("voice-settings");
   await card.scrollIntoViewIfNeeded();
   const text = await card.innerText();
@@ -580,12 +593,13 @@ await step("语音对话：点话筒说一句，听成文字、交给助手、�
 await step("语音对话：没填 Key 也能说，用安装包里带的离线识别", async () => {
   // 这台假手机像国行机：没有系统自带的识别；模型也不用了（只用本机的规则）
   await setFlags({ mic: "granted", recognizer: false, offline: true, offlineReady: false, offlineFail: null, recordingOffline: false, offlineFallbacks: 0, spoken: [], heard: ["记 一笔", "午饭 二十 块"] });
-  await tab("设置");
+  await settings("AI 接入");
   await page.locator("select").filter({ has: page.locator("option[value='demo']") }).first().selectOption("demo");
   const saveMode = shown().getByRole("button", { name: "保存", exact: true }).first();
   await saveMode.click();
   await saveMode.waitFor({ state: "detached", timeout: 20_000 });
 
+  await settings("语音对话");
   // 设置里：说得出三条路、这台手机有没有系统识别、离线引擎能不能加载
   const card = page.getByTestId("voice-settings");
   await card.scrollIntoViewIfNeeded();
@@ -693,7 +707,7 @@ await step("语音对话：没填 Key 也能说，用安装包里带的离线识
 
   // 这台手机有系统自带的识别时，自动用它（不用 Key）；说完文字从 systemResult 来
   await setFlags({ offlineFail: null, recognizer: true });
-  await tab("设置");
+  await settings("语音对话");
   await card.getByText(/有系统自带的语音识别/).waitFor({ timeout: 10_000 });
   await assistant();
   const listens = count(await calls(), "Voice", "startSystemListening");
@@ -724,7 +738,7 @@ await step("语音对话：没填 Key 也能说，用安装包里带的离线识
 
   // 又接上模型，可它不做听写（404）：手里那段录音改交给离线引擎，用户不用再说一遍
   await setFlags({ recognizer: false, transcript: { status: 404, text: "" } });
-  await tab("设置");
+  await settings("AI 接入");
   await page.locator("select").filter({ has: page.locator("option[value='demo']") }).first().selectOption("auto");
   await page.getByRole("button", { name: "保存并测试连接" }).click();
   await page.getByText("连接正常").waitFor({ timeout: 20_000 });
@@ -748,7 +762,7 @@ await step("语音对话：没填 Key 也能说，用安装包里带的离线识
 });
 
 await step("本机模型：取消、校验、安装、离线聊天和删除", async () => {
-  await tab("设置");
+  await settings("AI 接入");
   const card = page.getByTestId("device-model");
   const press = (name) => card.getByRole("button", { name, exact: true }).click({ timeout: 8000 });
   await card.waitFor({ timeout: 8000 });
@@ -777,7 +791,7 @@ await step("本机模型：取消、校验、安装、离线聊天和删除", as
   await tab("数据");
   await shown().getByRole("button", { name: "手动录入", exact: true }).waitFor();
   check(!await shown().getByRole("button", { name: "上传截图识别" }).count(), "数据页本机模式保留手动录入并移除识图入口");
-  await tab("设置");
+  await settings("AI 接入");
   await card.getByText(/正在使用/).waitFor({ timeout: 8000 });
   check(!await shown().getByPlaceholder("例如智谱开放平台的 API Key").count(), "选用本机模型后隐藏云端凭据与探针");
   await assistant();
@@ -824,12 +838,35 @@ await step("本机模型：取消、校验、安装、离线聊天和删除", as
   await page.getByText("可以在窗边坐一会儿。").nth(1).waitFor({ timeout: 8000 });
   const request = last(await calls(), "LocalModel", "generate").options;
   check(request.prompt === "陪我聊聊窗外的风景" && request.system.includes("拾光") && !JSON.stringify(request).includes("test-key"), "对话带上下文，原生模型不接收云端 Key");
+  await tab("数据");
+  await page.getByRole("tab", { name: "日记", exact: true }).click();
+  await shown().getByRole("button", { name: "写日记", exact: true }).click();
+  const editor = page.getByRole("dialog", { name: "写日记" });
+  await editor.getByRole("textbox", { name: "日记正文" }).fill("路过海棠树，捡到一片落叶。");
+  await editor.getByRole("button", { name: "保存日记" }).click();
+  await shown().getByText("无标题日记").waitFor();
+  await assistant();
+  await shown().getByRole("button", { name: "参考日记", exact: true }).click();
+  const picker = page.getByRole("dialog", { name: "参考日记" });
+  await picker.getByRole("button", { name: "未分组" }).click();
+  await picker.getByRole("button", { name: /仅本次参考 1 篇/ }).click();
+  await setFlags({ heard: ["今天 日记 写 了 什么"] });
+  await mic.click();
+  await voiceButton("说完了").waitFor();
+  await voicePanel().getByText(/下一句参考 1 篇日记/).waitFor();
+  await page.evaluate(() => window.__native.finishSpeech("autospeech", 1800));
+  await voicePanel().getByText("可以在窗边坐一会儿。").waitFor();
+  check(last(await calls(), "LocalModel", "generate").options.prompt.includes("海棠树"), "语音确认的日记进入本机模型");
+  await endVoice();
+  await say("普通问题，不带日记");
+  await shown().getByText("可以在窗边坐一会儿。").nth(3).waitFor();
+  check(!JSON.stringify(last(await calls(), "LocalModel", "generate").options).includes("海棠树"), "授权只影响下一条，日记不进入后续语音或文字请求");
   await setFlags({ modelFail: true });
   await say("再聊一会儿吧");
   await page.getByText(/本机可用内存不足/).waitFor({ timeout: 8000 });
   check(count(await calls(), "CapacitorHttp", "request") === count(prior, "CapacitorHttp", "request"), "已存 Key 时本机测试、聊天和加载失败都不触发云端请求");
   await setFlags({ modelFail: false });
-  await tab("设置");
+  await settings("AI 接入");
   await press("删除模型");
   await page.getByRole("dialog", { name: "删除本机模型？" }).getByRole("button", { name: "删除", exact: true }).click();
   await card.getByText(/未安装/).waitFor({ timeout: 8000 });
@@ -838,6 +875,128 @@ await step("本机模型：取消、校验、安装、离线聊天和删除", as
   await card.getByText(/校验通过/).waitFor({ timeout: 8000 });
   check(count(await calls(), "LocalModel", "install") === 2, "取消后仍能重新下载");
   check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "手机宽度下没有横向溢出");
+});
+
+/** 今天页上还剩几条通知待确认（没这块提示就是 0）。切回今天页时日期会回到今天 */
+const pendingInbox = async () => {
+  await tab("今天");
+  await page.locator("main:visible h1").waitFor();
+  await page.waitForTimeout(400);
+  const found = (await bodyText()).match(/(\d+) 条通知待确认/);
+  return found ? Number(found[1]) : 0;
+};
+
+await step("分享到拾光：应用开着的时候，别的应用又分享来一段文字", async () => {
+  const sheet = page.getByRole("dialog", { name: "分享到拾光" });
+  const pendingBefore = await pendingInbox();
+  const takes = count(await calls(), "ShareIn", "take");
+  const listens = count(await calls(), "ShareIn", "addListener");
+
+  // 带时间的：挑出事项，过目后加入日程
+  await page.evaluate(() => window.__native.shareText("【提醒】明天上午 10 点到社区医院复诊，记得带卡。"));
+  await sheet.waitFor({ timeout: 10_000 });
+  let text = await sheet.innerText();
+  check(text.includes("明天上午 10 点到社区医院复诊"), "分享来的文字先给用户看一眼", text);
+  check(text.includes("这段文字只在这台手机上处理，关掉就丢掉") && !text.includes("已加入"), "还没做任何事，也没有写进哪里", text);
+  check(count(await calls(), "ShareIn", "take") === takes && count(await calls(), "ShareIn", "addListener") === listens, "应用开着时靠监听收到，不去动启动时那一段");
+  await shot("18-native-share");
+  await sheet.getByRole("button", { name: "挑出事项和时间" }).click();
+  await sheet.getByText("到社区医院复诊", { exact: true }).waitFor({ timeout: 20_000 });
+  text = await sheet.innerText();
+  check(text.includes("别的应用分享 · 今天"), "来路只写“别的应用分享”，不记是哪个应用", text.slice(0, 300));
+  check(text.includes("认出的事项留在「今天」页的待确认里"), "说清楚认出的事项去了哪里", text);
+  await sheet.getByRole("button", { name: "加入日程", exact: true }).click();
+  await sheet.getByText(/已加入 .* 的日程/).first().waitFor({ timeout: 10_000 });
+  await sheet.getByRole("button", { name: "关闭", exact: true }).click();
+  await sheet.waitFor({ state: "detached" });
+  check((await pendingInbox()) === pendingBefore, "在这里加进了日程，待确认的条数不变");
+  await tab("今天");
+  await page.getByRole("button", { name: "后一天" }).click();
+  await page.locator("main:visible").getByText("到社区医院复诊").first().waitFor();
+  check(true, "明天多了一件事");
+
+  // 不带时间的：认不出事项就不留底，可以存成日记
+  await tab("数据");
+  await page.getByRole("tab", { name: "日记", exact: true }).click();
+  await shown().getByTestId("diary").waitFor();
+  const diariesBefore = await shown().getByTestId("diary").getByText("无标题日记").count();
+  await page.evaluate(() => window.__native.shareText("今晚的落日很好看，风也温柔。"));
+  await sheet.waitFor({ timeout: 10_000 });
+  await sheet.getByRole("button", { name: "挑出事项和时间" }).click();
+  await sheet.getByText("这段文字里没认出带时间的事项").waitFor({ timeout: 20_000 });
+  text = await sheet.innerText();
+  check(text.includes("这段文字只在这台手机上处理，关掉就丢掉"), "没认出事项的，什么都没留下", text);
+  await sheet.getByRole("button", { name: "存成日记" }).click();
+  const editor = page.getByRole("dialog", { name: "写日记" });
+  await editor.getByRole("textbox", { name: "日记正文" }).waitFor();
+  check((await editor.getByRole("textbox", { name: "日记正文" }).inputValue()) === "今晚的落日很好看，风也温柔。", "分享的文字原样带进日记");
+  const saveShared = editor.getByRole("button", { name: "保存日记" });
+  check(await saveShared.isEnabled(), "主动分享的文字无需二次编辑即可保存");
+  await saveShared.click();
+  await editor.waitFor({ state: "detached" });
+  await sheet.waitFor({ state: "detached" });
+  await shown().getByTestId("diary").getByText("无标题日记").nth(diariesBefore).waitFor();
+  check((await shown().getByTestId("diary").getByText("无标题日记").count()) === diariesBefore + 1, "存好日记后，分享这张卡也跟着关了");
+  check((await pendingInbox()) === pendingBefore, "存成日记不会多出待确认的通知");
+
+  // 什么都不做就关掉：按返回键关掉这张卡，什么都没留下
+  await page.evaluate(() => window.__native.shareText("只是想在拾光里看一眼的一段话。"));
+  await sheet.waitFor({ timeout: 10_000 });
+  const minimize = count(await calls(), "App", "minimizeApp");
+  await emit("App", "backButton");
+  await sheet.waitFor({ state: "detached" });
+  check(count(await calls(), "App", "minimizeApp") === minimize, "按返回键只关掉这张卡，没有退到后台");
+  check((await pendingInbox()) === pendingBefore, "关掉就丢掉，收件箱里没有多出东西");
+  await tab("数据");
+  await page.getByRole("tab", { name: "日记", exact: true }).click();
+  check((await shown().getByTestId("diary").getByText("无标题日记").count()) === diariesBefore + 1, "日记也没有多出来");
+  check((await page.evaluate(() => window.__native.flags.sharedText)) === null, "假桥里启动时那一段仍是空的");
+});
+
+await step("分享到拾光：应用是被“分享”这个动作打开的", async () => {
+  // 另开一个干净的浏览器环境：假桥装好之后，再往启动意图里塞一段文字，和真机上冷启动一样
+  const cold = await browser.newContext({ viewport: PHONE, deviceScaleFactor: 2, isMobile: true, hasTouch: true, locale: "zh-CN", timezoneId: "Asia/Shanghai" });
+  await cold.addInitScript(installFakeBridge);
+  await cold.addInitScript(() => {
+    const put = () => {
+      window.__native.flags.sharedText = "【会议通知】周六下午 3 点在 3 楼会议室开项目周会，请准时参加。";
+    };
+    if (window.__native) put();
+    else {
+      const timer = setInterval(() => {
+        if (!window.__native) return;
+        put();
+        clearInterval(timer);
+      }, 0);
+    }
+  });
+  const shared = await cold.newPage();
+  const errors = [];
+  shared.on("pageerror", (err) => errors.push(String(err)));
+  try {
+    await shared.goto(BASE, { waitUntil: "networkidle" });
+    const sheet = shared.getByRole("dialog", { name: "分享到拾光" });
+    await sheet.waitFor({ timeout: 20_000 });
+    const text = await sheet.innerText();
+    check(text.includes("周六下午 3 点在 3 楼会议室开项目周会"), "一打开就是这张卡，不用再点别的", text);
+    const list = await shared.evaluate(() => window.__native.calls.map((c) => `${c.pluginId}.${c.methodName}${c.options?.eventName ? `:${c.options.eventName}` : ""}`));
+    const listen = list.indexOf("ShareIn.addListener:sharedText");
+    check(listen >= 0 && list.indexOf("ShareIn.take") > listen, "先挂上监听，再去取启动时带着的那一段", list);
+    const again = await shared.evaluate(() => window.Capacitor.nativePromise("ShareIn", "take"));
+    check(again.text === "", "启动时那一段只交得出一次，之后再打开应用不会再弹", again);
+    await sheet.getByRole("button", { name: "挑出事项和时间" }).click();
+    await sheet.getByRole("button", { name: "加入日程", exact: true }).waitFor({ timeout: 20_000 });
+    await sheet.getByText("别的应用分享 · 今天", { exact: true }).waitFor();
+    check(true, "认出了带时间的事项");
+    await shared.screenshot({ path: path.join(OUT, "18b-native-share-cold.png") });
+    await sheet.getByRole("button", { name: "关闭", exact: true }).click();
+    await sheet.waitFor({ state: "detached" });
+    await shared.getByText("1 条通知待确认").waitFor({ timeout: 10_000 });
+    check(true, "没在这里处理的，留在「今天」页的待确认里");
+    check(errors.length === 0, "冷启动没有页面异常", errors.slice(0, 3));
+  } finally {
+    await cold.close();
+  }
 });
 
 await step("全程没有控制台报错", async () => {

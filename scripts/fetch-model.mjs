@@ -8,7 +8,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { crc32, inflateRawSync } from "node:zlib";
+import { listZip, readEntry } from "./zip.mjs";
 
 const NAME = "vosk-model-small-cn-0.22";
 const URL = process.env.SHIGUANG_MODEL_URL || `https://alphacephei.com/vosk/models/${NAME}.zip`;
@@ -123,31 +123,6 @@ async function download(ranged, length) {
   return Buffer.concat(parts);
 }
 
-/** 压缩包的目录：每个文件的名字、压缩方式、校验值、大小和在包里的位置 */
-function listZip(zip) {
-  const end = zip.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
-  if (end < 0) fail("下载到的内容不是 zip 压缩包。");
-  let at = zip.readUInt32LE(end + 16);
-  const entries = [];
-  for (let i = 0, total = zip.readUInt16LE(end + 10); i < total; i += 1) {
-    if (zip.readUInt32LE(at) !== 0x02014b50) fail("zip 的目录读不出来。");
-    const nameLength = zip.readUInt16LE(at + 28);
-    const packed = zip.readUInt32LE(at + 20);
-    const size = zip.readUInt32LE(at + 24);
-    if (packed === 0xffffffff || size === 0xffffffff) fail("这个压缩包用了 zip64 格式，脚本还不认。");
-    entries.push({
-      name: zip.subarray(at + 46, at + 46 + nameLength).toString("utf8"),
-      method: zip.readUInt16LE(at + 10),
-      crc: zip.readUInt32LE(at + 16),
-      packed,
-      size,
-      local: zip.readUInt32LE(at + 42),
-    });
-    at += 46 + nameLength + zip.readUInt16LE(at + 30) + zip.readUInt16LE(at + 32);
-  }
-  return entries;
-}
-
 /** 先解到一个临时目录，全部解完、核对过再换到正式位置，免得留下解了一半的模型 */
 function unpack(zip, entries) {
   const staging = `${target}.part`;
@@ -160,11 +135,7 @@ function unpack(zip, entries) {
       // 包里有一个和模型同名的顶层目录，去掉它
       const relative = entry.name.startsWith(`${NAME}/`) ? entry.name.slice(NAME.length + 1) : entry.name;
       if (!relative || path.isAbsolute(relative) || relative.split("/").includes("..")) fail(`压缩包里有一个不该有的路径：${entry.name}`);
-      const start = entry.local + 30 + zip.readUInt16LE(entry.local + 26) + zip.readUInt16LE(entry.local + 28);
-      const packed = zip.subarray(start, start + entry.packed);
-      if (entry.method !== 0 && entry.method !== 8) fail(`压缩包用了不认识的压缩方式（${entry.method}）：${relative}`);
-      const data = entry.method === 8 ? inflateRawSync(packed) : packed;
-      if (data.length !== entry.size || (crc32(data) >>> 0) !== entry.crc) fail(`${relative} 解出来和压缩包里记的对不上。`);
+      const data = readEntry(zip, entry);
       const file = path.join(staging, relative);
       mkdirSync(path.dirname(file), { recursive: true });
       writeFileSync(file, data);

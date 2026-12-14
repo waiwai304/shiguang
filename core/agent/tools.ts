@@ -9,8 +9,12 @@ import { listTransactions, summarizeLedger } from "../ledger";
 import { addMemory, sameMemory } from "../memory";
 import { generatePlan } from "../planner";
 import type { GeneratedPlan } from "../planner";
+import { coerceGoalSteps, defaultDeadline, goalActions, trackGoal } from "../goal";
+import type { GoalRequest } from "../goal";
+import { buildReport } from "../report";
 import { getReview } from "../review";
 import { buildTrend } from "../stats";
+import { SEARCH_KIND_LABELS, searchLoose } from "../search";
 import type { Insight } from "../insight";
 import type { Store } from "../store";
 import { DATE_WORD_RE, addDays, fmtDateCN, fromMinutes, normalizeDateInput, normalizeTimeInput, toDateKey, toMinutes, weekdayLabel } from "../../shared/dates";
@@ -174,6 +178,27 @@ const queryEventsTool: AgentTool = {
   },
 };
 
+// ───────────── 找记录 ─────────────
+
+const searchRecordsTool: AgentTool = {
+  name: "search_records",
+  description:
+    "在过去的日程、待办、账目和每日总结里按关键词找记录，不限日期。用户问“上次看牙是什么时候”“有没有记过…”“帮我找一下…”时调用。看近几天的安排用 query_events，查账用 query_ledger。它不搜索日记：用户要找日记时，告诉他到「数据 → 回忆」里自己搜。",
+  label: "正在翻过去的记录",
+  parameters: z.object({
+    keyword: z.string().min(1).max(40).describe("要找的关键词。去掉“帮我找一下”“是什么时候”这类说法，只留事情本身，例如 看牙、体检"),
+  }),
+  async run(args, ctx) {
+    const keyword = args.keyword.trim();
+    const { terms, hits } = await searchLoose(ctx.store, keyword);
+    if (!hits.length) return { text: `没有找到和「${keyword}」有关的日程、账目或总结。如实告诉用户，可以请他换个词再找。` };
+    const brief = (h: (typeof hits)[number]) => ({ date: h.date, type: SEARCH_KIND_LABELS[h.kind], title: h.title, status: h.status ?? undefined, snippet: h.snippet });
+    return {
+      text: JSON.stringify({ terms, count: hits.length, latest: brief(hits[0]), records: hits.slice(0, 12).map(brief) }),
+    };
+  },
+};
+
 // ───────────── 加待办 ─────────────
 
 const addEventTool: AgentTool = {
@@ -242,6 +267,45 @@ const planDayTool: AgentTool = {
       text: plan.blocks.length ? `已为用户生成 ${date} 的计划草案（需要用户确认）：${blocks}。` : `这一天没能排出时间：${plan.analysis}`,
       plan: { plan, aiMode, degraded },
       planInput,
+    };
+  },
+};
+
+// ───────────── 把目标拆成几步 ─────────────
+
+const planGoalTool: AgentTool = {
+  name: "plan_goal",
+  description:
+    "把一个目标拆成几步：每一步生成一条待用户确认的日程或待办，并把这个目标记下来，之后周报里能看到进展。用户说“帮我把…拆成几步”“分成几个阶段”“这个目标怎么实现”时调用。只安排某一天的事用 plan_day，只加一条待办用 add_event。",
+  label: "正在把目标拆成几步",
+  parameters: z.object({
+    goal: z.string().trim().min(2).max(80).describe("目标本身，一句话，不带“我想”和期限，例如 跑完十公里、读完《人类简史》"),
+    deadline: z.string().optional().describe("期限 YYYY-MM-DD，按用户说的换算；没说期限就不传，应用按四周算"),
+    steps: z
+      .array(
+        z.object({
+          title: z.string().trim().min(1).max(60).describe("这一步要做的事，是一个当天做得到的动作，例如 慢跑 3 公里"),
+          date: z.string().describe("这一天做，YYYY-MM-DD，不早于今天、不晚于期限"),
+          start: z.string().optional().describe("HH:mm。只有用户说了大概什么时候做才给；不给就是不限时间的待办"),
+          durationMinutes: z.number().int().min(5).max(480).optional(),
+          category: z.enum(CATEGORIES).optional().describe("study 学习｜work 工作｜exercise 运动｜other 生活"),
+          detail: z.string().max(120).optional().describe("补充说明，例如地点、做法"),
+        }),
+      )
+      .min(2)
+      .max(12)
+      .describe("3 到 6 步，由易到难，每一步的日期不同"),
+  }),
+  async run(args, ctx) {
+    const today = toDateKey(ctx.now);
+    const request: GoalRequest = { goal: args.goal.trim(), deadline: normalizeDateInput(args.deadline ?? "", defaultDeadline(today)), deadlineGiven: Boolean(args.deadline) };
+    const steps = coerceGoalSteps(args.steps, request, today);
+    if (!steps) return { text: "这些步骤没有生成：每一步都要有标题和一个真实存在的日期，至少两步。请修正后重新调用。" };
+    const { title, memory } = await trackGoal(ctx.store, request.goal, ctx.settings, ctx.noted);
+    return {
+      text: `已把「${title}」拆成 ${steps.length} 步，生成 ${steps.length} 条待用户确认的日程（${steps[0].date} 到 ${steps[steps.length - 1].date}）。用户确认后才会保存。${memory ? "这个目标也记下来了。" : "用户在设置里关掉了“记住对话里说的话”，这个目标没有记进助手记忆，回复里不用提。"}`,
+      actions: goalActions(title, steps, ctx.settings.reminders.defaultLeadMinutes),
+      remembered: Boolean(memory),
     };
   },
 };
@@ -321,6 +385,38 @@ const getReviewTool: AgentTool = {
   },
 };
 
+// ───────────── 周报、月报 ─────────────
+
+const getReportTool: AgentTool = {
+  name: "get_report",
+  description: "查看一周或一个月的整体情况：完成了多少、习惯打卡、账目、身体数据、目标进展和几句要点，由本机的记录算出来。用户问周报、月报、“这周怎么样”“上个月总结”时调用。某一天的总结用 get_review。",
+  label: "正在汇总这一段的记录",
+  parameters: z.object({
+    kind: z.enum(["week", "month"]).describe("week 一周（从周一起），month 一个自然月"),
+    anchor: z.string().optional().describe("要看的那一周或那一个月里的任意一天，YYYY-MM-DD；“上周”“上个月”要换算成那里面的一天；不传是本周或本月"),
+  }),
+  async run(args, ctx) {
+    const report = await buildReport(ctx.store, ctx.settings, args.kind, normalizeDateInput(args.anchor ?? "", toDateKey(ctx.now)), ctx.now);
+    if (!report) return { text: "这一期还没开始，没有可以汇总的记录。如实告诉用户。" };
+    const { ledger } = report;
+    return {
+      text: JSON.stringify({
+        label: report.label,
+        previous: report.previous.label,
+        events: { total: report.events.total, done: report.events.done, percent: report.events.percent, previousPercent: report.events.previousPercent },
+        byCategory: report.events.byCategory,
+        habits: report.habits,
+        ledger: { expenseYuan: yuan(ledger.expenseCents), incomeYuan: yuan(ledger.incomeCents), count: ledger.count, recordDays: ledger.recordDays, byCategory: ledger.byCategory.map((c) => ({ category: c.category, amountYuan: yuan(c.amountCents), percent: c.percent })) },
+        health: report.health,
+        reviews: report.reviews,
+        diaryCount: report.diaryCount,
+        goals: report.goals,
+        notes: report.notes,
+      }),
+    };
+  },
+};
+
 // ───────────── 记住用户的事 ─────────────
 
 const rememberTool: AgentTool = {
@@ -342,7 +438,7 @@ const rememberTool: AgentTool = {
   },
 };
 
-export const TOOLS: AgentTool[] = [queryLedgerTool, addTransactionTool, queryEventsTool, addEventTool, planDayTool, getHealthTool, getReviewTool, rememberTool];
+export const TOOLS: AgentTool[] = [queryLedgerTool, addTransactionTool, queryEventsTool, searchRecordsTool, addEventTool, planDayTool, planGoalTool, getHealthTool, getReviewTool, getReportTool, rememberTool];
 
 /** 执行时给用户看的状态文字，按工具名取 */
 export const TOOL_LABELS: Record<string, string> = Object.fromEntries(TOOLS.map((tool) => [tool.name, tool.label]));

@@ -47,7 +47,6 @@ export interface PlanContext {
 export interface ExtractInput {
   title: string;
   text: string;
-  sourceApp: string;
   receivedAt: Date;
 }
 

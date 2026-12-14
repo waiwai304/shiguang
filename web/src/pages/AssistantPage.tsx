@@ -4,7 +4,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { VoiceConversation, type VoiceCaption } from "../components/VoiceConversation";
 import { cancelLocalModel } from "../local-model-native";
-import { Camera, ClipboardPaste, Mic, Send, Sparkles, Square, Trash2 } from "lucide-react";
+import { DiaryPicker } from "../components/DiaryPicker";
+import type { DiaryScope } from "../../../shared/diary";
+import { BookOpen, X, Camera, ClipboardPaste, Mic, Send, Sparkles, Square, Trash2 } from "lucide-react";
 import { useNav } from "../App";
 import { api } from "../api";
 import { compressImage, toSourceImage } from "../images";
@@ -99,7 +101,7 @@ const EXAMPLES = [
 ];
 
 export function AssistantPage({ active, intent, onIntentHandled }: { active: boolean; intent: AssistantIntent | null; onIntentHandled: () => void }) {
-  const { setTab } = useNav();
+  const { setTab, setSection } = useNav();
   const bootstrap = useBootstrap();
   const confirm = useConfirm();
   const today = bootstrap.data?.today ?? todayLocal();
@@ -113,6 +115,17 @@ export function AssistantPage({ active, intent, onIntentHandled }: { active: boo
   const [voiceStart, setVoiceStart] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [noticeOpen, setNoticeOpen] = useState(false);
+  const [picker, setPicker] = useState(false);
+  const [scope, setScope] = useState<DiaryScope>();
+  const privateMessages = useRef(new Set<number>());
+  useEffect(() => {
+    if (active) return;
+    setPicker(false);
+    setScope(undefined);
+    const ids = privateMessages.current;
+    privateMessages.current = new Set();
+    if (ids.size) setMessages((prev) => prev.filter((m) => !ids.has(m.id)));
+  }, [active]);
   const seq = useRef(1);
   const fileRef = useRef<HTMLInputElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -123,7 +136,7 @@ export function AssistantPage({ active, intent, onIntentHandled }: { active: boo
   live.current = { busy, messages };
 
   // 最新的那份 send 留给语音对话和别的页面带来的意图用，它们都只管调用，不关心它什么时候重建
-  const sendRef = useRef<(text: string) => Promise<string>>(async () => "");
+  const sendRef = useRef<(text: string, direct?: boolean) => Promise<string>>(async () => "");
 
   /**
    * 语音对话：点话筒直接说话，不经过输入法。录音、识别和朗读都在原生层；
@@ -134,7 +147,7 @@ export function AssistantPage({ active, intent, onIntentHandled }: { active: boo
     active,
     live: aiMode === "live",
     busy: () => live.current.busy,
-    reply: (text) => sendRef.current(text),
+    reply: (text) => sendRef.current(text, true),
   });
 
   const push = (draft: MessageDraft): number => {
@@ -196,6 +209,7 @@ export function AssistantPage({ active, intent, onIntentHandled }: { active: boo
 
   const closeVoice = useCallback(() => {
     voice.end();
+    setScope(undefined);
     setVoiceStart(null);
   }, [voice.end]);
 
@@ -235,11 +249,18 @@ export function AssistantPage({ active, intent, onIntentHandled }: { active: boo
   }, [active]);
 
   /** 把一句话交给助手。它自己判断是排程、记账、查数据还是闲聊，过程中的进展实时显示。返回这一轮回答的文字 */
-  const send = async (raw: string): Promise<string> => {
+  const send = async (raw: string, direct = false): Promise<string> => {
     const text = raw.trim();
     if (!text || busy) return "";
-    push({ kind: "user", text });
+    // 快捷示例、其他页面的请求和重新生成都不能使用日记授权。
+    const diary = direct ? scope : undefined;
+    if (scope) setScope(undefined);
+    const userId = push({ kind: "user", text });
     const turnId = push({ kind: "turn", status: "正在理解你的意思", reasoning: "", answer: "", state: "working" });
+    if (diary) {
+      privateMessages.current.add(userId);
+      privateMessages.current.add(turnId);
+    }
     setInput("");
     setBusy(true);
 
@@ -291,10 +312,15 @@ export function AssistantPage({ active, intent, onIntentHandled }: { active: boo
           failed = true;
           push({ kind: "error", text: ev.message });
         }
-      });
+      }, diary);
     } catch (err) {
       failed = true;
-      push({ kind: "error", text: err instanceof Error ? err.message : "出了点问题，请再试一次" });
+      const message = err instanceof Error ? err.message : "出了点问题，请再试一次";
+      if (diary) {
+        if (privateMessages.current.has(turnId)) {
+          privateMessages.current.add(push({ kind: "error", text: message }));
+        }
+      } else push({ kind: "error", text: message });
     } finally {
       setMessages((prev) =>
         prev.map((m) => {
@@ -306,7 +332,8 @@ export function AssistantPage({ active, intent, onIntentHandled }: { active: boo
       );
       setBusy(false);
     }
-    return answers.join("\n\n");
+    // 日记回答只显示字幕，避免交给系统朗读服务。
+    return diary ? "" : answers.join("\n\n");
   };
   sendRef.current = send;
 
@@ -367,6 +394,8 @@ export function AssistantPage({ active, intent, onIntentHandled }: { active: boo
     try {
       await api.clearChat();
       setMessages([]);
+      setScope(undefined);
+      privateMessages.current.clear();
       toast("对话已清空", "success");
     } catch (err) {
       toast(err instanceof Error ? err.message : "没能清空", "error");
@@ -391,7 +420,7 @@ export function AssistantPage({ active, intent, onIntentHandled }: { active: boo
               <Trash2 className="size-4" />
             </button>
           )}
-          <button onClick={() => setTab("settings")} className="shrink-0 rounded-full border border-line bg-card px-3 py-1.5 text-[12px] text-ink-soft">
+          <button onClick={() => setTab("settings", "ai")} className="shrink-0 rounded-full border border-line bg-card px-3 py-1.5 text-[12px] text-ink-soft">
             {aiMode === "demo" ? "接入真实 AI" : "模型设置"}
           </button>
         </div>
@@ -528,6 +557,16 @@ export function AssistantPage({ active, intent, onIntentHandled }: { active: boo
 
       {/* 聊天较长时，输入区仍留在底部导航上方。 */}
       <div className="sticky bottom-[calc(var(--tabbar-h)+8px)] z-30 mt-auto pt-3">
+        <div className="mb-1.5 flex justify-start">
+          <div className="glass-surface inline-flex max-w-full items-center rounded-full border">
+            <button aria-label="参考日记" aria-pressed={!!scope} disabled={busy} onClick={() => setPicker(true)}
+              className="flex min-h-10 min-w-0 items-center gap-1.5 rounded-full px-3 text-[13px] text-ink-soft aria-pressed:text-accent-deep">
+              <BookOpen size={15} className="shrink-0" />
+              {scope ? `仅下一条 · ${aiMode === "live" ? "云端" : "本机"}参考 ${scope.entries.length} 篇` : "参考日记"}
+            </button>
+            {scope && <button aria-label="取消参考日记" onClick={() => setScope(undefined)} className="grid size-9 place-items-center text-ink-soft"><X size={16} /></button>}
+          </div>
+        </div>
         <div className="glass-surface flex items-end gap-1 rounded-[25px] border p-1.5">
           {aiMode !== "device" && <button onClick={() => fileRef.current?.click()} aria-label="上传截图" className="grid size-10 shrink-0 place-items-center rounded-full text-ink-soft hover:bg-paper">
             <Camera className="size-5" />
@@ -543,7 +582,7 @@ export function AssistantPage({ active, intent, onIntentHandled }: { active: boo
               // 输入法里按回车是选字，不是发送
               if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault();
-                void send(input);
+                void send(input, true);
               }
             }}
           />
@@ -571,7 +610,7 @@ export function AssistantPage({ active, intent, onIntentHandled }: { active: boo
             </button>
           ) : (
             <button
-              onClick={() => void send(input)}
+              onClick={() => void send(input, true)}
               disabled={!input.trim() || busy}
               aria-label="发送"
               className="grid size-10 shrink-0 place-items-center rounded-full bg-accent text-white transition active:scale-95 disabled:opacity-35"
@@ -582,8 +621,13 @@ export function AssistantPage({ active, intent, onIntentHandled }: { active: boo
         </div>
       </div>
 
+      {active && picker && bootstrap.data && (
+        <DiaryPicker bootstrap={bootstrap.data} selection={scope} onClose={() => setPicker(false)}
+          onChange={(next) => { setScope(next); setPicker(false); }}
+          onWrite={() => { setSection("diary"); setTab("health"); }} />
+      )}
       {active && voiceStart !== null && (
-        <VoiceConversation voice={voice} captions={captions} device={aiMode === "device"} onEnd={closeVoice} />
+        <VoiceConversation diaryCount={scope?.entries.length} voice={voice} captions={captions} device={aiMode === "device"} onEnd={closeVoice} />
       )}
       <NoticeSheet open={noticeOpen} onClose={() => setNoticeOpen(false)} onResult={handleNoticeResult} />
     </div>

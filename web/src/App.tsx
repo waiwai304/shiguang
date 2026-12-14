@@ -2,23 +2,23 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Activity, Settings as SettingsIcon, Sparkles, Sunrise, Wallet } from "lucide-react";
 import { useBootstrap, useDay } from "./hooks";
-import { minimizeApp, setSystemBarsStyle } from "./native";
+import { minimizeApp, onSharedText, setSystemBarsStyle, takeSharedText } from "./native";
 import { onReminder, syncReminders, type FiredReminder } from "./reminders";
 import { applyTheme } from "./theme";
 import { Button, ToastHost } from "./components/ui";
+import { ShareSheet } from "./components/ShareSheet";
 import { TodayPage } from "./pages/TodayPage";
 import { LedgerPage } from "./pages/LedgerPage";
 import { HealthPage } from "./pages/HealthPage";
 import { AssistantPage, type AssistantIntent, type AssistantRequest } from "./pages/AssistantPage";
-import { SettingsPage } from "./pages/SettingsPage";
+import { SettingsPage, type SettingsModule } from "./pages/SettingsPage";
 
 export type Tab = "today" | "ledger" | "health" | "assistant" | "settings";
-/** “数据”页里的两块：身体数据、每日回顾 */
-export type DataSection = "health" | "habits" | "review";
+export type DataSection = "health" | "habits" | "diary" | "review" | "report" | "recall";
 
 interface Nav {
   tab: Tab;
-  setTab: (tab: Tab) => void;
+  setTab: (tab: Tab, module?: SettingsModule) => void;
   /** 跳到 AI 助手并让它开始做一件事 */
   askAssistant: (intent: AssistantRequest) => void;
   /** 跳到“数据”页的每日回顾 */
@@ -154,7 +154,12 @@ function LoadingScreen() {
 
 export function App() {
   const bootstrap = useBootstrap();
-  const [tab, setTab] = useState<Tab>("today");
+  const [tab, changeTab] = useState<Tab>("today");
+  const [settingsModule, setSettingsModule] = useState<SettingsModule | null>(null);
+  const setTab = useCallback((next: Tab, module?: SettingsModule) => {
+    setSettingsModule(next === "settings" ? module ?? null : null);
+    changeTab(next);
+  }, []);
   const [intent, setIntent] = useState<AssistantIntent | null>(null);
   const [section, setSection] = useState<DataSection>("health");
   const askAssistant = useCallback((next: AssistantRequest) => {
@@ -165,10 +170,10 @@ export function App() {
     setSection("review");
     setTab("health");
   }, []);
-  const nav = useMemo<Nav>(() => ({ tab, setTab, askAssistant, openReview, section, setSection }), [tab, askAssistant, openReview, section]);
+  const nav = useMemo<Nav>(() => ({ tab, setTab, askAssistant, openReview, section, setSection }), [tab, setTab, askAssistant, openReview, section]);
   useLayoutEffect(() => {
     window.scrollTo(0, 0);
-  }, [tab]);
+  }, [tab, settingsModule]);
 
   // 设置里的主题：白底、黑底，或者跟着系统。装成应用后，系统栏的图标颜色也一起换。
   // 设置还没读出来的时候先不碰：页面一打开时 index.html 已经按上次的主题上过色了，这里等读出来再校正，免得闪一下
@@ -188,11 +193,23 @@ export function App() {
         window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
         return;
       }
-      if (tabRef.current !== "today") setTab("today");
+      if (tabRef.current === "settings" && settingsModule) setSettingsModule(null);
+      else if (tabRef.current !== "today") setTab("today");
       else void minimizeApp();
     };
     document.addEventListener("shiguang:back", onBack);
     return () => document.removeEventListener("shiguang:back", onBack);
+  }, [settingsModule, setTab]);
+
+  // 别的应用分享来的文字：应用是带着它打开的，或者开着的时候又分享了一次。先挂监听，再取启动时带着的那一段
+  const [sharedText, setSharedText] = useState<string | null>(null);
+  useEffect(() => {
+    const listen = onSharedText(setSharedText);
+    void listen.ready.then(async () => {
+      const text = await takeSharedText();
+      if (text) setSharedText(text);
+    });
+    return listen.remove;
   }, []);
 
   // 应用开着的时候，页内调度器负责弹出横幅；装成应用后，系统通知另有一套
@@ -220,12 +237,13 @@ export function App() {
             {tab === "today" && <TodayPage />}
             {tab === "ledger" && <LedgerPage />}
             {tab === "health" && <HealthPage section={section} onSectionChange={setSection} />}
-            {tab === "settings" && <SettingsPage />}
+            {tab === "settings" && <SettingsPage current={settingsModule} onSelect={setSettingsModule} />}
           </main>
         )}
         <TabBar />
       </div>
       <ReminderBanner />
+      {sharedText !== null && <ShareSheet text={sharedText} onClose={() => setSharedText(null)} />}
       <ToastHost />
     </NavContext.Provider>
   );

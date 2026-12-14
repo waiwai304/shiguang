@@ -11,7 +11,7 @@
 ```bash
 npm ci            # 按 package-lock.json 装依赖
 npm run model     # 可选：下载离线语音识别用的模型（44 MB）
-npm run apk       # 检查 → 构建 → 同步 → 编译签名 → 核对 → release/shiguang-X.Y.Z.apk
+npm run apk       # 检查 → 构建 → 同步 → 编译签名 → 核对 → release/ 下 64 位、32 位两个安装包
 ```
 
 `npm run model` 不跑也能打包，只是那个安装包里没有“离线识别”这一条路（语音对话要用模型接口，或者手机自带的识别）。模型是第三方的现成文件（Vosk 的 `vosk-model-small-cn-0.22`），所以不放进仓库。脚本会核对下载文件的长度和 SHA-256，对不上就不解压；下载地址可以用环境变量 `SHIGUANG_MODEL_URL` 换成自己存的镜像，校验值不放宽。
@@ -33,7 +33,7 @@ npm run apk       # 检查 → 构建 → 同步 → 编译签名 → 核对 →
 | `npm run shots` | 重新生成 README 用的截图，输出到 `docs/images/` |
 | `npm run model` | 下载离线语音识别的模型 |
 | `npm run android:sync` | 构建，并同步进安卓工程 |
-| `npm run apk` | 打安卓安装包 |
+| `npm run apk` | 打安卓安装包（64 位、32 位各一个） |
 
 两套走查都要先构建，并另开一个终端运行 `npm run preview`。`walkthrough:native` 只能说明页面这一侧调用的时机和参数是对的，代替不了真机；Android 原生行为需要在设备上验证。
 
@@ -64,13 +64,28 @@ npm run apk       # 检查 → 构建 → 同步 → 编译签名 → 核对 →
 1. `npm run check`：类型检查和回归测试。
 2. `npm run build` 和 `npx cap sync android`：构建网页，同步进安卓工程。
 3. 把整个工程复制到构建目录下的 `project/`。编译不在项目目录里进行，因为 Gradle 的中间文件很大。安卓源码这一份是镜像同步，工程里删掉的文件不会留在构建副本里。
-4. 在构建副本里写好 SDK 的位置，然后 `gradlew.bat assembleRelease`。
+4. 在构建副本里写好 SDK 的位置，然后 `gradlew.bat assembleRelease`。安装包按处理器架构拆成了两个（`android/app/build.gradle` 里的 `splits.abi`），每个包只带自己这一种架构的原生库。
 5. 核对产物，任何一步不过都不会放进 `release/`：
    - 清单里不能有已经移除或不该出现的权限和服务：悬浮窗、录屏、通知监听、无障碍、应用使用情况、请求忽略电池优化。
+   - 逐个读取 APK 中的 DEX 和网页脚本，核对旧通知监听服务、原生桥、悬浮窗和截屏代码的已知标记。发现残留或缺少待检查的文件就中止。这项检查只针对已知功能。
+   - 64 位的包里只能有 `arm64-v8a` 的原生库，32 位的包里只能有 `armeabi-v7a` 的。
    - 签名 v1、v2、v3 都要有效。
-6. 通过后复制为 `release/shiguang-X.Y.Z.apk`，并打印证书指纹。
+6. 通过后复制为 `release/shiguang-X.Y.Z.apk`（64 位）和 `release/shiguang-X.Y.Z-32bit.apk`（32 位），并打印大小和证书指纹。
 
 打包后可以停掉 Gradle 守护进程（它会一直占着内存）：到构建目录的 `project/android` 下运行 `gradlew.bat --stop`。
+
+### 安装包为什么有这么大
+
+64 位的包 75 MB 左右，32 位的 52 MB 左右。大的不是应用自己的代码，而是两样“不联网也能用”的东西：
+
+| 里面是什么 | 64 位 | 32 位 | 说明 |
+| --- | --- | --- | --- |
+| 离线语音识别的模型 | 41.9 MB | 41.9 MB | 开源的中文小模型，放进包里时已经压缩过 |
+| 本机模型的运行库 | 21.6 MB | 不带 | 只支持 64 位，32 位的包里没有 |
+| 离线识别的引擎 | 9.6 MB | 8.6 MB | 每种架构一份 |
+| 应用自己的代码、网页和资源 | 约 2 MB | 约 2 MB | |
+
+以前两种架构的原生库装在同一个包里，有 84 MB 左右；拆开以后每台手机只下载自己用得上的那一份。再往下减就得动这两样东西：把语音模型改成第一次用语音时再下载（包能降到 33 MB 左右，但没联网过的新手机用不了语音），或者去掉本机模型（再少 22 MB，断网时只剩本机规则）。这两条都没有做，因为它们正是“不依靠外部”的部分。
 
 ## 签名
 
@@ -112,12 +127,12 @@ keyPassword=<这把密钥的密码>
 
 ```
 core/                  业务逻辑，跑在应用里，也能在 Node 里单独测试
-  agent/               对话助手：八个工具（含 remember）、本机规则、本机文字模型和云端接口、中文数字和日期的识别、接着上一轮说的追问
+  agent/               对话助手：十一个工具（查账、记账、查日程、找记录、加日程、排一天、拆目标、身体数据、每日总结、周报月报、记住用户的事）、本机规则、本机文字模型和云端接口、中文数字和日期的识别、接着上一轮说的追问、认出要拆的目标
     life-log.ts        一句话记生活：从一句话里认出睡眠、运动、步数、饮水、体重和打卡，列成待确认的记录
   ai/                  模型接口、提示词、排程与总结的规则引擎
     coerce.ts          模型给的结构化内容不规整时，尽量修成能用的样子
     endpoint.ts        模型接口地址的校验
-    device.ts          本机模型：把角色、偏好、近期记录和对话拼成请求，测试模型，生成回答
+    device.ts          本机模型：把角色、偏好、近期记录和对话拼成请求，测试模型，生成回答；让它把目标拆成几步
   api.ts               页面用到的全部接口，读写本地数据
   store.ts             存储层：内存版（测试用）
   store.idb.ts         存储层：IndexedDB 版（应用里用）
@@ -134,6 +149,9 @@ core/                  业务逻辑，跑在应用里，也能在 Node 里单独
   transfer.ts          备份的导入、导出
   planner.ts           把一句话排成一天
   review.ts            每日总结
+  search.ts            回忆：在日程、待办、账目、总结（和打开了开关的日记）里找关键词，以及某一天的时间线
+  report.ts            周报月报：一期里的完成情况、习惯、账目、身体、总结和几句要点
+  goal.ts              目标：从一句话里认出目标和期限，核对模型给的步骤，按日程算做到了哪一步
   vision.ts            截图识图
   scheduling.ts        时间块的放置与冲突处理
 shared/                类型、校验规则和工具：日期与健康数据、角色卡（personas.ts）、习惯的连续天数和近七天统计（habits.ts）
@@ -142,13 +160,15 @@ web/                   界面（React + Vite + Tailwind）
   src/native.ts        本地提醒、原生网络、备份分享、系统栏样式、录音与朗读
   src/voice.ts         语音对话：挑好用哪一路听写，把话筒、识别、朗读接到助手的会话上
   src/local-model-native.ts  调用原生的本机模型：状态、下载、导入、删除、生成文字和进度
-  src/components/      HabitTracker（习惯打卡页和今天页的快捷打卡）、VoiceConversation（全屏语音对话）、DeviceModelSettings（本机模型的下载、导入和切换）
+  src/components/      HabitTracker（习惯打卡页和今天页的快捷打卡）、VoiceConversation（全屏语音对话）、DeviceModelSettings（本机模型的下载、导入和切换）、Recall（回忆：搜索和时间线）、ShareSheet（分享到拾光的卡片）
+  src/pages/ReportPage.tsx  周报月报页（住在“数据”页里）
 android/               安卓工程
   app/src/main/java/app/shiguang/assistant/
                         SystemInfoPlugin：机型和几页系统设置的入口（电池优化、应用详情、本应用的通知设置）
                         VoicePlugin：语音对话的录音、停顿判断、听写上传和朗读
                         LocalModelPlugin、LocalModelArtifact：模型安装、校验、CPU 推理和释放
                         OfflineSpeech：内置的离线识别引擎（加载模型、边录边认）
+                        ShareInPlugin：接收别的应用分享进来的纯文字（启动时带着的，或者应用开着时又分享来的）
   app/src/main/assets/models/   离线识别的模型（npm run model 下载，不进仓库）
   keystore/            签名密钥和密码（不进仓库）
 ios/                   苹果工程（Xcode + Swift Package Manager；在 Mac 上编译）
@@ -163,6 +183,8 @@ scripts/
   readme-shots.mjs     生成 README 的截图
   make-icons.mjs       生成桌面图标
   build-apk.mjs        打包
+  check-apk-code.mjs   打包后读安装包里的 DEX 和网页脚本，查已移除功能（通知监听、悬浮球、截屏）的已知标记
+  zip.mjs              读 ZIP 条目的小工具：按目录逐个读、不写到磁盘，不会像解压那样丢掉只差大小写的文件
 docs/                  使用指南、数据与隐私、常见问题、本页和“发一个版本”；images/ 里是 README 的配图
 assets/icon.png        应用图标的源文件（换图标后跑 npm run icons）
 AGENTS.md              给接手的人（或 AI）看的项目记忆：约定、验收标准、踩过的坑

@@ -1,11 +1,13 @@
-// 打安卓安装包：检查 → 构建网页包 → 同步进安卓工程 → 复制到构建目录编译 → 核对清单和签名 → 把签好名的 APK 放到 release/。
+// 打安卓安装包：检查 → 构建网页包 → 同步进安卓工程 → 复制到构建目录编译 → 核对清单、架构和签名 → 把签好名的两个 APK 放到 release/。
+// 按处理器架构拆成了两个包：64 位的（现在的手机）和 32 位的（老手机）。
 // 编译不在项目目录里进行：Gradle 的中间文件很大，放到单独的构建目录里去。
 // 用法：npm run apk（只在 Windows 上跑：用的是 robocopy 和 gradlew.bat）
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { checkApkCode } from "./check-apk-code.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -125,27 +127,44 @@ console.log(modelBundled ? "\n离线识别模型：带上了" : "\n离线识别�
 
 run("编译并签名（assembleRelease）", "gradlew.bat assembleRelease --console=plain", { cwd: android, env });
 
-const built = path.join(android, "app", "build", "outputs", "apk", "release", "app-release.apk");
-if (!existsSync(built)) fail(`没有找到编译结果 ${built}。签名信息在 android/keystore/keystore.properties，缺了它打出来的是未签名的包。`);
-
-// 校验合并后的清单和签名，只有通过才复制到 release。
 const buildTools = path.join(SDK, "build-tools");
 const sdkTools = readdirSync(buildTools)
   .sort((a, b) => b.localeCompare(a, "en", { numeric: true }))
   .map((version) => path.join(buildTools, version))
   .find((dir) => existsSync(path.join(dir, "aapt2.exe")) && existsSync(path.join(dir, "apksigner.bat")));
 if (!sdkTools) fail("找不到用于验证 APK 的 aapt2 和 apksigner。");
-const manifest = spawnSync(path.join(sdkTools, "aapt2.exe"), ["dump", "xmltree", "--file", "AndroidManifest.xml", built], { encoding: "utf8", env });
-if (manifest.status !== 0) fail(`无法读取 APK 清单：${manifest.stderr || manifest.error?.message || manifest.status}`);
-const forbidden = manifest.stdout.match(/SYSTEM_ALERT_WINDOW|FOREGROUND_SERVICE_MEDIA_PROJECTION|BIND_NOTIFICATION_LISTENER_SERVICE|BIND_ACCESSIBILITY_SERVICE|PACKAGE_USAGE_STATS|REQUEST_IGNORE_BATTERY_OPTIMIZATIONS|FloatingBallService|NotificationWatchService/);
-if (forbidden) fail(`APK 清单包含已移除或禁止使用的权限或服务：${forbidden[0]}`);
+const aapt2 = path.join(sdkTools, "aapt2.exe");
 
-const verify = spawnSync(`"${path.join(sdkTools, "apksigner.bat")}" verify --min-sdk-version 23 --print-certs -v "${built}"`, { encoding: "utf8", shell: true, env });
-const fingerprint = (verify.stdout ?? "").match(/certificate SHA-256 digest: ([0-9a-fA-F]+)/);
-if (verify.status !== 0 || !fingerprint || ![1, 2, 3].every((version) => new RegExp(`Verified using v${version} scheme [^\\n]+: true`).test(verify.stdout))) {
-  fail(`APK 签名校验未通过：${verify.stdout || verify.stderr || verify.error?.message || verify.status}`);
+// 按架构拆成的两个包（android/app/build.gradle 的 splits）。64 位的给现在的手机，是主包；32 位的给老手机
+const packages = [
+  { abi: "arm64-v8a", file: `shiguang-${pkg.version}.apk`, label: "64 位" },
+  { abi: "armeabi-v7a", file: `shiguang-${pkg.version}-32bit.apk`, label: "32 位" },
+];
+for (const { abi, file, label } of packages) {
+  const built = path.join(android, "app", "build", "outputs", "apk", "release", `app-${abi}-release.apk`);
+  if (!existsSync(built)) fail(`没有找到编译结果 ${built}。签名信息在 android/keystore/keystore.properties，缺了它打出来的是未签名的包。`);
+
+  // 校验合并后的清单、架构和签名，只有通过才复制到 release。
+  const manifest = spawnSync(aapt2, ["dump", "xmltree", "--file", "AndroidManifest.xml", built], { encoding: "utf8", env });
+  if (manifest.status !== 0) fail(`无法读取 APK 清单：${manifest.stderr || manifest.error?.message || manifest.status}`);
+  const forbidden = manifest.stdout.match(/SYSTEM_ALERT_WINDOW|FOREGROUND_SERVICE_MEDIA_PROJECTION|BIND_NOTIFICATION_LISTENER_SERVICE|BIND_ACCESSIBILITY_SERVICE|PACKAGE_USAGE_STATS|REQUEST_IGNORE_BATTERY_OPTIMIZATIONS|FloatingBall|NotificationWatch|NotificationListenerService|mediaProjection|QUERY_ALL_PACKAGES/);
+  if (forbidden) fail(`APK 清单包含已移除或禁止使用的权限或服务：${forbidden[0]}`);
+
+  const badging = spawnSync(aapt2, ["dump", "badging", built], { encoding: "utf8", env });
+  const native = (badging.stdout ?? "").match(/^native-code: (.*)$/m)?.[1].replaceAll("'", "");
+  if (badging.status !== 0 || native !== abi) fail(`APK 里应该只带 ${abi} 一种架构的原生库，读到的是 ${native || "空"}。`);
+
+  if (badging.stdout.includes("provides-component:'notification-listener'")) fail("APK 仍提供通知监听服务。");
+  const { dex, scripts } = checkApkCode(built);
+  console.log(`${label}包已检查 ${dex} 个 DEX、${scripts} 个网页脚本，未发现已移除的跨应用功能标记。`);
+
+  const verify = spawnSync(`"${path.join(sdkTools, "apksigner.bat")}" verify --min-sdk-version 23 --print-certs -v "${built}"`, { encoding: "utf8", shell: true, env });
+  const fingerprint = (verify.stdout ?? "").match(/certificate SHA-256 digest: ([0-9a-fA-F]+)/);
+  if (verify.status !== 0 || !fingerprint || ![1, 2, 3].every((version) => new RegExp(`Verified using v${version} scheme [^\\n]+: true`).test(verify.stdout))) {
+    fail(`APK 签名校验未通过：${verify.stdout || verify.stderr || verify.error?.message || verify.status}`);
+  }
+  const target = path.join(release, file);
+  copyFileSync(built, target);
+  console.log(`\n安装包（${label}）：${target}  ${(statSync(target).size / 1048576).toFixed(1)} MB`);
+  console.log(`v1、v2、v3 签名有效，证书指纹 ${fingerprint[1]}`);
 }
-const target = path.join(release, `shiguang-${pkg.version}.apk`);
-copyFileSync(built, target);
-console.log(`\n安装包：${target}`);
-console.log(`v1、v2、v3 签名有效，证书指纹 ${fingerprint[1]}`);

@@ -174,7 +174,7 @@ export function describeInsight(i: Insight): string {
   }
 
   if (i.patterns.completion.total) sections.push(`【过去 ${HISTORY_DAYS} 天里的规律】\n${describePatterns(i.patterns)}`);
-  if (i.inboxPending) sections.push(`【待确认】有 ${i.inboxPending} 条读出来的手机通知还没处理，在「今天」页的“待确认的通知”里，用户问起时可以提醒一句`);
+  if (i.inboxPending) sections.push(`【待确认】有 ${i.inboxPending} 条事项还没处理，在「今天」页的“待确认的通知”里，用户问起时可以提醒一句`);
   if (i.memory.length) sections.push(`【关于用户，他自己说过的】这些是长期的，回答和排建议时都要遵守\n${describeMemories(i.memory)}`);
   // 更早对话的摘要不写在这里：助手会把它单独放在最近几轮对话的前面，离对话近一些
   if (i.taste.samples >= 3) sections.push(`【用户对助手给过的建议的取舍】\n${describeTaste(i.taste)}`);
@@ -329,13 +329,13 @@ export function extractMessages(item: ExtractInput): ChatMessage[] {
   const hh = String(item.receivedAt.getHours()).padStart(2, "0");
   const mm = String(item.receivedAt.getMinutes()).padStart(2, "0");
 
-  const system = `你在帮用户从手机通知里找出需要放进日程的事项。
+  const system = `你在帮用户从他主动提供的文字中找出需要放进日程的事项。
 
-判断这条通知是否包含"某个时间要做的事"：会议、上课、约见、面试、取件、缴费或提交的截止时间、演出、车次航班、就医预约等。
+判断这段文字是否包含"某个时间要做的事"：会议、上课、约见、面试、取件、缴费或提交的截止时间、演出、车次航班、就医预约等。
 广告推广、聊天闲聊、验证码、新闻资讯、系统提示都不算事项。
 
 规则：
-1. start 写成 YYYY-MM-DD HH:mm。"明天、周三、晚上 8 点、月底前"这类说法，按收到通知的时间推算成具体日期。
+1. start 写成 YYYY-MM-DD HH:mm。"明天、周三、晚上 8 点、月底前"这类说法，按提交的时间推算成具体日期。
 2. 只有截止时间的（如"周五前提交"），start 写截止当天 09:00，并在 reason 里说明这是截止时间。
 3. 拿不准时间就不要编：isEvent 可以是 true 而 start 留空。
 4. category：上课学习 study；工作、作业、缴费提交 work；运动锻炼 exercise；其余 other。
@@ -344,8 +344,7 @@ export function extractMessages(item: ExtractInput): ChatMessage[] {
 只输出一个 JSON 对象，不要输出其他文字。字段如下：
 ${EXTRACT_SCHEMA}`;
 
-  const user = `收到时间：${dateKey} ${hh}:${mm}（${weekdayLabel(dateKey)}）
-来源：${item.sourceApp || "未知"}
+  const user = `提交时间：${dateKey} ${hh}:${mm}（${weekdayLabel(dateKey)}）
 标题：${item.title}
 正文：${item.text}`;
 

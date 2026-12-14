@@ -39,6 +39,8 @@ export function installFakeBridge() {
     systemSeq: 0,
     // 模型接口每来一个请求就取走一条作为回复，只剩最后一条时反复用它
     chatScript: [{ content: "正常" }],
+    /** 应用是被“分享到拾光”打开时，启动意图里带着的那段文字；null 表示不是 */
+    sharedText: null,
   };
   let seq = 0;
 
@@ -178,6 +180,15 @@ export function installFakeBridge() {
       },
       stopSpeaking: () => ((flags.speakingOut = false), { stopped: true }),
     },
+    // 别的应用分享来的文字：和真插件一样，启动时带着的那段只交得出一次
+    ShareIn: {
+      removeListener: ({ callbackId }) => { callbacks.delete(String(callbackId)); return {}; },
+      take: () => {
+        const text = flags.sharedText ?? "";
+        flags.sharedText = null;
+        return { text };
+      },
+    },
   };
 
   const cap = (win.Capacitor = win.Capacitor || {});
@@ -287,6 +298,10 @@ export function installFakeBridge() {
     /** 模拟麦克风听到的音量 */
     voiceLevel(level) {
       win.__native.emit("Voice", "recordingLevel", { level, speaking: level > 0.4 });
+    },
+    /** 应用开着的时候，别的应用又分享了一段文字过来（冷启动的情况见 flags.sharedText） */
+    shareText(text) {
+      win.__native.emit("ShareIn", "sharedText", { text });
     },
   };
 }

@@ -63,10 +63,11 @@ interface Props {
   voice: VoiceTalk;
   captions: VoiceCaption[];
   device: boolean;
+  diaryCount?: number;
   onEnd: () => void;
 }
 
-export function VoiceConversation({ voice, captions, device, onEnd }: Props) {
+export function VoiceConversation({ voice, captions, device, diaryCount, onEnd }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const transcript = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
@@ -141,7 +142,7 @@ export function VoiceConversation({ voice, captions, device, onEnd }: Props) {
         </div>
         <div className="voice-status text-center" role="status">
           <p className="font-display text-[23px] font-semibold">{title}</p>
-          <p className="mt-1 min-h-5 text-[13px] leading-5 text-ink-soft">{hint}</p>
+          <p className="mt-1 min-h-5 text-[13px] leading-5 text-ink-soft">{diaryCount ? `下一句参考 ${diaryCount} 篇日记，回答只显示字幕` : hint}</p>
         </div>
         <div className="voice-captions" ref={transcript} role="log" aria-label="对话字幕"
           onScroll={(e) => {

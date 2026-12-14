@@ -3,9 +3,12 @@
 import { runAgent } from "../core/agent";
 import type { AgentContext } from "../core/agent/tools";
 import { executeTool, TOOL_DEFS } from "../core/agent/tools";
-import { detectRange, findMoney, parseTransactions, readNumber } from "../core/agent/parse";
+import { detectRange, findMoney, isGoalPlanQuery, isGoalProgressQuery, parseTransactions, readNumber, searchKeyword } from "../core/agent/parse";
+import { parseGoal } from "../core/goal";
 import { createLocalApi } from "../core/api";
 import { createEngine } from "../core/ai/engine";
+import { searchLoose, searchRecords } from "../core/search";
+import { diaryTarget, type DiaryScope } from "../shared/diary";
 import { setDeviceTextGenerator, type DeviceRequest } from "../core/ai/device";
 import { setNativeHttp } from "../core/ai/client";
 import { createMemoryStore } from "../core/store";
@@ -16,7 +19,7 @@ import { normalizeClock } from "../core/ai/rules";
 import { coercePlanDraft, eventSchema, extractJsonObject } from "../shared/schemas";
 import { mentionedDay, normalizeDateInput, normalizeTimeInput } from "../shared/dates";
 import { insertEvent } from "../core/events";
-import { addDays, fmtDateCN, todayLocal, toMinutes } from "../shared/dates";
+import { addDays, fmtDateCN, parseDateKey, todayLocal, toMinutes, weekdayLabel } from "../shared/dates";
 import type { AgentEvent, ProposedAction } from "../shared/api";
 import { chatSummarySchema, reviewSchema, settingsSchema } from "../shared/schemas";
 import type { EventItem, PlanDraft } from "../shared/schemas";
@@ -234,7 +237,8 @@ await step("每日总结带消费", async () => {
 });
 
 await step("粘贴文本识别成行程", async () => {
-  const res = await api.ingestNotification({ title: "项目管理群", text: "【会议通知】周五下午 3 点在 3 楼会议室开项目周会，请准时参加。", sourceApp: "微信" });
+  const res = await api.ingestNotification({ title: "项目管理群", text: "【会议通知】周五下午 3 点在 3 楼会议室开项目周会，请准时参加。" });
+  eq(res.item.origin, "paste", "粘贴的文字只记提交方式");
   check(res.item?.extraction?.isEvent === true, "识别成事项", res.item);
   if (res.item) {
     const event = await api.acceptInbox(res.item.id);
@@ -246,13 +250,13 @@ await step("粘贴文本识别成行程", async () => {
 
 await step("旧备份：保留已经收进待确认的通知", async () => {
   const source = freshApi();
-  const { item } = await source.ingestNotification({ title: "会议通知", text: "明天上午 10 点开部门例会", sourceApp: "钉钉" });
+  const { item } = await source.ingestNotification({ title: "会议通知", text: "明天上午 10 点开部门例会" });
   check(item?.status === "pending", "识别后等待确认");
   if (!item) return;
   const { bundle } = await source.exportBundle(false);
   const legacy = JSON.stringify({
     ...bundle,
-    inbox: [{ ...item, channel: "phone" }],
+    inbox: [{ ...item, origin: undefined, sourceApp: "钉钉", channel: "phone" }],
     settings: { ...bundle.settings, notifications: { enabled: true, watchedApps: ["dingtalk"] } },
   });
 
@@ -261,11 +265,36 @@ await step("旧备份：保留已经收进待确认的通知", async () => {
   eq(parsed.preview.invalid, 0, "旧收件箱记录可读");
   await restored.importBackup(parsed, "replace");
   const pending = await restored.inbox("pending");
-  eq(pending[0]?.channel, "phone", "保留旧通知的来源");
+  eq(pending[0]?.origin, "legacy", "旧通知只标为历史记录");
+  check(!/sourceApp|channel|钉钉|watchedApps/.test(JSON.stringify((await restored.exportBundle(false)).bundle)), "重新备份不带旧来源和监听配置");
   eq(pending.length, 1, "旧通知仍在待确认");
   const event = await restored.acceptInbox(item.id);
   check(event.title.includes("例会"), "旧通知仍可转为行程", event.title);
   check(!("notifications" in (await restored.exportBundle(false)).bundle.settings), "旧监听设置不会重新启用");
+});
+
+await step("覆盖安装：本机旧待确认事项可用，不带出应用名", async () => {
+  const store = createMemoryStore();
+  const app = createLocalApi(Promise.resolve(store));
+  const { item } = await app.ingestNotification({ title: "会议通知", text: "明天下午 3 点开例会" });
+  // 模拟升级前的 IndexedDB 数据，旧行没有 origin。
+  const old = { ...item, sourceApp: "旧来源应用", channel: "phone" };
+  Reflect.deleteProperty(old, "origin");
+  await store.inbox.putMany([old, { ...old, id: "shared", sourceApp: "别的应用分享", channel: "text" },
+    { ...old, id: "sample", sourceApp: "示例通知", channel: "text" }]);
+  await store.kv.set("watchLog", ["旧来源应用"]);
+  await store.kv.set("notifications", { enabled: true });
+  const rows = await app.inbox("pending");
+  eq(rows.map((row) => row.origin).sort(), ["legacy", "sample", "share"], "旧记录兼容分享和示例标签");
+  const selected = await app.exportSelectedBundle(false, ["inbox"]);
+  const full = await app.exportBundle(false);
+  check(!/sourceApp|channel|旧来源应用/.test(JSON.stringify([rows, selected, full])), "界面、分项和完整备份不传递旧应用信息");
+  await app.acceptInbox(item.id);
+  await app.dismissInbox("shared");
+  check(!/sourceApp|channel/.test(JSON.stringify(await Promise.all([store.inbox.get(item.id), store.inbox.get("shared")]))), "处理旧记录后原字段也从本机移除");
+  await app.wipeAll();
+  check(await store.kv.get("watchLog") === undefined && await store.kv.get("notifications") === undefined, "全部清空时一并删除旧日志和设置");
+  eq((await store.inbox.all()).length, 0, "全部清空时同时清除收件箱");
 });
 
 await step("备份与迁移", async () => {
@@ -536,7 +565,7 @@ const reply = (message: Record<string, unknown>) => ({ status: 200, text: JSON.s
 const toolCall = (id: string, name: string, args: unknown) => ({ id, type: "function", function: { name, arguments: JSON.stringify(args) } });
 
 await step("工具清单", () => {
-  eq(TOOL_DEFS.map((t) => t.name), ["query_ledger", "add_transaction", "query_events", "add_event", "plan_day", "get_health", "get_review", "remember"], "八个工具：查账、记账、查日程、加日程、排计划、身体、总结、记住用户的事");
+  eq(TOOL_DEFS.map((t) => t.name), ["query_ledger", "add_transaction", "query_events", "search_records", "add_event", "plan_day", "plan_goal", "get_health", "get_review", "get_report", "remember"], "十一个工具：查账、记账、查日程、找记录、加日程、排计划、拆目标、身体、总结、周报月报、记住用户的事");
   for (const tool of TOOL_DEFS) {
     const schema = tool.parameters as { type?: string; properties?: Record<string, unknown> };
     eq(schema.type, "object", `${tool.name} 的参数是对象`);
@@ -853,12 +882,17 @@ await step("通知识别和每日总结：写法不标准也照常使用", async
   const live = freshApi();
   await live.updateSettings({ ai: { apiKey: "test-key" } });
   const tomorrow = addDays(today, 1);
-  setNativeHttp(async () =>
-    reply({
+  let sent = "";
+  setNativeHttp(async (req) => {
+    sent = req.body;
+    return reply({
       content: JSON.stringify({ is_event: "true", confidence: "92%", title: "项目周会", start: `${tomorrow}T15:00:00`, end: "", location: "3 楼会议室", category: "工作", remind_before_min: "30分钟", reason: "通知里写了时间和地点" }),
-    }),
-  );
-  const found = await live.ingestNotification({ title: "项目管理群", text: "明天下午 3 点在 3 楼会议室开项目周会", sourceApp: "微信" });
+    });
+  });
+  const oldInput = { title: "项目管理群", text: "明天下午 3 点在 3 楼会议室开项目周会", sourceApp: "旧来源应用", channel: "phone" };
+  const found = await live.ingestNotification(oldInput);
+  check(sent.includes(oldInput.text) && !/旧来源应用|来源：|sourceApp/.test(sent), "识别请求不发送来源应用");
+  check(found.item.origin === "paste" && !("sourceApp" in found.item) && !("channel" in found.item), "旧调用参数不会恢复自动来源");
   const extraction = found.item?.extraction;
   check(extraction?.isEvent === true && extraction.confidence === 0.92 && extraction.category === "work" && extraction.remindBeforeMin === 30, "通知识别：布尔值、百分数、中文分类都归一", extraction);
   const event = await live.acceptInbox(found.item!.id);
@@ -2245,6 +2279,432 @@ await step("打卡和运动数据影响每日建议", async () => {
   const rec = await app.dailyRecommendation(wedAt(7));
   check(rec !== null && !rec.plan.blocks.some((b) => b.category === "exercise") && rec.basedOn.includes("习惯打卡"), "已打卡且运动达标，不重复建议晨跑或补运动", rec);
   eq((await app.day(DAY)).events.length, 0, "打卡不会写入日程");
+});
+
+await step("日记：只存纯文本，处理跨页编辑、单项备份和旧备份", async () => {
+  const app = freshApi();
+  const other = freshApi();
+  const note = { date: yesterday, group: "旅行", title: "慢车", text: "  第一行\n<b>窗外是树</b>\n# 第二行\n" };
+  const first = await app.saveDiary(note);
+  eq((await app.readDiary(first)).text, note.text, "缩进、换行和标签原样保留");
+  check(!("text" in first), "目录没有正文");
+  await checkRejects(() => app.saveDiary({ ...note, text: "  \n" }), /正文/, "空正文不能保存");
+  await checkRejects(() => app.saveDiary({ ...note, date: "2026-02-29" }), /日期/, "拒绝不存在的日期");
+  await checkRejects(() => app.saveDiary({ ...note, text: {} as string }), /正文/, "不接受富文本对象");
+  const changed = await app.saveDiary({ ...note, group: "出行" }, first);
+  eq((await app.diaryIndex()).length, 1, "改组是更新，不另建日记");
+  await checkRejects(() => app.deleteDiary(first), /修改/, "旧页面不能删除其他页面刚改的日记");
+  await checkRejects(() => app.saveDiary(note, first), /修改/, "旧草稿不能覆盖新内容");
+  const { bundle } = await app.exportSelectedBundle(false, ["diary"]);
+  eq(Object.keys(bundle.sections), ["diary"], "单独导出日记");
+  check(!JSON.stringify(await app.exportSelectedBundle(false, ["reviews", "chat"])).includes("窗外是树"), "回顾和聊天备份不包含日记");
+  const parsed = await other.readBackup(JSON.stringify(bundle));
+  eq(parsed.preview.diary, 1, "日记导入预览数量");
+  await other.importBackup(parsed, "replace");
+  await other.importBackup(parsed, "merge");
+  eq((await other.diaryIndex()).length, 1, "重复合并不重复写入");
+  const copy = await other.readDiary((await other.diaryIndex())[0]);
+  eq(copy.text, note.text, "分项恢复保留正文");
+  eq(copy.group, "出行", "分项恢复保留分组");
+  const full = (await app.exportBundle(false)).bundle;
+  eq(full.diary[0].text, note.text, "完整备份保留正文");
+  const legacy = await other.readBackup(JSON.stringify({ ...full, diary: undefined }));
+  await other.importBackup(legacy, "replace");
+  eq((await other.diaryIndex()).length, 1, "旧备份覆盖不能清空日记");
+  const bad = await other.readBackup(JSON.stringify({ ...full, diary: [{ ...copy, text: null }] }));
+  await checkRejects(() => other.importBackup(bad, "replace"), /损坏/, "损坏的备份不能覆盖");
+  const blank = await other.readBackup(JSON.stringify({ ...full, diary: [] }));
+  await other.importBackup(blank, "replace", ["diary"]);
+  eq(await other.diaryIndex(), [], "明确选择空分类可以覆盖");
+  await app.deleteDiary(changed);
+  eq(await app.diaryIndex(), [], "删除后目录和正文不可读");
+  await checkRejects(() => app.readDiary(changed), /删除/, "旧引用不可再读");
+  await app.saveDiary(note);
+  await app.wipeAll();
+  eq(await app.diaryIndex(), [], "清空本机时清除日记");
+});
+
+await step("日记授权：只允许指定日期和分组，日记问答不沉淀到普通对话", async () => {
+  const store = createMemoryStore();
+  const app = createLocalApi(Promise.resolve(store));
+  const note = { date: today, group: "生活", title: "小记", text: "榕树下的蓝围巾" };
+  const chosen = await app.saveDiary(note);
+  const past = await app.saveDiary({ ...note, date: yesterday, text: "昨天的橘子" });
+  const work = await app.saveDiary({ ...note, group: "工作", text: "周会纪要" });
+  const second = await app.saveDiary({ ...note, group: "读书", text: "第九章" });
+  const scope: DiaryScope = { target: "demo", from: today, to: today, groups: ["生活"], entries: [chosen] };
+  const events: AgentEvent[] = [];
+  const askWith = (selection: DiaryScope) => app.agent("记住我喜欢松鼠，日记写了什么？", (e) => events.push(e), selection);
+  await askWith(scope);
+  const local = JSON.stringify(events);
+  check(local.includes(note.text) && !/橘子|周会纪要|第九章/.test(local), "本机规则只给出选中日记的摘录");
+  await checkRejects(() => askWith({ ...scope, entries: [work] }), /范围/, "范围外的分组不能读");
+  await checkRejects(() => askWith({ ...scope, entries: [past] }), /范围/, "范围外的日期不能读");
+  await checkRejects(() => askWith({ ...scope, groups: [] }), /范围/, "空分组不能放宽为全部");
+  await checkRejects(() => askWith({ ...scope, to: yesterday }), /范围/, "错误的日期范围被拒绝");
+  const network: string[] = [];
+  const generated: DeviceRequest[] = [];
+  setDeviceTextGenerator(async (request) => { generated.push(request); return "本机日记结果"; });
+  setNativeHttp(async (request) => { network.push(request.body); return reply({ content: "云端日记结果" }); });
+  try {
+    await app.updateSettings({ ai: { provider: "device", apiKey: "test-key" } });
+    await askWith({ ...scope, target: "device" });
+    check(generated[0].prompt.includes(note.text) && !/橘子|纪要|第九章/.test(generated[0].prompt), "本机模型只接收授权正文");
+    const long = await app.saveDiary({ ...note, text: "松".repeat(2000) });
+    await checkRejects(() => askWith({ ...scope, target: "device", entries: [long] }), /长度/, "本机超长不截断、不转发");
+    eq(network.length, 0, "本机模式没有网络请求");
+    await app.updateSettings({ ai: { provider: "auto" } });
+    await checkRejects(() => askWith({ ...scope, target: "device" }), /模型/, "更换模型后不能沿用授权");
+    const { settings, aiMode } = await app.bootstrap();
+    const cloud = { ...scope, target: diaryTarget(aiMode, settings.ai), from: yesterday, entries: [chosen, past, second], groups: ["生活", "读书"] };
+    await askWith(cloud);
+    eq(network.length, 1, "只有经授权的云端问答发出请求");
+    check([note.text, "第九章", "昨天的橘子"].every((t) => network[0].includes(t)), "多组与日期两端均可读取");
+    check(!/周会纪要|松松松/.test(network[0]) && !JSON.parse(network[0]).tools, "云端无未选日记、无工具权限");
+    eq(await app.chat(), [], "日记问答不进入持久历史");
+    eq(await app.memories(), [], "日记问题不生成长期记忆");
+    const get = store.kv.get;
+    let reads = 0;
+    store.kv.get = (key) => { if (key.startsWith("diary")) reads++; return get(key); };
+    await ask(app, "陪我聊聊天");
+    eq(reads, 0, "普通对话不调用日记读取");
+    check(!/蓝围巾|喜欢松鼠|日记结果|周会纪要/.test(network[1]), "下一轮提示词中没有之前的日记与问答");
+    await app.saveDiary({ ...note, text: "更新后的日记" }, chosen);
+    await checkRejects(() => askWith(cloud), /修改/, "选中后修改的日记不会传给模型");
+    await app.updateSettings({ ai: { baseUrl: "https://other.example.org/v1", apiKey: "test-key" } });
+    await checkRejects(() => askWith(cloud), /模型/, "更换云端地址后原授权失效");
+    eq(network.length, 2, "拒绝过期的授权不产生请求");
+  } finally {
+    setNativeHttp(null);
+    setDeviceTextGenerator(null);
+  }
+});
+
+// ───────────── 回忆：搜索和时间线 ─────────────
+
+await step("回忆：搜日程、账目和总结，日记要自己打开开关才搜", async () => {
+  const app = freshApi();
+  await app.createEvent({ date: addDays(today, -40), start: "14:00", end: "15:00", title: "牙医复查", note: "带医保卡", category: "other" });
+  await app.createEvent({ date: addDays(today, -3), start: "", end: "", untimed: true, title: "买牙线", category: "other" });
+  await app.createTransaction({ type: "expense", amount: 280, category: "医疗", note: "看牙", date: addDays(today, -40) });
+  await app.createTransaction({ type: "expense", amount: 20, category: "餐饮", note: "午饭", date: addDays(today, -1) });
+  await app.saveDiary({ date: addDays(today, -2), group: "生活", title: "牙疼", text: "今天牙有点疼，约了周五看牙。" });
+
+  const plain = await app.search("牙");
+  eq(plain.hits.map((h) => [h.kind, h.title]), [["event", "买牙线"], ["event", "牙医复查"], ["transaction", "看牙"]], "新的在前，日程、待办、账目都找得到");
+  eq(plain.counts, { event: 2, transaction: 1, review: 0, diary: 0 }, "每类各几条");
+  eq(plain.diary, false, "默认不搜日记");
+  eq((await app.search("牙 医保")).hits.map((h) => h.title), ["牙医复查"], "几个词都要出现，备注里也算");
+  eq((await app.search("   ")).hits, [], "只有空白时不搜");
+  eq((await app.search("没有这个词")).hits, [], "找不到时是空的");
+  check((await app.search("医保")).hits[0]?.snippet.includes("医保"), "片段里带着命中的词");
+
+  const withDiary = await app.search("牙", { diary: true });
+  eq(withDiary.hits.filter((h) => h.kind === "diary").map((h) => [h.title, h.group, typeof h.revision]), [["牙疼", "生活", "string"]], "打开开关后日记也找得到，带着打开它要用的版本号");
+  eq(withDiary.counts.diary, 1, "日记一条");
+  eq((await app.search("牙", { diary: true })).hits.length, 4, "再搜一次还是这些");
+
+  const day = await app.timeline(addDays(today, -40));
+  eq(day.entries.map((e) => [e.kind, e.title, e.detail]), [["event", "牙医复查", "14:00–15:00 · 还没做 · 带医保卡"], ["transaction", "看牙", "支出 280.00 元 · 医疗"]], "那一天的日程和账目");
+  const diaryDay = await app.timeline(addDays(today, -2));
+  eq(diaryDay.entries.map((e) => [e.kind, e.title, e.detail, typeof e.revision]), [["diary", "牙疼", "生活 · 14 字", "string"]], "时间线里的日记只看目录，不读正文");
+  if (!today.endsWith("-02-29")) {
+    const lastYear = `${Number(today.slice(0, 4)) - 1}${today.slice(4)}`;
+    await app.createEvent({ date: lastYear, start: "09:00", end: "10:00", title: "去年的今天", category: "other" });
+    eq((await app.timeline(today)).yearsAgo.map((y) => [y.date, y.entries.map((e) => e.title)]), [[lastYear, ["去年的今天"]]], "往年今日");
+  }
+
+  const store = createMemoryStore();
+  await insertEvent(store, { date: today, start: "09:00", end: "10:00", title: "去看牙医", category: "other" }, "manual");
+  await saveReview(store, { id: "", date: today, score: 80, verdict: "很充实", sections: [], highlights: ["按时去看了牙医"], advice: [], tomorrowFocus: [], model: "demo", createdAt: new Date().toISOString(), updatedAt: "" });
+  eq((await searchRecords(store, "按时")).hits.map((h) => [h.kind, h.title]), [["review", "很充实"]], "总结里的亮点也找得到");
+  eq((await searchLoose(store, "去看牙医")).hits.map((h) => h.title), ["去看牙医"], "整段找得到");
+  eq((await searchLoose(store, "看牙齿")).hits.map((h) => h.title), ["去看牙医"], "整段找不到时，拿开头两个字再碰一下");
+  eq((await searchLoose(store, "飞")).hits, [], "只有两个字以下的不再碰");
+});
+
+await step("回忆：助手帮着找记录，但不找日记", async () => {
+  const app = freshApi();
+  await app.createEvent({ date: addDays(today, -40), start: "14:00", end: "15:00", title: "牙医复查", category: "other", status: "done" });
+  await app.createEvent({ date: addDays(today, -3), start: "", end: "", untimed: true, title: "买牙线", category: "other" });
+  await app.createTransaction({ type: "expense", amount: 280, category: "医疗", note: "看牙", date: addDays(today, -40) });
+  await app.saveDiary({ date: today, group: "生活", title: "", text: "今天想起该去看牙了。" });
+
+  eq([searchKeyword("上次去看牙是什么时候"), searchKeyword("帮我找一下看牙的记录"), searchKeyword("我有没有记过牙医")], ["看牙", "看牙", "牙医"], "从一句话里取出要找的事");
+  const last = await ask(app, "上次看牙是什么时候");
+  check(/最近一次是/.test(last.answer) && /「看牙」/.test(last.answer), "问“上次是什么时候”，先把最近的一次摆出来", last.answer);
+  check(!/今天想起该去看牙/.test(last.answer), "回答里没有日记正文", last.answer);
+  const found = await ask(app, "找一下和牙有关的记录");
+  check(/买牙线/.test(found.answer) && /牙医复查/.test(found.answer) && !/今天想起该去看牙/.test(found.answer), "相关的日程都列出来，日记不出现", found.answer);
+  const diary = await ask(app, "找一下关于牙的日记");
+  check(/日记我不找/.test(diary.answer) && /也搜日记/.test(diary.answer), "让它找日记时，说明到哪里自己搜", diary.answer);
+  const arranged = await ask(app, "帮我安排一下，先查一下资料再写周报");
+  check(!/没找到和/.test(arranged.answer), "安排事情时不会被当成找记录", arranged.answer);
+  const nothing = await ask(app, "搜一下飞艇");
+  check(/没找到和「飞艇」有关/.test(nothing.answer), "找不到时照实说", nothing.answer);
+  eq((await app.chat()).length, 5, "找记录的这几轮都记进了对话记录");
+});
+
+await step("回忆：云端模型的找记录工具不碰日记", async () => {
+  const live = freshApi();
+  await live.updateSettings({ ai: { apiKey: "test-key" } });
+  await live.createEvent({ date: addDays(today, -10), start: "", end: "", untimed: true, title: "预约体检", category: "other" });
+  await live.saveDiary({ date: today, group: "生活", title: "体检", text: "今天想起要体检。" });
+  const requests: SeenRequest[] = [];
+  setNativeHttp(async (req) => {
+    requests.push(JSON.parse(req.body) as SeenRequest);
+    if (requests.length === 1) return reply({ content: null, tool_calls: [toolCall("call_1", "search_records", { keyword: "体检" })] });
+    return reply({ content: "你十天前记过一条待办「预约体检」。" });
+  });
+  try {
+    const res = await ask(live, "上次体检是什么时候");
+    const toolText = String(requests[1].messages.find((m) => m.role === "tool")?.content ?? "");
+    check(/预约体检/.test(toolText) && !/今天想起要体检/.test(toolText), "工具只交还日程，不交还日记正文", toolText);
+    check(/不搜索日记/.test(String(requests[0].messages[0]?.content)), "提示词里写明日记不让助手读");
+    eq(res.actions, [], "找记录不产生待确认的操作");
+  } finally {
+    setNativeHttp(null);
+  }
+});
+
+// ───────────── 周报、月报 ─────────────
+
+await step("周报月报：按周、按月汇总，要点只写算得出来的", async () => {
+  const app = freshApi();
+  const monday = addDays(today, -((parseDateKey(today).getDay() + 6) % 7));
+  const lastMonday = addDays(monday, -7);
+  const event = (date: string, title: string, status: "done" | "pending") => app.createEvent({ date, start: "09:00", end: "10:00", title, category: "study", status });
+  // 今天一定在本周和本月里，所以这一周的数据是确定的
+  await event(today, "背单词", "done");
+  await event(today, "跑步", "done");
+  await event(today, "读论文", "pending");
+  await event(lastMonday, "上周的事一", "done");
+  await event(lastMonday, "上周的事二", "pending");
+  await event(lastMonday, "上周的事三", "pending");
+  await app.createTransaction({ type: "expense", amount: 20, category: "餐饮", note: "午饭", date: today });
+  await app.createTransaction({ type: "expense", amount: 4, category: "交通", note: "地铁", date: today });
+  await app.changeHabit({ type: "add", title: "睡前阅读" });
+  await app.changeHabit({ type: "check", title: "睡前阅读", date: today, done: true });
+  const weekDays = Math.round((parseDateKey(today).getTime() - parseDateKey(monday).getTime()) / 86_400_000) + 1;
+
+  const week = await app.report("week");
+  check(week !== null, "本周有报告");
+  if (week) {
+    eq([week.from, week.to, week.label], [monday, today, `本周（${fmtDateCN(monday)}至今）`], "本周从周一起，到今天为止");
+    eq([week.events.total, week.events.done, week.events.percent, week.events.previousPercent], [3, 2, 67, 33], "排了几项、完成几项、完成率，和上一期比");
+    eq(week.habits.map((h) => [h.title, h.done, h.days]), [["睡前阅读", 1, weekDays]], "习惯打卡按这一期的天数算");
+    eq([week.ledger.expenseCents, week.ledger.count, week.ledger.recordDays, week.ledger.previousDailyCents], [2400, 2, 1, null], "账目合计；上一期没有账目时不比");
+    eq(week.notes[0], "排了 3 项，完成了 2 项（67%），比上一期的 33% 高了 34 个百分点。", "要点里的数字都算得出来");
+    check(week.notes.includes(`习惯打卡：「睡前阅读」1/${weekDays} 天。`), "习惯一句", week.notes);
+    const daily = (24 / weekDays).toLocaleString("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    check(week.notes.includes(`支出 24.00 元，1 天有账目，日均 ${daily} 元，花得最多的是餐饮（20.00 元，占 83%）。`), "账目一句", week.notes);
+    check(!week.notes.some((n) => /身体|总结|日记/.test(n)), "没有的数据不提", week.notes);
+  }
+
+  // 上周那三天可能落在本月，也可能落在上个月，看今天是几号
+  const lastWeekMonth = lastMonday.slice(0, 7);
+  const month = await app.report("month");
+  check(month !== null, "本月有报告");
+  if (month) eq([month.from, month.to, month.events.total, month.events.previousPercent], [`${today.slice(0, 7)}-01`, today, lastWeekMonth === today.slice(0, 7) ? 6 : 3, lastWeekMonth === today.slice(0, 7) ? null : 33], "本月：范围到今天为止，上个月没排过事时完成率是 null");
+
+  const last = await app.report("week", lastMonday);
+  check(last !== null && last.events.total === 3 && last.events.percent === 33 && last.to === addDays(lastMonday, 6), "上周的报告是完整的七天");
+  eq(await app.report("week", addDays(today, 14)), null, "还没开始的那一周没有报告");
+
+  const empty = await freshApi().report("week");
+  eq(empty?.notes, ["这段时间还没有任何记录。"], "什么都没记时只有一句");
+  // 不看今天是几号都要成立：上一期一件事都没排时，完成率是“没有”，不是 0
+  eq([empty?.events.percent, empty?.events.previousPercent], [null, null], "什么都没排时，这一期和上一期的完成率都是“没有”");
+  const onlyNow = freshApi();
+  await onlyNow.createEvent({ date: today, start: "09:00", end: "10:00", title: "只有这一期", category: "study", status: "done" });
+  eq([(await onlyNow.report("week"))?.events.previousPercent, (await onlyNow.report("month"))?.events.percent], [null, 100], "上一期没排过事时不和它比；这一期的完成率照算");
+
+  const asked = await ask(app, "这周总结");
+  check(/排了 3 项，完成了 2 项（67%）/.test(asked.answer) && /数据 → 周报/.test(asked.answer), "问助手，它照着要点念", asked.answer);
+  check(/排了 3 项，完成了 1 项（33%）/.test((await ask(app, "上周总结")).answer), "问上周，按上周的算");
+  const monthly = await ask(app, "来份月报");
+  check(/排了 \d+ 项，完成了 \d+ 项/.test(monthly.answer) && /月报/.test(monthly.answer), "月报按月算", monthly.answer);
+  const task = await ask(app, "明天下午整理周报");
+  check(!/排了 \d+ 项，完成了/.test(task.answer), "“整理周报”是在安排一件事，不是要看周报", task.answer);
+});
+
+// ───────────── 分享到拾光 ─────────────
+
+await step("分享到拾光：没认出事项的文字不留底", async () => {
+  const app = freshApi();
+  const plain = await app.ingestNotification({ title: "", text: "今晚的落日很好看，风也温柔。", origin: "share" });
+  eq(plain.item.status, "ignored", "没有带时间的事项");
+  await app.dropInbox(plain.item.id);
+  eq(await app.inbox(), [], "丢掉之后收件箱里没有它");
+  const withEvent = await app.ingestNotification({ title: "", text: "【提醒】明天上午 10 点到社区医院复诊，记得带卡。", origin: "share" });
+  check(withEvent.item.status === "pending" && withEvent.item.origin === "share", "带时间的认出来了，来路只写“别的应用分享”", withEvent.item);
+  await app.dropInbox("nb_不存在");
+  eq((await app.inbox()).length, 1, "丢一条不存在的，不出错也不影响别的");
+  await app.acceptInbox(withEvent.item.id, {});
+  await app.dropInbox(withEvent.item.id);
+  eq((await app.inbox()).map((i) => i.status), ["accepted"], "已经加进日程的那条留着：日程的来路靠它");
+});
+
+// ───────────── 目标：拆成几步 ─────────────
+
+await step("目标：从一句话里认出目标和期限", () => {
+  const start = parseDateKey(today);
+  const monthEnd = todayLocal(new Date(start.getFullYear(), start.getMonth() + 1, 0));
+  const goal = (text: string) => {
+    const r = parseGoal(text, today);
+    return r && [r.goal, r.deadline, r.deadlineGiven];
+  };
+  eq(goal("我想在三个月内跑完十公里，帮我拆成步骤"), ["跑完十公里", todayLocal(new Date(start.getFullYear(), start.getMonth() + 3, start.getDate())), true], "目标不带“我想”和期限，期限三个月后");
+  eq(goal("帮我把跑完十公里拆成几步"), ["跑完十公里", addDays(today, 28), false], "没说期限按四周算");
+  eq(goal("十天之内减掉两公斤，分成几步来做")?.slice(1), [addDays(today, 10), true], "几天之内");
+  eq(goal("明年去日本，分阶段")?.[1], `${start.getFullYear() + 1}-12-31`, "明年");
+  eq(goal("这个月底跑量到 80 公里，帮我拆成几步")?.[1], monthEnd, "月底");
+  eq(goal("我要在 1 月 5 日前交论文，帮我拆解一下")?.[1], today.endsWith("-01-05") || today > `${start.getFullYear()}-01-05` ? `${start.getFullYear() + 1}-01-05` : `${start.getFullYear()}-01-05`, "今年的这一天过了，说的是明年");
+  eq([goal("目标：学会做十道菜，分阶段进行")?.[0], goal("跑完十公里这个目标帮我拆一下")?.[0], goal("我要在 1 月 5 日前交论文，帮我拆解一下")?.[0]], ["学会做十道菜", "跑完十公里", "交论文"], "“拆”的动作在目标前面、后面都认得");
+  eq([goal("帮我把这个目标拆成几步"), goal("这个目标怎么拆"), goal("我想拆开看看")], [null, null, null], "没说出目标本身时不乱猜");
+  eq(
+    [isGoalPlanQuery("买了个拆装玩具 50 块"), isGoalPlanQuery("帮我制定一个学习计划"), isGoalPlanQuery("先别拆，我自己来"), isGoalPlanQuery("跑完十公里，拆一下"), isGoalPlanQuery("把学会游泳分成四个阶段")],
+    [false, false, false, true, true],
+    "是不是要把目标拆成几步",
+  );
+  eq([isGoalProgressQuery("我的目标进展怎么样"), isGoalProgressQuery("我有什么目标"), isGoalProgressQuery("今天有什么安排")], [true, true, false], "是不是在问进展");
+});
+
+await step("目标：本机规则拆不了步骤，照实说，不替用户编", async () => {
+  const app = freshApi();
+  const res = await ask(app, "我想在三个月内跑完十公里，帮我拆成步骤");
+  check(/本机规则做不了/.test(res.answer) && !/拆成了 \d+ 步/.test(res.answer), "说明自己拆不了", res.answer);
+  eq(res.actions, [], "没有待确认的操作");
+  check(/把「跑完十公里」记成了你的一个目标/.test(res.answer), "目标还是记下来了", res.answer);
+  eq((await app.memories()).map((m) => [m.kind, m.text]), [["goal", "跑完十公里"]], "记成一条目标");
+  eq((await app.report("week"))?.goals, [{ title: "跑完十公里", total: 0, done: 0, next: null }], "还没拆出步骤的目标也列在周报里");
+  check(/跑完十公里：还没拆出步骤/.test((await ask(app, "我的目标进展怎么样")).answer), "问进展时照实说", (await app.chat()).at(-1)?.assistant);
+  const unnamed = await ask(app, "帮我拆成几步");
+  check(/没听出来你想拆的是哪个目标/.test(unnamed.answer), "没说目标时请他再说一遍", unnamed.answer);
+  const day = await ask(app, "帮我拆一下明天的事");
+  check(!/没听出来你想拆的是哪个目标/.test(day.answer), "“拆一下明天的事”是在排某一天，不是拆目标", day.answer);
+  const toy = await ask(app, "买了个拆装玩具 50 块");
+  eq(toy.actions.map((a) => a.kind), ["transaction"], "“拆装玩具”是一笔账");
+
+  // 关掉了“记住对话里说的话”：目标不进记忆，但也不瞒着
+  const quiet = freshApi();
+  await quiet.updateSettings({ assistant: { memory: false } });
+  const off = await ask(quiet, "把学会游泳分成四个阶段");
+  check(!/记成了/.test(off.answer) && /本机规则做不了/.test(off.answer), "不记也不说记了", off.answer);
+  eq(await quiet.memories(), [], "记忆里没有多出东西");
+});
+
+await step("目标：本机模型拆出步骤，日期由应用核对，确认后才写入", async () => {
+  const app = freshApi();
+  await app.updateSettings({ ai: { provider: "device" } });
+  const requests: DeviceRequest[] = [];
+  setDeviceTextGenerator(async (r) => {
+    requests.push(r);
+    return '{"steps":[{"title":"买一双跑鞋","days":0},{"title":"快走 3 公里","days":"7"},{"title":"慢跑 5 公里","days":5},{"title":"跑完十公里","days":900},{"title":"没有日子"},{"title":"","days":3}]}';
+  });
+  try {
+    const res = await ask(app, "帮我把跑完十公里拆成几步");
+    eq(requests.length, 1, "只问了一次本机模型");
+    check(requests[0].prompt.includes("目标：跑完十公里") && requests[0].prompt.includes(`0 到 28 之间`) && !requests[0].system?.includes("跑完十公里"), "提示词里只有目标、今天和期限的天数", requests[0].prompt);
+    eq(requests[0].temperature, 0.2, "拆步骤要稳，温度调低");
+    const label = (date: string, title: string) => `${fmtDateCN(date)}（${weekdayLabel(date)}）待办 ${title}`;
+    eq(
+      res.actions.map((a) => a.summary),
+      [label(today, "买一双跑鞋"), label(addDays(today, 5), "慢跑 5 公里"), label(addDays(today, 7), "快走 3 公里"), label(addDays(today, 28), "跑完十公里")],
+      "按日期排好；太晚的挪到期限上，没有日子的丢掉",
+    );
+    check(
+      res.actions.every((a) => a.kind === "event" && a.input.untimed && a.input.note === "目标：跑完十公里" && a.input.remindBeforeMin === 0 && a.input.category === "other"),
+      "每一步是不限时间的待办，不提醒，备注第一行写着目标",
+      res.actions,
+    );
+    check(/拆成了 4 步/.test(res.answer) && /你没说期限，我先按四周排/.test(res.answer) && /确认后才写入/.test(res.answer), "说清几步、期限是自己定的、还没写入", res.answer);
+    eq((await app.events(today, addDays(today, 60))).length, 0, "确认之前什么都没写入");
+
+    const confirmed = await ask(app, "确认");
+    check(confirmed.events.some((e) => e.type === "confirmed" && e.events === 4), "确认后写入四条", confirmed.events);
+    const saved = await app.events(today, addDays(today, 60));
+    for (const title of ["买一双跑鞋", "慢跑 5 公里"]) await app.updateEvent(saved.find((e) => e.title === title)!.id, { status: "done" });
+    eq((await app.report("week"))?.goals, [{ title: "跑完十公里", total: 4, done: 2, next: { date: addDays(today, 7), title: "快走 3 公里", overdue: false } }], "周报里的目标进展按日程算");
+    const progress = await ask(app, "我的目标进展怎么样");
+    check(/跑完十公里：4 步做完了 2 步，下一步是 .+「快走 3 公里」/.test(progress.answer), "问进展时照着记录说", progress.answer);
+    check(requests.length === 1, "问进展不用再问模型");
+  } finally {
+    setDeviceTextGenerator(null);
+  }
+});
+
+await step("目标：本机模型拆不出来、被打断时照实说", async () => {
+  const app = freshApi();
+  await app.updateSettings({ ai: { provider: "device" } });
+  setDeviceTextGenerator(async () => "我不知道该怎么拆。");
+  try {
+    const res = await ask(app, "两周内学会做红烧肉，帮我拆成几步");
+    check(/本机模型这次没拆出能用的步骤/.test(res.answer) && !res.actions.length, "没拆出来就直说", res.answer);
+    check(/记成了你的一个目标/.test(res.answer), "目标还是记下来了", res.answer);
+  } finally {
+    setDeviceTextGenerator(null);
+  }
+  setDeviceTextGenerator(async () => '{"steps":[{"title":"第一步","days":1}]}');
+  try {
+    const one = await ask(app, "一个月内练出腹肌，拆成几步");
+    check(/没拆出能用的步骤/.test(one.answer) && !one.actions.length, "只有一步能用时不算拆出来", one.answer);
+  } finally {
+    setDeviceTextGenerator(null);
+  }
+  setDeviceTextGenerator(async () => {
+    throw new Error("已取消生成");
+  });
+  try {
+    const before = (await app.memories()).length;
+    const stopped = await ask(app, "三个月内学会弹吉他，帮我拆成几步");
+    eq(stopped.answer, "已停止，这次没有拆。", "用户停下时不兜底、不编");
+    eq((await app.memories()).length, before, "停下了就不记目标");
+  } finally {
+    setDeviceTextGenerator(null);
+  }
+});
+
+await step("目标：云端模型给出步骤，工具核对后等用户确认", async () => {
+  const live = freshApi();
+  await live.updateSettings({ ai: { apiKey: "test-key" } });
+  const requests: SeenRequest[] = [];
+  const steps = [
+    { title: "读第一到三章", date: addDays(today, 7), start: "20:00", durationMinutes: 30, category: "study", detail: "睡前读" },
+    { title: "读第四到六章", date: "2026-13-45" },
+    { title: "读到第十二章", date: addDays(today, 3) },
+    { title: "读完最后一章", date: addDays(today, 45) },
+  ];
+  setNativeHttp(async (req) => {
+    requests.push(JSON.parse(req.body) as SeenRequest);
+    if (requests.length === 1) return reply({ content: null, tool_calls: [toolCall("call_1", "plan_goal", { goal: "读完《人类简史》", steps: steps.slice(0, 1) })] });
+    if (requests.length === 2) return reply({ content: null, tool_calls: [toolCall("call_2", "plan_goal", { goal: "读完《人类简史》", deadline: addDays(today, 30), steps })] });
+    return reply({ content: "我把读完《人类简史》拆成了 3 步，等你确认。" });
+  });
+  try {
+    const res = await ask(live, "一个月内读完人类简史，帮我拆成几步");
+    check(/plan_goal/.test(String(requests[0].messages[0]?.content)), "提示词里写明什么时候用这个工具");
+    // 对话是一路累加的，要看最后一次工具调用交还了什么
+    const lastTool = (req: SeenRequest) => String(req.messages.filter((m) => m.role === "tool").at(-1)?.content ?? "");
+    check(/参数不合法/.test(lastTool(requests[1])), "只有一步时退回去让它改", requests[1].messages.at(-1));
+    const outcome = lastTool(requests[2]);
+    check(/拆成 3 步/.test(outcome) && /这个目标也记下来了/.test(outcome) && !/睡前读/.test(outcome), "核对之后的结果交还给模型", outcome);
+    const label = (date: string, title: string) => `${fmtDateCN(date)}（${weekdayLabel(date)}）待办 ${title}`;
+    eq(
+      res.actions.map((a) => a.summary),
+      [label(addDays(today, 3), "读到第十二章"), `${fmtDateCN(addDays(today, 7))}（${weekdayLabel(addDays(today, 7))}）20:00–20:30 读第一到三章`, label(addDays(today, 30), "读完最后一章")],
+      "不存在的日期丢掉，晚于期限的挪到期限上",
+    );
+    const timed = res.actions.find((a) => a.summary.includes("20:00"));
+    check(timed?.kind === "event" && !timed.input.untimed && timed.input.note === "目标：读完《人类简史》\n睡前读" && timed.input.category === "study", "带钟点的是日程，补充说明写在备注第二行", timed);
+    eq(res.answer, "我把读完《人类简史》拆成了 3 步，等你确认。", "回答是模型的话，没有另外插一句");
+    eq((await live.memories()).map((m) => [m.kind, m.text]), [["goal", "读完《人类简史》"]], "目标记进助手记忆");
+    eq((await live.events(today, addDays(today, 60))).length, 0, "确认之前什么都没写入");
+    const confirmed = await ask(live, "确认");
+    check(confirmed.events.some((e) => e.type === "confirmed" && e.events === 3), "确认后写入三条", confirmed.events);
+  } finally {
+    setNativeHttp(null);
+  }
 });
 
 await step("主题设置", async () => {

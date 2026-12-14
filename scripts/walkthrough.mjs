@@ -76,6 +76,10 @@ async function shotFull(name) {
   await page.waitForTimeout(150);
 }
 const tab = (label) => page.locator('nav[aria-label="主导航"]').getByRole("button", { name: label, exact: true }).click();
+const settings = async (name) => {
+  await tab("设置");
+  await page.getByTestId("settings-index").getByRole("button", { name, exact: true }).click();
+};
 const assistant = () => page.getByRole("button", { name: "AI 助手" }).click();
 const input = () => page.getByPlaceholder("想做什么、想问什么");
 /** 助手页一直挂在文档里（切走时只是藏起来），所以找当前页面上的元素时要限定在看得见的那一块 */
@@ -124,7 +128,7 @@ await step("加到主屏幕（PWA）：清单、图标和离线缓存都在", as
 });
 
 await step("载入示例数据", async () => {
-  await tab("设置");
+  await settings("数据与备份");
   await page.getByRole("button", { name: "载入示例数据" }).click();
   await page.getByText("示例数据已载入").waitFor();
   await tab("今天");
@@ -448,7 +452,7 @@ await step("助手记忆：说到的偏好记下了，设置里看得到、删�
   await shot("12d-assistant-remembered");
   await assistantDone();
 
-  await tab("设置");
+  await settings("助手记忆");
   await memoryCard().scrollIntoViewIfNeeded();
   await memoryList().waitFor();
   const list = await memoryList().innerText();
@@ -479,7 +483,7 @@ await step("助手记忆：说到的偏好记下了，设置里看得到、删�
 
 let backupPath = "";
 await step("导出备份", async () => {
-  await tab("设置");
+  await settings("数据与备份");
   await page.getByRole("button", { name: "导出备份" }).click();
   const dialog = page.getByRole("dialog", { name: "导出备份" });
   await dialog.waitFor();
@@ -509,7 +513,7 @@ await step("清空后重新导入", async () => {
   await page.getByText("今天还是一张白纸").waitFor();
   check(true, "清空后回到空白");
 
-  await tab("设置");
+  await settings("数据与备份");
   await page.locator('input[type="file"][accept*="json"]').setInputFiles(backupPath);
   const dialog = page.getByRole("dialog", { name: "导入备份" });
   await dialog.waitFor();
@@ -520,7 +524,7 @@ await step("清空后重新导入", async () => {
   check(/助手记忆/.test(preview), "概要里有助手记忆", preview);
   await dialog.getByRole("button", { name: "合并导入" }).click();
   await page.getByText(/已导入 \d+ 类数据/).waitFor();
-  await tab("设置");
+  await settings("助手记忆");
   await memoryCard().scrollIntoViewIfNeeded();
   await memoryList().waitFor();
   check((await memoryList().innerText()).includes("不吃香菜"), "助手记忆跟着备份回来了");
@@ -561,7 +565,7 @@ await step("重新打开后接着上次的对话；可以清空", async () => {
   await shot("15c-assistant-cleared");
 
   // 清对话不清记忆：设置里记下的那条还在
-  await tab("设置");
+  await settings("助手记忆");
   await memoryList().waitFor();
   check((await memoryList().innerText()).includes("不吃香菜"), "清空对话不清掉助手记忆");
   await assistant();
@@ -574,7 +578,7 @@ await step("重新打开后接着上次的对话；可以清空", async () => {
 
 await step("助手记忆：可以关掉，也可以全部忘掉", async () => {
   // 关掉之后，对话里说到的不再记
-  await tab("设置");
+  await settings("助手记忆");
   await memoryCard().scrollIntoViewIfNeeded();
   await memoryCard().getByRole("switch", { name: "记住对话里说的话" }).click();
   await page.getByText("不再从对话里记").waitFor();
@@ -583,7 +587,7 @@ await step("助手记忆：可以关掉，也可以全部忘掉", async () => {
   await assistantDone();
   const reply = await shown().innerText();
   check(!reply.includes("我记下了"), "关掉后，对话里说到的不再记，也不再说记下了", reply.slice(-300));
-  await tab("设置");
+  await settings("助手记忆");
   const kept = await memoryList().innerText();
   check(!kept.includes("不喝咖啡") && kept.includes("不吃香菜"), "设置里没有多出这一条；已经记下的还在", kept);
   await memoryCard().getByRole("switch", { name: "记住对话里说的话" }).click();
@@ -636,7 +640,7 @@ await step("窄屏（320 宽）不溢出", async () => {
 const appearanceCard = () => page.getByRole("radiogroup", { name: "主题" }).locator("xpath=ancestor::div[contains(@class,'rounded-[20px]')][1]");
 const paperColor = () => page.evaluate(() => getComputedStyle(document.querySelector(".app-shell")).backgroundColor.match(/\d+/g).map(Number));
 const pickTheme = async (name, expected) => {
-  await tab("设置");
+  await settings("外观");
   const radio = page.getByRole("radio", { name });
   await radio.scrollIntoViewIfNeeded();
   await radio.click();
@@ -721,7 +725,7 @@ await step("今天的建议：先不用、换一版、过目后写进日程", as
   check(true, "“今天不用”之后今天不再出现");
 
   // 在设置里关掉再打开：今天就能再看到
-  await tab("设置");
+  await settings("助手记忆");
   await memoryCard().scrollIntoViewIfNeeded();
   await memoryCard().getByRole("switch", { name: "每天推荐今天的安排" }).click();
   await page.getByText("已关掉", { exact: true }).waitFor();
@@ -729,7 +733,7 @@ await step("今天的建议：先不用、换一版、过目后写进日程", as
   await page.getByText("今日安排").waitFor();
   await page.waitForTimeout(600);
   check((await card.count()) === 0, "关掉这个功能后，今天页不再有这张卡片");
-  await tab("设置");
+  await settings("助手记忆");
   await memoryCard().getByRole("switch", { name: "每天推荐今天的安排" }).click();
   await page.getByText("已打开，今天就有一版").waitFor();
   await tab("今天");
@@ -763,7 +767,7 @@ await step("今天的建议：先不用、换一版、过目后写进日程", as
 });
 
 await step("语音对话：网页里没有话筒，设置里说明只有安卓应用才有", async () => {
-  await tab("设置");
+  await settings("语音对话");
   const card = page.getByTestId("voice-settings");
   await card.scrollIntoViewIfNeeded();
   const text = await card.innerText();
@@ -776,7 +780,7 @@ await step("语音对话：网页里没有话筒，设置里说明只有安卓�
 });
 
 await step("分项备份：只覆盖勾选的账目，保留现有日程", async () => {
-  await tab("设置");
+  await settings("数据与备份");
   await page.getByRole("button", { name: "导出备份" }).click();
   const exporter = page.getByRole("dialog", { name: "导出备份" });
   await exporter.getByRole("button", { name: "取消全选" }).click();
@@ -802,7 +806,7 @@ await step("分项备份：只覆盖勾选的账目，保留现有日程", async
 });
 
 await step("角色卡可以切换、自定义并在重开后保留", async () => {
-  await tab("设置");
+  await settings("AI 角色卡");
   await page.getByLabel("使用中的角色").selectOption("coach");
   await page.getByText("已切换角色", { exact: true }).waitFor();
   await page.getByRole("button", { name: "新建角色卡" }).click();
@@ -812,7 +816,7 @@ await step("角色卡可以切换、自定义并在重开后保留", async () =>
   await editor.getByRole("button", { name: "保存并启用" }).click();
   await page.getByText("已保存并启用角色卡", { exact: true }).waitFor();
   await page.reload({ waitUntil: "networkidle" });
-  await tab("设置");
+  await settings("AI 角色卡");
   const activeRole = page.getByLabel("使用中的角色");
   check((await activeRole.locator("option:checked").textContent()) === "我的每日简报", "自定义角色在本机保存并继续启用");
   check((await page.getByText("先说明今天最要紧的一件事。", { exact: true }).count()) === 1, "显示保存的表达方式");
@@ -869,7 +873,7 @@ await step("生活记录：逐项确认、打卡、补签及独立备份", async
   await page.getByRole("tab", { name: "习惯打卡" }).click();
   await tracker.getByText(/连续 2 天/).waitFor();
   check(true, "刷新后能读出保存在本机的打卡记录");
-  await tab("设置");
+  await settings("数据与备份");
   await page.getByRole("button", { name: "导出备份" }).click();
   const exporter = page.getByRole("dialog", { name: "导出备份" });
   await exporter.getByRole("button", { name: "取消全选" }).click();
@@ -883,7 +887,7 @@ await step("生活记录：逐项确认、打卡、补签及独立备份", async
   await mark("删除习惯睡前阅读").click();
   await page.getByRole("dialog", { name: "删除这个习惯？" }).getByRole("button", { name: "删除", exact: true }).click();
   await mark("睡前阅读 · 今天").waitFor({ state: "detached" });
-  await tab("设置");
+  await settings("数据与备份");
   await page.locator('input[type="file"][accept*="json"]').setInputFiles({ name: "习惯.json", mimeType: "application/json", buffer: file });
   const importer = page.getByRole("dialog", { name: "导入备份" });
   await importer.getByRole("button", { name: /覆盖所选分类/ }).click();
@@ -893,6 +897,300 @@ await step("生活记录：逐项确认、打卡、补签及独立备份", async
   await page.getByRole("tab", { name: "习惯打卡" }).click();
   await tracker.getByText(/连续 2 天/).waitFor();
   check(true, "独立导入恢复被删除的习惯和日期");
+});
+
+await step("分类设置：首页只显示分类，点模块进入独立页面", async () => {
+  await tab("设置");
+  const index = shown().getByTestId("settings-index");
+  await index.waitFor();
+  check(await index.getByRole("button").count() === 8, "设置有 8 个模块");
+  check(!(await shown().locator("input,textarea,select").count()), "分类首页不渲染设置表单");
+  await page.waitForTimeout(3350);
+  await shot("24-settings");
+  for (const name of ["个人画像", "提醒", "AI 接入", "数据与备份"]) {
+    await index.getByRole("button", { name, exact: true }).click();
+    await shown().getByRole("heading", { name, exact: true }).waitFor();
+    check(await index.count() === 0, name + "独立显示");
+    await shown().getByRole("button", { name: "返回设置" }).click();
+  }
+  await assistant();
+  await shown().getByRole("button", { name: "接入真实 AI" }).click();
+  await shown().getByRole("heading", { name: "AI 接入" }).waitFor();
+  check(await noOverflow(), "助手可直达模型设置");
+});
+
+await step("纯文本日记、分组、关闭保护与一次性日记授权", async () => {
+  const diaryTab = async () => {
+    await tab("数据");
+    await page.getByRole("tab", { name: "日记", exact: true }).click();
+  };
+  const list = shown().getByTestId("diary");
+  const createEntry = async (title, group, text, offset = 0, screenshot = false) => {
+    await list.getByRole("button", { name: "写日记" }).click();
+    const editor = page.getByRole("dialog", { name: "写日记" });
+    await editor.getByLabel("日期", { exact: true }).fill(wantDate(offset));
+    await editor.getByRole("textbox", { name: "分组", exact: true }).fill(group);
+    await editor.getByRole("textbox", { name: "日记标题" }).fill(title);
+    await editor.getByRole("textbox", { name: "日记正文" }).fill(text);
+    if (screenshot) await shot("25-diary-write");
+    await editor.getByRole("button", { name: "保存日记" }).click();
+    await list.getByText(title, { exact: true }).waitFor();
+  };
+  await diaryTab();
+  await createEntry("散步回家的路", "生活", "傍晚绕着湖走了两圈。\n\n路过花店，带回一枝快开的洋桔梗。把它插进杯子里，放在书桌前。", 0, true);
+  await createEntry("读到的一段话", "读书", "翻开书，夹着一张旧车票。", -1);
+  await createEntry("第一次做面包", "生活", "面包烤好了。\n<b>只是文字</b>", -4);
+  await createEntry("秋天的周末", "旅行", "只有旅行里能看到的山谷。", -32);
+  await list.getByRole("button", { name: "生活", exact: true }).click();
+  check(!(await list.getByText("读到的一段话").count()), "按组过滤");
+  await list.getByRole("button", { name: "全部", exact: true }).click();
+  await page.reload({ waitUntil: "networkidle" });
+  await diaryTab();
+  await list.getByText("第一次做面包").click();
+  const edit = page.getByRole("dialog", { name: "编辑日记" });
+  const body = edit.getByRole("textbox", { name: "日记正文" });
+  check((await body.inputValue()) === "面包烤好了。\n<b>只是文字</b>" && !await edit.locator("b").count(), "刷新后仍为纯文本");
+  await body.fill("改了一段还没保存");
+  await page.keyboard.press("Escape");
+  const discard = page.getByRole("dialog", { name: "放弃未保存的修改？" });
+  await discard.waitFor();
+  await page.keyboard.press("Escape");
+  await discard.waitFor({ state: "detached" });
+  check(await body.inputValue() === "改了一段还没保存", "只关闭确认层，草稿还在");
+  await body.fill("面包烤好了。\n等了两个小时。");
+  await edit.getByRole("button", { name: "保存日记" }).click();
+  await edit.waitFor({ state: "detached" });
+  await page.waitForTimeout(3350);
+  await shot("26-diary");
+  await assistant();
+  const choose = shown().getByRole("button", { name: "参考日记", exact: true });
+  const picker = page.getByRole("dialog", { name: "参考日记" });
+  check(await choose.getAttribute("aria-pressed") === "false", "日记授权默认关闭");
+  await choose.click();
+  await picker.getByRole("button", { name: "生活", exact: true }).click();
+  await picker.getByRole("button", { name: "读书", exact: true }).click();
+  check(await picker.getByRole("checkbox").count() === 3, "近七天、多个分组交集");
+  await picker.getByRole("checkbox", { name: /第一次做面包/ }).uncheck();
+  await picker.getByRole("button", { name: "今天", exact: true }).click();
+  await picker.getByRole("button", { name: "近 7 天" }).click();
+  await picker.getByRole("button", { name: "读书", exact: true }).click();
+  await picker.getByRole("button", { name: "读书", exact: true }).click();
+  check(!await picker.getByRole("checkbox", { name: /第一次做面包/ }).isChecked(), "切换分组或日期后，逐篇排除的内容保持排除");
+  await shot("27-diary-scope");
+  await picker.getByRole("button", { name: /仅本次参考 2 篇/ }).click();
+  await choose.click();
+  check(!await picker.getByRole("checkbox", { name: /第一次做面包/ }).isChecked(), "重新打开选择器保留排除结果");
+  await picker.getByRole("button", { name: "不读取日记" }).click();
+  check(await choose.getAttribute("aria-pressed") === "false", "可明确选择不读日记");
+  await choose.click();
+  await picker.getByRole("button", { name: "读书", exact: true }).click();
+  await picker.getByRole("button", { name: /仅本次参考 1 篇/ }).click();
+  await shown().getByRole("button", { name: "取消参考日记" }).click();
+  check(await choose.getAttribute("aria-pressed") === "false", "输入区可取消授权");
+  await page.setViewportSize({ width: 320, height: 640 });
+  await choose.click();
+  await picker.getByRole("button", { name: "生活", exact: true }).click();
+  await picker.getByLabel("开始日期").fill(wantDate(-1));
+  check(await picker.getByRole("checkbox").count() === 1, "按自定义日期和分组筛选");
+  check(await noOverflow(), "窄屏日期范围不溢出");
+  await picker.getByRole("button", { name: /仅本次参考 1 篇/ }).click();
+  await say("回顾这些日记");
+  await shown().getByText(/洋桔梗/).waitFor();
+  check(!/面包烤好了|旧车票|只有旅行里/.test(await shown().innerText()), "只显示授权日记的正文");
+  check(await choose.getAttribute("aria-pressed") === "false", "发送后授权自动关闭");
+  await diaryTab();
+  check(await noOverflow(), "窄屏日记正文列表没有横向溢出");
+  await list.getByText("散步回家的路").click();
+  check(await noOverflow(), "窄屏编辑窗口正常");
+  await edit.getByRole("button", { name: "删除日记" }).click();
+  await page.getByRole("dialog", { name: "删除这篇日记？" }).getByRole("button", { name: "删除", exact: true }).click();
+  await list.getByText("散步回家的路").waitFor({ state: "detached" });
+  await assistant();
+  check(!(await shown().innerText()).includes("洋桔梗"), "离开助手页后不再显示临时问答");
+  await page.setViewportSize(PHONE);
+});
+
+/** 「数据」页里的某一个分页 */
+const dataTab = async (name) => {
+  await tab("数据");
+  await page.getByRole("tab", { name, exact: true }).click();
+};
+
+await step("回忆：搜日程、账目和总结，日记要自己打开开关", async () => {
+  // 先记下几样带“风筝”的东西：一笔账、一件待办、一篇日记
+  await assistant();
+  await say("记一笔买风筝 45");
+  await page.getByText("待确认的账目", { exact: true }).last().waitFor({ timeout: 20_000 });
+  await page.getByRole("button", { name: "确认，保存 1 项" }).click();
+  await page.getByText(/已保存：1 笔账已写入账本/).waitFor();
+  await say("记一个待办：去公园放风筝");
+  const card = await lastPlan();
+  await card.getByRole("button", { name: /确认，加入 \d+ 项/ }).click();
+  await page.getByText(/项已加入 .*的待办/).last().waitFor();
+  await dataTab("日记");
+  const diary = shown().getByTestId("diary");
+  await diary.getByRole("button", { name: "写日记" }).click();
+  const editor = page.getByRole("dialog", { name: "写日记" });
+  await editor.getByRole("textbox", { name: "分组", exact: true }).fill("生活");
+  await editor.getByRole("textbox", { name: "日记标题" }).fill("放风筝");
+  await editor.getByRole("textbox", { name: "日记正文" }).fill("下午风正好，去河边放风筝。");
+  await editor.getByRole("button", { name: "保存日记" }).click();
+  await diary.getByText("放风筝", { exact: true }).waitFor();
+
+  await dataTab("回忆");
+  const area = shown().getByTestId("recall");
+  const box = area.getByLabel("搜索记录");
+  // 搜索结果里的一行（日记那几行是按钮，其余是普通的一行）
+  const hitRows = () => area.locator("div.items-start, button.items-start");
+  const chips = () => area.getByRole("group", { name: "按类别筛选" }).getByRole("button").allInnerTexts();
+  const toggle = area.getByRole("switch", { name: "也搜日记" });
+  await toggle.waitFor();
+  check((await toggle.getAttribute("aria-checked")) === "false", "默认不搜日记");
+  await box.fill("风筝");
+  await hitRows().filter({ hasText: "去公园放风筝" }).waitFor({ timeout: 10_000 });
+  await hitRows().filter({ hasText: "账目" }).waitFor();
+  let text = await area.innerText();
+  check(text.includes("去公园放风筝") && text.includes("风筝") && !text.includes("河边"), "日程和账目找得到，日记不搜", text.slice(0, 600));
+  check(JSON.stringify(await chips()) === JSON.stringify(["全部 2", "日程 1", "账目 1"]), "按类别的筛选按钮", await chips());
+  check((await area.locator("mark").allInnerTexts()).every((mark) => mark === "风筝"), "命中的词标出来", await area.locator("mark").allInnerTexts());
+
+  await toggle.click();
+  await hitRows().filter({ hasText: "日记" }).waitFor({ timeout: 10_000 });
+  check(JSON.stringify(await chips()) === JSON.stringify(["全部 3", "日程 1", "账目 1", "日记 1"]), "打开开关后日记也找得到", await chips());
+  check((await area.innerText()).includes("只在这台手机上找，不经过助手"), "写明日记只在本机找");
+  await area.getByRole("button", { name: "账目 1", exact: true }).click();
+  await hitRows().filter({ hasText: "去公园放风筝" }).waitFor({ state: "detached" });
+  check((await hitRows().count()) === 1 && (await hitRows().innerText()).includes("账目"), "点“账目”只剩账目");
+  await area.getByRole("button", { name: "全部 3", exact: true }).click();
+  await hitRows().nth(2).waitFor();
+  check((await hitRows().count()) === 3, "点“全部”三条都在", await hitRows().allInnerTexts());
+  await shot("28-recall-search");
+  // 日记这一行点得开，开了是编辑窗口：要自己动手才会读到正文
+  await area.getByRole("button", { name: /放风筝/ }).first().click();
+  const open = page.getByRole("dialog", { name: "编辑日记" });
+  await open.getByRole("textbox", { name: "日记正文" }).waitFor();
+  check((await open.getByRole("textbox", { name: "日记正文" }).inputValue()).includes("去河边放风筝"), "点开才读到日记正文");
+  await page.keyboard.press("Escape");
+  await open.waitFor({ state: "detached" });
+
+  await box.fill("");
+  await area.getByLabel("翻到哪一天").waitFor();
+  const dayBox = area.getByLabel("翻到哪一天");
+  check((await dayBox.inputValue()) === wantDate(0), "不搜的时候翻的是今天");
+  text = await area.innerText();
+  check(text.includes("风筝") && text.includes("去公园放风筝") && !text.includes("河边"), "时间线里有这一天的账目和待办，日记只列标题", text.slice(0, 800));
+  check(/这一天的总结：综合 \d+ 分/.test(text), "写过总结的那一天写着分数", text.slice(-400));
+  await area.getByRole("button", { name: "往前一天" }).click();
+  await area.getByRole("button", { name: "回到今天" }).waitFor();
+  check((await dayBox.inputValue()) === wantDate(-1), "往前翻一天");
+  check(!(await area.getByRole("button", { name: "往后一天" }).isDisabled()), "翻到昨天后能往前翻回来");
+  await shotFull("28b-recall-timeline");
+  await area.getByRole("button", { name: "回到今天" }).click();
+  await area.getByRole("button", { name: "回到今天" }).waitFor({ state: "detached" });
+  check(await area.getByRole("button", { name: "往后一天" }).isDisabled(), "回到今天后不能再往后翻");
+  // 离开再回来，“也搜日记”自己关上
+  await dataTab("身体数据");
+  await dataTab("回忆");
+  check((await area.getByRole("switch", { name: "也搜日记" }).getAttribute("aria-checked")) === "false", "每次回到这一页都从“不搜日记”开始");
+
+  await page.setViewportSize({ width: 320, height: 640 });
+  await box.fill("风筝");
+  await hitRows().filter({ hasText: "账目" }).waitFor({ timeout: 10_000 });
+  check(await noOverflow(), "窄屏的搜索结果没有横向溢出");
+  await box.fill("");
+  check(await noOverflow(), "窄屏的时间线没有横向溢出");
+  await page.setViewportSize(PHONE);
+
+  // 助手也找得到，但它不找日记
+  await assistant();
+  await say("找一下和风筝有关的记录");
+  await shown().getByText(/和「风筝」有关的记录一共 \d+ 条/).last().waitFor({ timeout: 20_000 });
+  const found = await shown().getByText(/和「风筝」有关的记录一共/).last().innerText();
+  check(found.includes("去公园放风筝") && /账目：.+「风筝」/.test(found) && !found.includes("河边"), "助手找得到日程和账目，不碰日记", found);
+  await say("上次放风筝是什么时候");
+  await shown().getByText(/最近一次是 .*「去公园放风筝」/).last().waitFor({ timeout: 20_000 });
+  check(true, "问“上次是什么时候”，先说最近的一次");
+  await say("找一下关于风筝的日记");
+  await shown().getByText(/日记我不找/).last().waitFor({ timeout: 20_000 });
+  check(true, "让它找日记时，说明到哪里自己搜");
+  await shot("28c-assistant-search");
+});
+
+await step("周报和月报：按周、按月来回翻，要点由本机的记录算出来", async () => {
+  await dataTab("周报");
+  const report = shown().getByTestId("report");
+  // 翻一期之后先出标题，卡片要等汇总完
+  const settled = () => report.getByTestId("report-card").or(report.getByText("这段时间还没有记录")).first().waitFor({ timeout: 20_000 });
+  await settled();
+  const text = () => report.innerText();
+  let body = await text();
+  check(/本周（.+至今）/.test(body) && /排了 \d+ 项，完成了 \d+ 项/.test(body) && body.includes("完成率"), "本周的完成情况", body.slice(0, 300));
+  check(body.includes("这一期的要点") && body.includes("由本机规则根据这段时间的记录写成"), "要点和它的来历", body.slice(-500));
+  check(await report.getByRole("button", { name: "下一期" }).isDisabled(), "还没到的一周翻不过去");
+  await shotFull("29-report-week");
+
+  await report.getByRole("button", { name: "上一期" }).click();
+  await report.getByRole("button", { name: "回到本周" }).first().waitFor();
+  await settled();
+  body = await text();
+  // 没有记录的周不会渲染卡片或“上一期”页脚，直接核对上周的起止日期。
+  const lastWeek = await page.evaluate(() => {
+    const day = new Date();
+    day.setDate(day.getDate() - (day.getDay() || 7));
+    const format = () => `${day.getMonth() + 1}月${day.getDate()}日`;
+    const sunday = format();
+    day.setDate(day.getDate() - 6);
+    return `${format()} – ${sunday}`;
+  });
+  check(body.includes(lastWeek) && /上一期：|这段时间还没有记录/.test(body), "翻到上一周", body.slice(0, 200));
+  check(!(await report.getByRole("button", { name: "下一期" }).isDisabled()), "能翻回来");
+  await report.getByRole("button", { name: "下一期" }).click();
+  await report.getByRole("button", { name: "回到本周" }).first().waitFor({ state: "detached" });
+  await settled();
+  check(/本周（.+至今）/.test(await text()), "回到本周");
+
+  await report.getByRole("tab", { name: "按月", exact: true }).click();
+  await settled();
+  body = await text();
+  check(!/本周（/.test(body) && /排了 \d+ 项，完成了 \d+ 项/.test(body), "换成按月看", body.slice(0, 300));
+  await report.getByRole("button", { name: "上一期" }).click();
+  await report.getByRole("button", { name: "回到本月" }).first().waitFor();
+  await settled();
+  check(true, "上个月翻得到");
+  await report.getByRole("button", { name: "回到本月" }).first().click();
+  await report.getByRole("button", { name: "回到本月" }).first().waitFor({ state: "detached" });
+  await settled();
+  await shot("29b-report-month");
+
+  await page.setViewportSize({ width: 320, height: 640 });
+  check(await noOverflow(), "窄屏的周报没有横向溢出");
+  await page.setViewportSize(PHONE);
+
+  await assistant();
+  await say("这周总结");
+  await shown().getByText(/排了 \d+ 项，完成了 \d+ 项/).last().waitFor({ timeout: 20_000 });
+  const reply = await shown().getByText(/排了 \d+ 项，完成了 \d+ 项/).last().innerText();
+  check(/数据 → 周报/.test(reply), "助手照着要点念，并说完整的在哪里", reply);
+  await shot("29c-assistant-report");
+});
+
+await step("目标：本机规则拆不了步骤时照实说；目标进展在周报里", async () => {
+  await assistant();
+  await say("帮我把跑完十公里拆成几步");
+  await shown().getByText(/本机规则做不了/).last().waitFor({ timeout: 20_000 });
+  const reply = await shown().getByText(/本机规则做不了/).last().innerText();
+  check(reply.includes("记成了你的一个目标") && !/拆成了 \d+ 步/.test(reply), "说明自己拆不了，没有编几步", reply);
+  check((await shown().getByRole("button", { name: /^确认，/ }).count()) === 0, "没有待确认的卡片");
+  await say("我的目标进展怎么样");
+  await shown().getByText(/跑完十公里：还没拆出步骤/).last().waitFor({ timeout: 20_000 });
+  check(true, "问进展时照实说");
+
+  await dataTab("周报");
+  const report = shown().getByTestId("report");
+  await report.getByText("目标进展", { exact: true }).waitFor({ timeout: 15_000 });
+  const body = await report.innerText();
+  check(body.includes("跑完十公里") && body.includes("还没拆步骤"), "周报里有这个目标", body.slice(body.indexOf("目标进展") - 20, body.indexOf("目标进展") + 120));
+  await shotFull("30-report-goal");
 });
 
 await step("全程没有控制台报错", async () => {

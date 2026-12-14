@@ -1,4 +1,4 @@
-// 通知收件箱：手动粘贴的通知先识别成"事项"，由用户确认后再变成行程。
+// 通知收件箱：用户粘贴或分享的文字先识别成"事项"，由用户确认后再变成行程。
 import { AppError } from "./errors";
 import { newId, nowIso } from "./ids";
 import type { Store } from "./store";
@@ -6,13 +6,18 @@ import { createEngine } from "./ai/engine";
 import { fromMinutes, normalizeDateInput, normalizeTimeInput, toDateKey, toMinutes } from "../shared/dates";
 import type { ExtractResponse } from "../shared/api";
 import type { EventItem, Extraction, InboxItem, Settings } from "../shared/schemas";
-import { describeZodError, inboxAcceptSchema, inboxIngestSchema, splitDateTime } from "../shared/schemas";
+import { describeZodError, inboxAcceptSchema, inboxIngestSchema, inboxItemSchema, splitDateTime } from "../shared/schemas";
 import { insertEvent } from "./events";
 
 const byReceived = (a: InboxItem, b: InboxItem) => b.receivedAt.localeCompare(a.receivedAt);
 
+/** 与备份导入共用同一套字段校验，覆盖安装后旧记录也不再带出应用名称。 */
+export async function readInbox(store: Store): Promise<InboxItem[]> {
+  return (await store.inbox.all()).map((item) => inboxItemSchema.parse(item));
+}
+
 export async function listInbox(store: Store, status?: string): Promise<InboxItem[]> {
-  return (await store.inbox.all()).filter((item) => !status || item.status === status).sort(byReceived).slice(0, 100);
+  return (await readInbox(store)).filter((item) => !status || item.status === status).sort(byReceived).slice(0, 100);
 }
 
 export async function pendingCount(store: Store): Promise<number> {
@@ -61,36 +66,34 @@ export async function acceptInbox(store: Store, id: string, rawOverrides: unknow
     },
     "inbox",
   );
-  await store.inbox.put({ ...row, status: "accepted", eventId: event.id, updatedAt: nowIso() });
+  await store.inbox.put({ ...inboxItemSchema.parse(row), status: "accepted", eventId: event.id, updatedAt: nowIso() });
   return event;
 }
 
 export async function dismissInbox(store: Store, id: string): Promise<boolean> {
   const row = await store.inbox.get(id);
   if (!row) return false;
-  await store.inbox.put({ ...row, status: "dismissed", updatedAt: nowIso() });
+  await store.inbox.put({ ...inboxItemSchema.parse(row), status: "dismissed", updatedAt: nowIso() });
   return true;
 }
 
-/** 识别用户粘贴的通知。认出的事项留在收件箱里等用户确认。 */
+/** 识别用户主动提交的文字。认出的事项留在收件箱里等用户确认。 */
 export async function ingestNotification(store: Store, settings: Settings, rawInput: unknown): Promise<ExtractResponse> {
   const parsed = inboxIngestSchema.safeParse(rawInput);
   if (!parsed.success) throw new AppError(describeZodError(parsed.error));
   const title = parsed.data.title.trim().slice(0, 200);
   const text = parsed.data.text.trim().slice(0, 2000);
-  const sourceApp = parsed.data.sourceApp.trim();
   const receivedAt = new Date();
   const engine = createEngine(settings);
-  const { extraction, degraded } = await engine.extract({ title, text, sourceApp, receivedAt });
+  const { extraction, degraded } = await engine.extract({ title, text, receivedAt });
 
   const now = nowIso();
   const item: InboxItem = {
     id: newId("nb"),
     receivedAt: receivedAt.toISOString(),
-    sourceApp,
+    origin: parsed.data.origin,
     title,
     text,
-    channel: "text",
     status: extraction.isEvent ? "pending" : "ignored",
     extraction,
     eventId: null,

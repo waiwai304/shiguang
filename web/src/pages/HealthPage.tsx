@@ -7,6 +7,9 @@ import { addDays, formatHealthRecord, hasHealthData, HEALTH_KIND_META, relativeD
 import { toast, Button, Card, Empty, Field, SectionTitle, Segmented, Select, Sheet, TextInput, useConfirm } from "../components/ui";
 import { SleepChart, StepsChart } from "../components/TrendChart";
 import { HabitTracker } from "../components/HabitTracker";
+import { DiarySection } from "../components/Diary";
+import { RecallSection } from "../components/Recall";
+import { ReportSection } from "./ReportPage";
 import { ReviewSection } from "./ReviewPage";
 
 const MANUAL_KINDS: HealthKind[] = ["steps", "sleep_hours", "resting_hr", "spo2", "weight", "workout", "calories", "water", "stress", "body_fat"];
@@ -131,7 +134,7 @@ export function HealthPage({ section, onSectionChange }: { section: DataSection;
       <header className="flex items-start justify-between gap-3">
         <div>
           <h1 className="font-display text-[26px] font-semibold leading-tight">数据</h1>
-          <p className="mt-0.5 text-[13px] text-ink-soft">身体数据、日常习惯与每天的回顾</p>
+          <p className="mt-0.5 text-[13px] text-ink-soft">身体、习惯、日记、回顾与回忆</p>
         </div>
         {section === "health" && (
           <div className="flex shrink-0 gap-2">
@@ -145,12 +148,18 @@ export function HealthPage({ section, onSectionChange }: { section: DataSection;
         )}
       </header>
 
-      <Segmented label="数据页的内容" value={section} onChange={onSectionChange} options={[{ value: "health", label: "身体数据" }, { value: "habits", label: "习惯打卡" }, { value: "review", label: "每日回顾" }]} />
+      <Segmented label="数据页的内容" value={section} onChange={onSectionChange} options={[{ value: "health", label: "身体数据" }, { value: "habits", label: "习惯打卡" }, { value: "diary", label: "日记" }, { value: "review", label: "每日回顾" }, { value: "report", label: "周报" }, { value: "recall", label: "回忆" }]} />
 
-      {section === "review" ? (
+      {section === "diary" ? (
+        <DiarySection today={today} />
+      ) : section === "review" ? (
         <ReviewSection />
       ) : section === "habits" ? (
         <HabitTracker today={today} />
+      ) : section === "recall" ? (
+        <RecallSection today={today} />
+      ) : section === "report" ? (
+        <ReportSection today={today} />
       ) : (
         <>
       {summary && hasHealthData(summary) ? (

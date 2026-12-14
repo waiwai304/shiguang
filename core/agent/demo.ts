@@ -2,9 +2,9 @@
 // 每次回答之前，入口已经把本机的数据读进了 ctx.insight：照着它来答，建议和安排才是给这个人的。
 
 import { hasHealthData, formatHealthValue } from "../../shared/health";
-import { DATE_WORD_RE, fmtDateCN, normalizeDateInput, relativeDateLabel, toDateKey, toMinutes, weekdayLabel } from "../../shared/dates";
+import { DATE_WORD_RE, addDays, fmtDateCN, normalizeDateInput, parseDateKey, relativeDateLabel, toDateKey, toMinutes, weekdayLabel } from "../../shared/dates";
 import { categoryLabel, MEMORY_KIND_LABELS } from "../../shared/schemas";
-import type { AgentEvent, PlanStreamEvent, ProposedAction } from "../../shared/api";
+import type { AgentEvent, PlanStreamEvent, ProposedAction, ReportKind } from "../../shared/api";
 import { transactionInputSchema } from "../../shared/schemas";
 import type { ChatTurn, Review } from "../../shared/schemas";
 import { generatePlan } from "../planner";
@@ -13,10 +13,15 @@ import { summaryFor } from "../health";
 import { buildTrend } from "../stats";
 import { listTransactions, summarizeLedger } from "../ledger";
 import { createReview, getReview } from "../review";
+import { buildReport } from "../report";
+import { coerceGoalSteps, describeGoalSteps, goalActions, goalProgress, parseGoal, trackGoal } from "../goal";
+import type { GoalStep } from "../goal";
+import { SEARCH_KIND_LABELS, searchLoose } from "../search";
 import { HISTORY_DAYS, SLOT_LABELS, buildInsight, describeContext, type Insight } from "../insight";
-import { deviceAnswer } from "../ai/device";
+import { deviceAnswer, deviceGoalSteps } from "../ai/device";
 import { describePatterns, weekdaysLabel } from "../ai/prompts";
-import { detectCategory, detectRange, mentionedDay, parseTransactions, readNumber } from "./parse";
+import { sameMemory } from "../memory";
+import { detectCategory, detectRange, isGoalPlanQuery, isGoalProgressQuery, isSearchQuery, mentionedDay, parseTransactions, readNumber, searchKeyword } from "./parse";
 import { memoryNote, transactionAction, type AgentContext } from "./tools";
 
 // ───────────── 意图判断 ─────────────
@@ -36,6 +41,16 @@ const PLAN_INTENT_RE = /帮我|安排|排一下|排进|计划|排满|规划|提�
 const MEMORY_QUERY_RE = /你(?:还)?记得(?:我|什么|啥|哪些)|记得我(?:的)?(?:什么|哪些|习惯|喜好)|我的(?:偏好|习惯|喜好)(?:是什么|有哪些|都有)|你了解我(?:什么|多少)/;
 /** 问之前聊过什么：靠的是更早对话的摘要 */
 const CHAT_HISTORY_RE = /(?:之前|以前|上次|早些|刚才)(?:我们|咱们)?(?:聊过|说过|讨论过|谈过|问过)|(?:之前|以前|刚才)(?:聊|说|问)的|接着上次/;
+/** 问一周、一个月的整体情况：“这周总结”“上个月表现怎么样”“来份周报”。某一天的总结另有写法 */
+const REPORT_RE =
+  /(?:这|上|本)(?:一|个)?(?:周|星期|月)[^，。]{0,8}(?:总结|报告|回顾|复盘|表现|完成得|过得|怎么样|如何)|(?:总结|复盘|报告)[^，。]{0,4}(?:这|上|本)(?:一|个)?(?:周|星期|月)|(?:看|给我|来|要|生成|出)(?:一|这|本|上)?份?(?:周报|月报)|(?:周报|月报)(?:在哪|怎么样|看看)|^(?:这|本|上)?(?:周报|月报)[吧呢。！!]*$/;
+
+/** “明天下午整理周报”“周报怎么写”是在说一件事，不是要看周报 */
+function isReportQuery(text: string): boolean {
+  if (PLAN_INTENT_RE.test(text)) return false;
+  if (/(?:写|做|整理|交|发|准备|完成|改)[^，。]{0,4}(?:周报|月报)|(?:周报|月报|报告|总结)[^，。]{0,4}(?:怎么写|写什么|如何写|模板)/.test(text)) return false;
+  return REPORT_RE.test(text);
+}
 
 const yuan = (cents: number) => (cents / 100).toLocaleString("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const dayLabel = (date: string, today: string) => (date === today ? "今天" : `${relativeDateLabel(date, today)}（${fmtDateCN(date)} ${weekdayLabel(date)}）`);
@@ -299,6 +314,92 @@ function answerHistory(ctx: AgentContext, history: ChatTurn[]): string {
   return [`更早的对话，我记得的是这些：${summary}`, recent ? `最近你问过我：${recent}。` : "", "这些都只存在本机。"].filter(Boolean).join("\n");
 }
 
+/** 问周报、月报：要点由本机的记录算出来，原样念给他听 */
+async function answerReport(text: string, ctx: AgentContext, today: string): Promise<string> {
+  const kind: ReportKind = /月/.test(text) ? "month" : "week";
+  const lastMonth = toDateKey(new Date(parseDateKey(today).getFullYear(), parseDateKey(today).getMonth() - 1, 15));
+  const anchor = /上(?:一|个)?周/.test(text) ? addDays(today, -7) : /上(?:一)?个?月/.test(text) ? lastMonth : today;
+  const report = await buildReport(ctx.store, ctx.settings, kind, anchor, ctx.now);
+  if (!report) return "这一期还没开始。";
+  return [`${report.label}：`, ...report.notes.map((note) => `· ${note}`), `完整的${kind === "week" ? "周报" : "月报"}在「数据 → 周报」里，可以来回翻，也能换成按月看。`].join("\n");
+}
+
+/** 找过去的记录：只找日程、待办、账目和总结。日记不找，那是助手不读的 */
+async function answerSearch(text: string, ctx: AgentContext, today: string): Promise<string> {
+  if (/日记/.test(text)) return "日记我不找：助手默认不读日记。要在日记里找什么，到「数据 → 回忆」里打开“也搜日记”自己搜，那只在本机进行。";
+  const keyword = searchKeyword(text);
+  if (!keyword) return "想找什么？告诉我一个词，比如「找一下看牙的记录」，我在日程、待办、账目和总结里找。";
+  if (LEDGER_NOUN_RE.test(keyword)) return answerLedger(text, ctx, today);
+
+  const { terms, hits } = await searchLoose(ctx.store, keyword);
+  if (!hits.length) return `没找到和「${keyword}」有关的日程、账目或总结。换个词试试（可以少打几个字），或者到「数据 → 回忆」里按日期翻一翻。`;
+
+  const word = terms.join(" ");
+  const one = (hit: (typeof hits)[number]) => `${fmtDateCN(hit.date)}（${weekdayLabel(hit.date)}）「${hit.title}」${hit.kind === "event" ? `，${hit.status === "done" ? "已完成" : hit.status === "skipped" ? "跳过了" : "还没做"}` : ""}`;
+  const lines: string[] = [];
+  // 问“上次是什么时候”的，先把最近的一次摆出来
+  if (/上次|上一次|最近一次|什么时候|哪天|哪一天|几号|哪次/.test(text)) {
+    const latest = hits.find((h) => h.kind === "event") ?? hits[0];
+    lines.push(`最近一次是 ${one(latest)}。`);
+  }
+  lines.push(`和「${word}」有关的记录一共 ${hits.length} 条：`);
+  for (const kind of ["event", "transaction", "review"] as const) {
+    const group = hits.filter((h) => h.kind === kind).slice(0, 5);
+    if (group.length) lines.push(`${SEARCH_KIND_LABELS[kind]}：${group.map(one).join("；")}${group.length < hits.filter((h) => h.kind === kind).length ? " 等" : ""}`);
+  }
+  return lines.join("\n");
+}
+
+/** 问目标做到了哪一步：按日程里备注写着“目标：…”的那些事来算 */
+async function answerGoals(ctx: AgentContext, today: string): Promise<string> {
+  const goals = await goalProgress(ctx.store, today);
+  if (!goals.length) return "现在还没有记下的目标。跟我说一句，比如「这个月想跑 100 公里」；要我拆成几步也可以。";
+  const lines = goals.map((g) => {
+    if (!g.total) return `· ${g.title}：还没拆出步骤。`;
+    if (g.done === g.total) return `· ${g.title}：${g.total} 步都做完了。`;
+    const next = g.next ? (g.next.overdue ? `下一步「${g.next.title}」原定 ${fmtDateCN(g.next.date)}，已经过了日子` : `下一步是 ${fmtDateCN(g.next.date)} 的「${g.next.title}」`) : "";
+    return `· ${g.title}：${g.total} 步做完了 ${g.done} 步${next ? `，${next}` : ""}`;
+  });
+  return [`现在的目标有 ${goals.length} 个：`, ...lines, "完整的进展在「数据 → 周报」的目标进展里。"].join("\n");
+}
+
+/**
+ * 把目标拆成几步：步骤由模型给，应用核对日期、排好序，再等用户确认。
+ * 返回 null 表示这句话其实是在排某一天的事（“帮我拆一下明天的事”），交给后面的流程
+ */
+async function answerGoalPlan(text: string, ctx: AgentContext, today: string, hasTransaction: boolean): Promise<{ text: string; actions?: ProposedAction[] } | null> {
+  const request = parseGoal(text, today);
+  if (!request) {
+    if (mentionedDay(text, today)) return null;
+    return { text: "我没听出来你想拆的是哪个目标。把目标本身说一遍，比如「三个月内跑完十公里，帮我拆成几步」。" };
+  }
+  let steps: GoalStep[] | null = null;
+  let tried = false;
+  // 本机规则拆不了步骤：选了本机模型才让它试，拆不出来就照实说，不替用户编
+  if (ctx.settings.ai.provider === "device") {
+    ctx.emit({ type: "status", text: "正在用本机模型拆步骤" });
+    tried = true;
+    try {
+      steps = coerceGoalSteps(await deviceGoalSteps(request, today, ctx.settings), request, today);
+    } catch (err) {
+      if (err instanceof Error && err.message.includes("已取消")) return { text: "已停止，这次没有拆。" };
+    }
+  }
+  const { title, memory } = await trackGoal(ctx.store, request.goal, ctx.settings, ctx.noted);
+  const skipped = hasTransaction ? "\n这句话里的账目我没有记，要记的话单独说一次。" : "";
+  const fresh = memory && !ctx.noted?.some((m) => sameMemory(m.text, title));
+  if (!steps) {
+    const why = tried ? "本机模型这次没拆出能用的步骤（它很小，复杂的目标常常拆不好）" : "这件事本机规则做不了：拆步骤要靠模型，我不想替你编几步";
+    return {
+      text: `${why}。你可以直接告诉我第一步做什么、什么时候做（比如「提醒我周六上午跑 3 公里」），我帮你加成待确认的日程；或者在设置里选择本机模型、云端模型后再试。${fresh ? `\n我先把「${title}」记成了你的一个目标，不想记可以在 设置 → 助手记忆 里删掉。` : ""}${skipped}`,
+    };
+  }
+  return {
+    text: `${describeGoalSteps(title, steps, request.deadlineGiven)}${fresh ? `\n我把「${title}」记成了你的一个目标，之后的安排和建议会参考它；不想记可以在 设置 → 助手记忆 里删掉。` : ""}${skipped}`,
+    actions: goalActions(title, steps, ctx.settings.reminders.defaultLeadMinutes),
+  };
+}
+
 // ───────────── 接着上一轮说 ─────────────
 
 type FollowUp =
@@ -393,9 +494,10 @@ export async function runDemoAgent(text: string, ctx: AgentContext, degraded?: s
     return;
   }
 
-  // 1. 记账
+  // 1. 记账。“拆成几步”的话里带着钱（“一个月存 5000 块，拆成几步”），说的是目标，不是一笔账
+  const goalPlan = isGoalPlanQuery(text);
   const tx = parseTransactions(text, today);
-  if (tx) {
+  if (tx && !goalPlan) {
     const actions: ProposedAction[] = [];
     for (const item of tx.items) {
       const parsed = transactionInputSchema.safeParse(item);
@@ -408,9 +510,23 @@ export async function runDemoAgent(text: string, ctx: AgentContext, degraded?: s
       return;
     }
   }
-  if (LEDGER_ADD_RE.test(text) && !findAmount(text)) {
+  if (LEDGER_ADD_RE.test(text) && !findAmount(text) && !goalPlan) {
     answer("我没看到金额。可以说“午饭 32 元”“打车 15 块”，我会记好等你确认。");
     return;
+  }
+
+  // 1.5 目标：问做到了哪一步，或者要拆成几步
+  if (isGoalProgressQuery(text) && !goalPlan) {
+    answer(await answerGoals(ctx, today));
+    return;
+  }
+  if (goalPlan) {
+    const goal = await answerGoalPlan(text, ctx, today, Boolean(tx?.items.length));
+    if (goal) {
+      answer(goal.text);
+      if (goal.actions?.length) ctx.emit({ type: "actions", actions: goal.actions, aiMode, degraded });
+      return;
+    }
   }
 
   // 2. 查账
@@ -431,9 +547,21 @@ export async function runDemoAgent(text: string, ctx: AgentContext, degraded?: s
     return;
   }
 
+  // 周报、月报。“这周总结”里也有“总结”两个字，所以要排在看某一天总结的前面
+  if (isReportQuery(text)) {
+    answer(await answerReport(text, ctx, today));
+    return;
+  }
+
   // 5. 看总结
   if (REVIEW_QUERY_RE.test(text) && !PLAN_INTENT_RE.test(text)) {
     answer(await answerReview(text, ctx, today));
+    return;
+  }
+
+  // 找过去的记录：“上次看牙是什么时候”“帮我找一下体检”
+  if (isSearchQuery(text)) {
+    answer(await answerSearch(text, ctx, today));
     return;
   }
 
@@ -473,7 +601,7 @@ export async function runDemoAgent(text: string, ctx: AgentContext, degraded?: s
   ctx.emit({ type: "plan", plan, aiMode: planMode, degraded: planDegraded ?? degraded, input: planInput });
   if (!plan.blocks.length && !plan.todos?.length) {
     answer(
-      "这句话我没认出具体要做的事。可以这样说：\n· 上午写周报，下午跑步 5 公里，晚上学英语（排一天）\n· 提醒我周五下午 3 点去取快递（加提醒）\n· 记个待办：给妈妈买生日礼物（不限时间，没做完一直留着）\n· 午饭 32，地铁 4 块（记账）\n· 这个月花了多少 / 今天有什么安排 / 昨晚睡了多久（查数据）\n· 给我点建议 / 我最近表现怎么样（按你的记录来答）\n也可以在设置里选择本机模型或云端模型。",
+      "这句话我没认出具体要做的事。可以这样说：\n· 上午写周报，下午跑步 5 公里，晚上学英语（排一天）\n· 提醒我周五下午 3 点去取快递（加提醒）\n· 记个待办：给妈妈买生日礼物（不限时间，没做完一直留着）\n· 午饭 32，地铁 4 块（记账）\n· 这个月花了多少 / 今天有什么安排 / 昨晚睡了多久（查数据）\n· 找一下看牙的记录 / 上次体检是什么时候（翻过去的记录）\n· 这周总结 / 来份周报（一周、一个月的整体情况）\n· 我的目标进展怎么样（目标做到了哪一步）\n· 三个月内跑完十公里，帮我拆成几步（把目标拆成几步，要用本机模型或云端模型）\n· 给我点建议 / 我最近表现怎么样（按你的记录来答）\n也可以在设置里选择本机模型或云端模型。",
     );
   } else if (noted) {
     // 排出了计划、这句话里又有值得长期记住的事：计划卡片之外单独说一声

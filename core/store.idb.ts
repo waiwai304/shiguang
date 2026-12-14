@@ -83,10 +83,12 @@ export async function openIdbStore(name = DB_NAME): Promise<Store> {
 
   const bind = (run: Run, atomicWrite: Store["atomicWrite"]): Store => ({
     kv: {
+      clear: () => run<void>("readwrite", STORES.kv, (s) => { s.clear(); }),
       get: async (key) => {
         const row = await run<KvRow | undefined>("readonly", STORES.kv, (s) => s.get(key));
         return row?.value;
       },
+      delete: (key) => run<void>("readwrite", STORES.kv, (s) => { s.delete(key); }),
       set: (key, value) =>
         run<void>("readwrite", STORES.kv, (s) => {
           s.put({ key, value } satisfies KvRow);

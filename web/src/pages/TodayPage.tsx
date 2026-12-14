@@ -415,7 +415,7 @@ export function TodayPage() {
         </div>
         <div className="flex shrink-0 items-center gap-2 pt-1">
           {aiMode === "demo" && (
-            <button onClick={() => setTab("settings")} className="rounded-full border border-warn-line bg-warn-soft px-2.5 py-1 text-[12px] font-medium text-warn-ink">
+            <button onClick={() => setTab("settings", "ai")} className="rounded-full border border-warn-line bg-warn-soft px-2.5 py-1 text-[12px] font-medium text-warn-ink">
               演示模式
             </button>
           )}

@@ -639,3 +639,8 @@ input[type="number"] {
   .voice-screen * { animation: none; transition: none; }
   .voice-orb { transform: none !important; }
 }
+
+.diary-paper {
+  background-image: repeating-linear-gradient(transparent 0 calc(2rem - 1px), var(--color-line) calc(2rem - 1px) 2rem);
+  background-attachment: local;
+}

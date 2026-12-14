@@ -32,7 +32,7 @@ function Reasoning({ text }: { text?: string }) {
 export function AnswerCard({ answer, mode, degraded, reasoning, context }: { answer: string; mode?: AiMode; degraded?: string; reasoning?: string; context?: string }) {
   return (
     <Card className="reply-bubble glass-surface px-4 py-3.5">
-      <p className="whitespace-pre-wrap text-[14px] leading-relaxed text-ink">{answer}</p>
+      <p className="whitespace-pre-wrap text-[14px] leading-relaxed wrap-anywhere text-ink">{answer}</p>
       {(degraded || mode || context) && (
         <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1">
           {degraded && <span className="text-[11px] leading-snug text-warn">模型没连上，这一条是本地规则回答的</span>}
@@ -237,7 +237,7 @@ export function PlanCard({ plan, reasoning, mode, degraded, working, status, tit
 
       <Reasoning text={reasoning} />
 
-      <div className="mt-4 flex gap-2">
+      <div className="mt-4 flex flex-wrap gap-2 max-[360px]:[&>button]:px-2! max-[360px]:[&>button]:text-[13px]!">
         <Button variant="accent" className="flex-1 whitespace-nowrap px-3" onClick={confirm} loading={phase === "saving"} disabled={!chosenCount}>
           确认，加入 {chosenCount} 项
         </Button>

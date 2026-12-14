@@ -360,3 +360,52 @@ export function detectRange(text: string, today: string): DateRange {
   const r = monthRange(today, 0);
   return { from: r.start, to: today, label: `${parseDateKey(today).getMonth() + 1} 月 1 日到现在` };
 }
+
+// ───────────── 找记录 ─────────────
+
+/** 这句话是让助手翻过去的记录：“找一下看牙的记录”“上次去看牙是什么时候”“我有没有记过牙医”“查一下跑步” */
+const SEARCH_CUE_RE =
+  /(?:找找|找|搜|翻|寻)(?:一|些)?(?:下|一下|出|到|过)|搜索|搜搜|查找|翻查|翻翻|查(?:一|些)?(?:下|一下)|[上里的]记录|(?:上次|上一次|最近一次|哪次|哪一次)[^，。]{0,16}(?:什么时候|哪天|哪一天|是几号|几号)|(?:有没有|是不是|是否|记没记)[^，。]{0,12}(?:过|记过|写过|记下)/;
+/** 明显是在安排事情时不算找记录：“帮我安排一下，先查一下资料再写周报” */
+const ARRANGE_RE = /排一?下|排进|排满|安排|规划|提醒我|待办/;
+
+export function isSearchQuery(text: string): boolean {
+  return !ARRANGE_RE.test(text) && SEARCH_CUE_RE.test(text);
+}
+
+/** “帮我找一下”“上次”“是什么时候”这类说法，找的时候去掉 */
+const SEARCH_FILLER_RE =
+  /帮我|给我|麻烦你?|请你?|我想知道|想知道|我想|我要|能不能|可不可以|能否|可以帮我|(?:找找|找|搜|翻|寻)(?:一|些)?(?:下|一下|出|到|过)?|搜索|搜搜|查找|翻查|翻翻|查(?:一|些)?(?:下|一下)?|有关|相关|关于|和|的?记录|记录|有没有|是不是|是否|记没记|记过|写过|记下|过|上次|上一次|最近一次|哪次|哪一次|什么时候|哪一天|哪天|是几号|几号|是什么|时候|我的|我|里面|当中|的|了|呢|吗|吧|啊|呀|哈|是|在|去/g;
+
+/** 从这句话里取出要找的那件事：“上次去看牙是什么时候”→“看牙”。取不出时返回空字符串 */
+export function searchKeyword(text: string): string {
+  let rest = text;
+  for (let round = 0; round < 4; round += 1) {
+    const next = rest.replace(SEARCH_FILLER_RE, " ");
+    if (next === rest) break;
+    rest = next;
+  }
+  return rest
+    .replace(/(?:^|\s)(?:的)?事[儿]?(?=\s|$)/g, " ")
+    .replace(/[\s，。,.；;！!？?、]+/g, " ")
+    .trim()
+    .slice(0, 30);
+}
+
+// ───────────── 目标 ─────────────
+
+/** 要把一个目标拆成几步的说法：“帮我拆成步骤”“分成四个阶段”“这个目标怎么拆” */
+export function isGoalPlanQuery(text: string): boolean {
+  // “先别拆”“不用拆”是在说不要拆
+  if (/^(?:我们|我|还是|先)?(?:不|别|不用|不必)(?:要)?拆/.test(text)) return false;
+  if (/分成?[几数多两二三四五六七八九十\d]+\s*个?(?:步|阶段|部分)|分步骤|分阶段|里程碑/.test(text)) return true;
+  // 光一个“拆”字可能是“拆装”“拆机”：得是“拆成”“拆一下”“帮我拆”“拆五步”这类说法才算
+  if (/拆(?:成|解|分|作|为|一下)|(?:帮我|请|把|将|能不能|可以)[^，。]{0,8}拆|拆[^，。]{0,6}(?:步|阶段|里程碑)/.test(text)) return true;
+  // “塑料怎么分解”是在问问题，得有请人帮忙的意思才算
+  return /分解/.test(text) && /帮我|请|能不能|可以|给我|一下/.test(text);
+}
+
+/** 问目标做到了哪一步，或者自己有哪些目标 */
+export function isGoalProgressQuery(text: string): boolean {
+  return /目标[^，。]{0,10}(?:进展|进度|做到哪|做到了哪|完成了?多少|完成(?:了)?吗|达成了?吗|怎么样|如何|还剩|到哪一步)|(?:我有|都有)(?:什么|哪些|啥)目标|目标(?:实现|达成|完成)得/.test(text);
+}

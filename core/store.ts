@@ -19,6 +19,8 @@ export interface Table<T extends { id: string }> {
 export interface KeyValue {
   get(key: string): Promise<unknown>;
   set(key: string, value: unknown): Promise<void>;
+  delete(key: string): Promise<void>;
+  clear(): Promise<void>;
 }
 
 export interface Store {
@@ -71,7 +73,9 @@ export function createMemoryStore(): Store {
 
   const bind = (current: () => typeof state, run: Run): Omit<Store, "atomicWrite"> => ({
     kv: {
+      clear: () => run(() => current().kv.clear()),
       get: (key) => run(() => current().kv.get(key)),
+      delete: (key) => run(() => { current().kv.delete(key); }),
       set: (key, value) => run(() => {
         current().kv.set(key, value);
       }),

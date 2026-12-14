@@ -14,7 +14,7 @@ export const MEMORY_KEEP = 60;
 export const MEMORY_PROMPT = 12;
 
 /** 比较两句话是不是同一件事：去掉空白和标点再比 */
-const normMemory = (text: string) => text.replace(/[\s，。,.；;！!？?、:：“”"‘’'（）()《》]/g, "").toLowerCase();
+export const normMemory = (text: string) => text.replace(/[\s，。,.；;！!？?、:：“”"‘’'（）()《》]/g, "").toLowerCase();
 export const sameMemory = (a: string, b: string) => normMemory(a) === normMemory(b);
 
 /** limit：最多要几条（最近提到过的优先） */
@@ -72,6 +72,12 @@ export async function forgetMemory(store: Store, id: string): Promise<void> {
 
 export async function forgetAllMemories(store: Store): Promise<void> {
   await store.kv.set(KEY, null);
+}
+
+/** 记忆这一刻的样子。一次对话前后各看一眼，变了才通知界面重新读 */
+export async function memoriesStamp(store: Store): Promise<string> {
+  const raw = await store.kv.get(KEY);
+  return Array.isArray(raw) ? raw.map((m) => `${m?.id}:${m?.updatedAt}`).join("|") : "";
 }
 
 /** 导入备份时合并记忆：按编号合并，改得晚的留下；replace 时整体换成备份里的。返回写进去几条 */

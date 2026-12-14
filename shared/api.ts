@@ -16,6 +16,7 @@ import type {
   VisionWorkout,
 } from "./schemas";
 import type { Category, MemoryKind, HealthRecordInput } from "./schemas";
+import type { DiaryEntry } from "./diary";
 import type { HabitLog } from "./habits";
 
 /** demo 本机规则，live 云端接口，device 本机文字模型 */
@@ -209,6 +210,7 @@ export interface ExportBundle {
   events: EventItem[];
   records: HealthRecord[];
   habits: HabitLog[];
+  diary: DiaryEntry[];
   transactions: Transaction[];
   inbox: InboxItem[];
   reviews: Review[];
@@ -220,7 +222,7 @@ export interface ExportBundle {
   memories: MemoryItem[];
 }
 
-export const BACKUP_GROUPS = ["events", "records", "habits", "transactions", "inbox", "reviews", "chat", "memories", "settings"] as const;
+export const BACKUP_GROUPS = ["events", "records", "habits", "diary", "transactions", "inbox", "reviews", "chat", "memories", "settings"] as const;
 export type BackupGroup = (typeof BACKUP_GROUPS)[number];
 
 export interface SelectiveExportBundle {
@@ -240,6 +242,7 @@ export interface ImportPreview {
   events: number;
   records: number;
   habits: number;
+  diary: number;
   transactions: number;
   inbox: number;
   reviews: number;
@@ -259,6 +262,7 @@ export interface ImportSummary {
   events: number;
   records: number;
   habits: number;
+  diary: number;
   transactions: number;
   inbox: number;
   reviews: number;
@@ -269,4 +273,115 @@ export interface ImportSummary {
 export interface DayDetail extends DayBundle {
   progress: ProgressSummary;
   workouts: VisionWorkout[];
+}
+
+// ───────────── 回忆：搜索和时间线 ─────────────
+
+export type SearchKind = "event" | "transaction" | "review" | "diary";
+
+/** 搜索结果里的一条记录 */
+export interface SearchHit {
+  kind: SearchKind;
+  id: string;
+  date: string;
+  /** 标题或备注 */
+  title: string;
+  /** 命中处前后的一小段 */
+  snippet: string;
+  status?: EventItem["status"];
+  /** 只有日记才有：分组、正文长度，和打开它要用的版本号 */
+  group?: string;
+  length?: number;
+  revision?: string;
+}
+
+export interface SearchResult {
+  /** 实际拿来搜的几个词 */
+  terms: string[];
+  hits: SearchHit[];
+  /** 每类各找到多少条（截断之前） */
+  counts: Record<SearchKind, number>;
+  /** 日记有没有参加 */
+  diary: boolean;
+}
+
+export type TimelineKind = "event" | "transaction" | "diary" | "habit";
+
+/** 某一天记下的一件事 */
+export interface TimelineEntry {
+  kind: TimelineKind;
+  id: string;
+  date: string;
+  title: string;
+  /** 一行补充：时间、状态、金额或分组 */
+  detail: string;
+  status?: EventItem["status"];
+  category?: string;
+  /** 只有日记才有：打开它要用的版本号 */
+  revision?: string;
+}
+
+export interface TimelineDay {
+  date: string;
+  entries: TimelineEntry[];
+  /** 这一天写过的总结的综合分；没写过时为 null */
+  score: number | null;
+  /** 往年的同一个月、同一天：有记录的最近三年 */
+  yearsAgo: Array<{ date: string; entries: TimelineEntry[] }>;
+}
+
+// ───────────── 周报、月报 ─────────────
+
+export type ReportKind = "week" | "month";
+
+/** 一类事在这段时间里的完成情况 */
+export interface ReportCategory {
+  category: string;
+  total: number;
+  done: number;
+  /** 完成了的时长，分钟 */
+  minutes: number;
+}
+
+export interface ReportHabit {
+  title: string;
+  /** 这段时间里打了卡的天数 */
+  done: number;
+  /** 这段时间一共几天（到今天为止） */
+  days: number;
+  /** 上一期打了卡的天数 */
+  previous: number;
+}
+
+/** 一个目标走到了哪一步。步骤是日程里备注写着“目标：…”的那些事 */
+export interface ReportGoal {
+  title: string;
+  total: number;
+  done: number;
+  /** 还没做的步骤里最近的一条 */
+  next: { date: string; title: string; /** 这一步的日子已经过了 */ overdue?: boolean } | null;
+}
+
+export interface PeriodReport {
+  kind: ReportKind;
+  /** 实际统计的范围；to 不晚于今天 */
+  from: string;
+  to: string;
+  label: string;
+  /** 上一期：完整的七天或一个自然月 */
+  previous: { from: string; to: string; label: string };
+  /** 有过记录的天数 */
+  activeDays: number;
+  events: { total: number; done: number; percent: number | null; /** 完成了的时长，分钟 */ minutes: number; previousPercent: number | null; byCategory: ReportCategory[] };
+  habits: ReportHabit[];
+  ledger: { expenseCents: number; incomeCents: number; count: number; /** 有账目的天数 */ recordDays: number; byCategory: LedgerCategoryTotal[]; /** 上一期的日均支出；上一期没有账目时为 null */ previousDailyCents: number | null };
+  health: { /** 有身体数据的天数 */ days: number; avgSteps: number | null; avgSleepHours: number | null; workoutMinutes: number; previousAvgSleepHours: number | null };
+  reviews: { count: number; avgScore: number | null; best: { date: string; score: number } | null };
+  /** 这段时间写了几篇日记（只数目录，不读正文） */
+  diaryCount: number;
+  /** 完成次数最多的几件事 */
+  topDone: Array<{ title: string; count: number }>;
+  goals: ReportGoal[];
+  /** 由规则从数据里挑出来的几句要点。没有的数据不提 */
+  notes: string[];
 }

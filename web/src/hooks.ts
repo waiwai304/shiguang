@@ -1,7 +1,7 @@
 // 数据读写都走这里：查询带自动刷新；写操作完成后由 main.tsx 里的监听统一让查询失效。
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
-import type { BootstrapResponse, DayDetail, EventItem, MemoryInput, PlanDraft, ProposedAction, PublicSettings, SettingsUpdate, TransactionInput } from "./shared";
+import type { BootstrapResponse, DayDetail, EventItem, MemoryInput, PlanDraft, ProposedAction, PublicSettings, ReportKind, SettingsUpdate, TransactionInput } from "./shared";
 
 export const keys = {
   bootstrap: ["bootstrap"],
@@ -51,6 +51,23 @@ export function useReviews(days: number) {
 
 export function useLedger(from: string, to: string, months = 6) {
   return useQuery({ queryKey: keys.ledger(from, to, months), queryFn: () => api.ledger(from, to, months) });
+}
+
+// ───────────── 回忆 ─────────────
+
+/** 在本机的日程、账目和总结里找关键词；withDiary 为真时连日记一起找 */
+export function useSearch(query: string, withDiary: boolean) {
+  return useQuery({ queryKey: ["search", query, withDiary], queryFn: () => api.search(query, { diary: withDiary }), enabled: query.length > 0 });
+}
+
+/** 某一天记下的东西，和往年的同一天 */
+export function useTimeline(date: string) {
+  return useQuery({ queryKey: ["timeline", date], queryFn: () => api.timeline(date) });
+}
+
+/** 周报或月报：anchor 所在的那一周或那一个月 */
+export function useReport(kind: ReportKind, anchor: string) {
+  return useQuery({ queryKey: ["report", kind, anchor], queryFn: () => api.report(kind, anchor) });
 }
 
 // ───────────── 行程 ─────────────
@@ -103,7 +120,7 @@ export function useDeleteRecord() {
 // ───────────── 通知收件箱 ─────────────
 
 export function useIngestNotification() {
-  return useMutation({ mutationFn: (body: { title: string; text: string; sourceApp?: string }) => api.ingestNotification(body) });
+  return useMutation({ mutationFn: (body: { title: string; text: string }) => api.ingestNotification(body) });
 }
 
 /** 确认后返回建好的行程；忽略返回 null */

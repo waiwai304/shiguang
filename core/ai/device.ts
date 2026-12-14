@@ -1,7 +1,10 @@
 import type { AiProbeTarget, AiTestResponse } from "../../shared/api";
 import type { ChatTurn, Settings } from "../../shared/schemas";
+import { extractJsonObject } from "../../shared/schemas";
+import { diffDays } from "../../shared/dates";
 import { activePersona } from "../../shared/personas";
 import type { Insight } from "../insight";
+import type { GoalRequest } from "../goal";
 
 export const DEVICE_MODEL = "Qwen3 0.6B";
 export interface DeviceRequest {
@@ -39,6 +42,33 @@ export async function testDeviceModel(target?: AiProbeTarget): Promise<AiTestRes
 
 const bytes = (text: string) => new TextEncoder().encode(text).length;
 const short = (text: string, size: number) => Array.from(text).slice(0, size).join("");
+
+/**
+ * 让本机模型把一个目标拆成几步。它算不来日历，所以只要“第几天做”；
+ * 日期由应用核对、裁到期限以内（coerceGoalSteps），拆不出能用的步骤时会抛错
+ */
+export async function deviceGoalSteps(request: GoalRequest, today: string, settings: Settings): Promise<unknown> {
+  const days = Math.max(1, diffDays(today, request.deadline));
+  const prompt = [
+    `今天是 ${today}。把下面的目标拆成 4 到 6 步，由易到难，每一步写一个当天能做到的动作，和它在第几天做（从今天算起，0 到 ${days} 之间的整数）。`,
+    `目标：${request.goal}`,
+    `只输出一行 JSON，不要解释：{"steps":[{"title":"第一步要做的事","days":0},{"title":"第二步要做的事","days":${Math.round(days / 2)}}]}`,
+  ].join("\n");
+  const text = await generateText({
+    prompt,
+    system: "你只输出 JSON，不输出别的内容。",
+    temperature: 0.2,
+    topP: 0.9,
+    maxTokens: Math.min(384, Math.max(256, settings.ai.maxTokens ?? 256)),
+  });
+  return extractJsonObject(text);
+}
+
+/** 仅本轮授权的数据，不能塞入普通对话的上一轮、摘要和画像。 */
+export function deviceDiaryAnswer(prompt: string, system: string, { temperature, topP, maxTokens }: Settings["ai"]) {
+  if (bytes(system) + bytes(prompt) > 4400) throw new Error("超出本机模型的长度限制，请减少篇数或缩短问题");
+  return generateText({ prompt, system, temperature: temperature ?? 0.7, topP: topP ?? 0.9, maxTokens: Math.min(512, maxTokens ?? 256) });
+}
 
 /** 优先保留本轮原话和角色卡。只放得下完整条目时才加入背景，不截断金额和时间。 */
 export async function deviceAnswer(prompt: string, settings: Settings, i: Insight, history: ChatTurn[]) {
