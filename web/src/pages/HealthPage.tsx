@@ -131,24 +131,26 @@ export function HealthPage({ section, onSectionChange }: { section: DataSection;
 
   return (
     <div className="flex flex-col gap-4">
-      <header className="flex items-start justify-between gap-3">
-        <div>
+      {/* 页头吸顶：标题、录入入口和各段的切换一直看得见 */}
+      <header className="page-head">
+        <div className="flex items-start justify-between gap-3">
           <h1 className="font-display text-[26px] font-semibold leading-tight">数据</h1>
-          <p className="mt-0.5 text-[13px] text-ink-soft">身体、习惯、日记、回顾与回忆</p>
+          {section === "health" && (
+            <div className="flex shrink-0 gap-2">
+              <button onClick={() => setEntryOpen(true)} aria-label="手动录入" className="grid size-10 place-items-center rounded-full border border-line bg-card text-ink-soft">
+                <Plus className="size-[18px]" />
+              </button>
+              {!device && <button onClick={() => askAssistant({ kind: "vision" })} aria-label="上传截图识别" className="grid size-10 place-items-center rounded-full bg-ink text-card">
+                <Camera className="size-[18px]" />
+              </button>}
+            </div>
+          )}
         </div>
-        {section === "health" && (
-          <div className="flex shrink-0 gap-2">
-            <button onClick={() => setEntryOpen(true)} aria-label="手动录入" className="grid size-10 place-items-center rounded-full border border-line bg-card text-ink-soft">
-              <Plus className="size-[18px]" />
-            </button>
-            {!device && <button onClick={() => askAssistant({ kind: "vision" })} aria-label="上传截图识别" className="grid size-10 place-items-center rounded-full bg-ink text-card">
-              <Camera className="size-[18px]" />
-            </button>}
-          </div>
-        )}
-      </header>
 
-      <Segmented label="数据页的内容" value={section} onChange={onSectionChange} options={[{ value: "health", label: "身体数据" }, { value: "habits", label: "习惯打卡" }, { value: "diary", label: "日记" }, { value: "review", label: "每日回顾" }, { value: "report", label: "周报" }, { value: "recall", label: "回忆" }]} />
+        <div className="mt-3">
+          <Segmented label="数据页的内容" value={section} onChange={onSectionChange} options={[{ value: "health", label: "身体数据" }, { value: "habits", label: "习惯打卡" }, { value: "diary", label: "日记" }, { value: "review", label: "每日回顾" }, { value: "report", label: "周报" }, { value: "recall", label: "回忆" }]} />
+        </div>
+      </header>
 
       {section === "diary" ? (
         <DiarySection today={today} />

@@ -3,7 +3,7 @@ import { useState } from "react";
 import { BellRing } from "lucide-react";
 import { CATEGORY_META, toMinutes, type Category, type EventItem } from "../shared";
 import { useDeleteEvent, useToggleEvent, useUpdateEvent } from "../hooks";
-import { toast, Button, Field, Sheet, TextArea, TextInput, Toggle, useConfirm } from "./ui";
+import { toast, Button, Field, Hint, Sheet, TextArea, TextInput, Toggle, useConfirm } from "./ui";
 import { demoReminder } from "../reminders";
 
 const timeControl = "h-11 w-full rounded-[12px] border border-line bg-paper px-3 text-[15px] text-ink outline-none focus:border-ink/40";
@@ -115,9 +115,9 @@ function EditorBody({ event, onClose }: { event: EventItem; onClose: () => void 
       </div>
 
       <div className="flex items-center justify-between gap-4">
-        <div>
-          <div className="text-[15px] font-medium">不限时间</div>
-          <div className="mt-0.5 text-[12px] leading-snug text-ink-faint">{untimed ? "不设钟点，也不提醒；没做完会一直留到后面的日子" : "按下面的时间和提前量提醒"}</div>
+        <div className="flex items-center gap-1.5 text-[15px] font-medium">
+          不限时间
+          <Hint text={untimed ? "不设钟点，也不提醒；没做完会一直留到后面的日子" : "按下面的时间和提前量提醒"} />
         </div>
         <Toggle checked={untimed} onChange={setUntimed} label="不限时间" />
       </div>
@@ -133,7 +133,7 @@ function EditorBody({ event, onClose }: { event: EventItem; onClose: () => void 
             </Field>
             <Field label="提前提醒">
               <div className="flex h-11 items-center gap-1.5 rounded-[12px] border border-line bg-paper px-3">
-                <input type="number" min={0} max={240} value={remind} onChange={(e) => setRemind(e.target.value)} className="w-full bg-transparent text-[15px] outline-none" />
+                <input type="number" min={0} max={240} aria-label="提前提醒" value={remind} onChange={(e) => setRemind(e.target.value)} className="w-full bg-transparent text-[15px] outline-none" />
                 <span className="shrink-0 text-[12px] text-ink-faint">分钟</span>
               </div>
             </Field>

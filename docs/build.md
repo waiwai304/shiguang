@@ -31,9 +31,13 @@ npm run apk       # 检查 → 构建 → 同步 → 编译签名 → 核对 →
 | `npm run walkthrough:native` | 把 Capacitor 的原生桥换成假的，走一遍“装成应用后才有”的流程，输出到 `demo-shots/native/` |
 | `npm run icons` | 换了 `assets/icon.png` 之后，重新生成安卓、网页和 iOS 的图标与启动图 |
 | `npm run shots` | 重新生成 README 用的截图，输出到 `docs/images/` |
+| `npm run promo:shots` | 重新生成推广页用的应用界面，输出到 `promo/images/app/` |
+| `npm run promo:posters` | 重新生成推广图和分享封面，输出到 `promo/images/` |
 | `npm run model` | 下载离线语音识别的模型 |
 | `npm run android:sync` | 构建，并同步进安卓工程 |
 | `npm run apk` | 打安卓安装包（64 位、32 位各一个） |
+
+**拾光套餐的地址**默认指向 `api.ianit.top`（购买页、开通接口、模型转发），见 `shared/plan.ts`。要在别的环境联调，在项目根目录建 `.env.local` 写 `VITE_PLAN_API_BASE`、`VITE_PLAN_BUY_URL`、`VITE_PLAN_MODEL_BASE` 覆盖，再 `npm run build`。站点那一侧的协议也写在 `shared/plan.ts` 的注释里。
 
 两套走查都要先构建，并另开一个终端运行 `npm run preview`。`walkthrough:native` 只能说明页面这一侧调用的时机和参数是对的，代替不了真机；Android 原生行为需要在设备上验证。
 
@@ -89,29 +93,28 @@ npm run apk       # 检查 → 构建 → 同步 → 编译签名 → 核对 →
 
 ## 签名
 
-`android/keystore/` 里有两样东西，**都不会进仓库**：
+`android/keystore/` 里有发布用的密钥和密码，**都不会进仓库**：
 
-- `shiguang-release.jks`：签名用的密钥
-- `keystore.properties`：密钥的位置和密码
+- `shiguang-release-2.jks`：1.5.0 起发布用的密钥（2026-12-18 换的，原因见 `docs/faq.md` 的“换了证书或包名”一节；有效期 30 年，证书信息规范填写）
+- `shiguang-release.jks`：1.4.1 及更早版本的旧密钥，只用来重打旧版本的包，不要再用它签新版本
+- `keystore.properties`：现在指向哪一把密钥、密码是什么（打包脚本和 `android/app/build.gradle` 读的就是这份）
 
-**请把整个目录另行备份。** 以后打的包要用同一个密钥签名，才能直接覆盖安装、保留数据。密钥丢了就只能卸载重装，手机上的数据也会没。没有这两个文件时，`gradlew assembleRelease` 打出来的是未签名的包，手机装不上，`npm run apk` 也会在核对签名那一步停下。
+**请把整个目录另行备份。** 以后打的包要用同一把密钥签名，才能直接覆盖安装、保留数据。1.5.0 之前装的老版本和 1.5.0 不是同一张证书，升级要先卸载旧版（先导出备份）。密钥丢了就只能卸载重装。没有这两个文件时，`gradlew assembleRelease` 打出来的是未签名的包，手机装不上，`npm run apk` 也会在核对签名那一步停下。
 
-第一次自己打包，先生成一把密钥：
+自己重新生成一把密钥（放到别的文件名，别覆盖现有的）：
 
 ```bash
-keytool -genkeypair -keystore android/keystore/shiguang-release.jks -alias shiguang -keyalg RSA -keysize 2048 -validity 10950
+keytool -genkeypair -keystore android/keystore/shiguang-release-N.jks -alias shiguang -keyalg RSA -keysize 2048 -validity 10950 -dname "CN=Shiguang Assistant, OU=Shiguang, O=Shiguang, C=CN"
 ```
 
 再在 `android/keystore/keystore.properties` 里写上四项，路径相对于 `android/` 目录：
 
 ```properties
-storeFile=keystore/shiguang-release.jks
+storeFile=keystore/shiguang-release-N.jks
 storePassword=<密钥库的密码>
 keyAlias=shiguang
 keyPassword=<这把密钥的密码>
 ```
-
-用别的密钥签的包不能覆盖安装别人打的包；换密钥之前先导出备份。
 
 ## iOS 工程
 

@@ -1,8 +1,9 @@
 // 应用外壳：底部导航、主题、到点横幅、返回键的处理；另外把今天的行程交给提醒调度器。
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Activity, Settings as SettingsIcon, Sparkles, Sunrise, Wallet } from "lucide-react";
+import { api } from "./api";
 import { useBootstrap, useDay } from "./hooks";
-import { minimizeApp, onSharedText, setSystemBarsStyle, takeSharedText } from "./native";
+import { minimizeApp, onSharedText, setSystemBarsStyle, takeSharedText, watchSafeInsets } from "./native";
 import { onReminder, syncReminders, type FiredReminder } from "./reminders";
 import { applyTheme } from "./theme";
 import { Button, ToastHost } from "./components/ui";
@@ -183,14 +184,19 @@ export function App() {
     return applyTheme(theme, (style) => void setSystemBarsStyle(style));
   }, [theme]);
 
+  // 状态栏和手势条的真实高度（应用是 edge-to-edge 的，一部分机型的 WebView 里 env() 是 0）：开应用问一次，转屏幕再问
+  useEffect(() => {
+    void watchSafeInsets();
+  }, []);
+
   // 应用的返回键：先关掉最上面的弹层，再回到今天页，最后才退到后台
   const tabRef = useRef(tab);
   tabRef.current = tab;
   useEffect(() => {
     const onBack = () => {
-      if (document.querySelector('[role="dialog"]')) {
-        // 弹层都监听了 Escape，借用它来关
-        window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+      // 点开的说明和弹层都监听了 Escape，借用它来关：说明开着时先收起说明（它会先把这一下用掉，弹层不跟着关）
+      if (document.querySelector('[role="tooltip"], [role="dialog"]')) {
+        document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
         return;
       }
       if (tabRef.current === "settings" && settingsModule) setSettingsModule(null);
@@ -221,6 +227,24 @@ export function App() {
     if (todayEvents) syncReminders(todayEvents, remindersOn);
   }, [todayEvents, remindersOn]);
 
+  // 云端备份开了“每天自动备份”：应用打开、或者从后台回来时，到了时间就备份一次。
+  // 失败不打扰，原因记在设置页里；没到时间、没开、正在做，都会立刻返回
+  const cloudAuto = bootstrap.data?.cloud.auto ?? false;
+  useEffect(() => {
+    if (!cloudAuto) return;
+    const tryBackup = () => void api.autoCloudBackup().catch(() => undefined);
+    const onVisible = () => {
+      if (document.visibilityState === "visible") tryBackup();
+    };
+    // 先让页面画出来，过一会儿再备份
+    const timer = window.setTimeout(tryBackup, 8000);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [cloudAuto]);
+
   if (bootstrap.isPending) return <LoadingScreen />;
   if (bootstrap.isError) return <StorageError message={bootstrap.error instanceof Error ? bootstrap.error.message : String(bootstrap.error)} />;
 
@@ -229,11 +253,11 @@ export function App() {
     <NavContext.Provider value={nav}>
       <div className="app-shell flex min-h-dvh flex-col">
         {/* AI 助手一直挂着（切走再回来，对话还在），不显示时整块藏起来，重新显示时入场动画会重播 */}
-        <main className={`stagger flex-col px-5 pt-6 pb-2 ${showAssistant ? "flex flex-1" : "hidden"}`}>
+        <main className={`stagger page-scroll flex-col px-5 pb-2 ${showAssistant ? "flex flex-1" : "hidden"}`}>
           <AssistantPage active={showAssistant} intent={intent} onIntentHandled={() => setIntent(null)} />
         </main>
         {!showAssistant && (
-          <main key={tab} className="stagger flex-1 px-5 pt-6 pb-4">
+          <main key={tab} className="stagger page-scroll flex-1 px-5 pb-4">
             {tab === "today" && <TodayPage />}
             {tab === "ledger" && <LedgerPage />}
             {tab === "health" && <HealthPage section={section} onSectionChange={setSection} />}

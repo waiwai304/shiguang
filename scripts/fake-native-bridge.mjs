@@ -39,8 +39,20 @@ export function installFakeBridge() {
     systemSeq: 0,
     // 模型接口每来一个请求就取走一条作为回复，只剩最后一条时反复用它
     chatScript: [{ content: "正常" }],
+    /** 本机模型也是这样：每来一个请求取走一条作为回复；空着时回 generate 里那两句固定的话 */
+    localScript: [],
     /** 应用是被“分享到拾光”打开时，启动意图里带着的那段文字；null 表示不是 */
     sharedText: null,
+    // 套餐：打开这个开关后，activate/validate/chat 三个入口都由这个假桥自己应答（不联网），签名照真的验一遍。
+    // 走查里用它确认“设备号 + 签名”有没有真的带上、对不对
+    planFake: false,
+    planLimit: 200,
+    planUsed: 0,
+    plan429: false,
+    /** 每次调套餐的模型接口时带的东西：凭证、设备号、随机数、签名、验过没有 */
+    planCalls: [],
+    /** 激活时发出去的请求体（卡密、设备号、公钥） */
+    planActivate: null,
   };
   let seq = 0;
 
@@ -65,6 +77,41 @@ export function installFakeBridge() {
     totalBytes: 343490560, receivedBytes: flags.modelInstalled ? 343490560 : 0,
   });
   let cancelInstall;
+
+  /* 套餐的设备密钥：真的那套在系统密钥库里（PlanKeyPlugin.java），这里用 WebCrypto 在页面里生成一对；
+   * 签名和验签都是真的，走查据此确认“请求上的签名对得上发出去的内容” */
+  let planPair = null;
+  const planKeys = () => (planPair ??= crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, ["sign", "verify"]));
+  const b64 = (bytes) => {
+    let text = "";
+    for (const byte of bytes) text += String.fromCharCode(byte);
+    return btoa(text);
+  };
+  const derToRaw = (bytes) => {
+    const halves = [];
+    let at = 2;
+    for (let i = 0; i < 2; i += 1) {
+      const length = bytes[at + 1];
+      const value = Array.from(bytes.subarray(at + 2, at + 2 + length));
+      at += 2 + length;
+      while (value.length > 32 && value[0] === 0) value.shift();
+      halves.push(new Uint8Array(32).fill(0).map((zero, index) => value[value.length - 32 + index] ?? zero));
+    }
+    return new Uint8Array([...halves[0], ...halves[1]]);
+  };
+  const sha256Hex = async (text) => {
+    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));
+    return Array.from(digest).map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  };
+  const planReply = () => {
+    const message = flags.chatScript.length > 1 ? flags.chatScript.shift() : flags.chatScript[0];
+    return completion(message, "shiguang-chat");
+  };
+  const planQuota = () => ({
+    "X-Plan-Limit": String(flags.planLimit),
+    "X-Plan-Used": String(flags.planUsed),
+    "X-Plan-Remaining": String(Math.max(0, flags.planLimit - flags.planUsed)),
+  });
   const stubs = {
     LocalModel: {
       status: modelStatus,
@@ -84,6 +131,7 @@ export function installFakeBridge() {
       generate: (o) => {
         if (!flags.modelInstalled || flags.modelFail) throw new Error("本机可用内存不足");
         if (!o.prompt) throw new Error("缺少提示词");
+        if (flags.localScript.length) return { text: flags.localScript.length > 1 ? flags.localScript.shift() : flags.localScript[0] };
         return { text: o.system ? "可以在窗边坐一会儿。" : "本机问候成功" };
       },
       deleteModel: () => { flags.modelInstalled = false; return modelStatus(); },
@@ -113,14 +161,107 @@ export function installFakeBridge() {
       openAppNotificationSettings: () => ({ opened: true }),
       power: () => ({ ignoring: flags.ignoring }),
       openBatterySettings: () => ((flags.ignoring = true), { opened: true }),
+      // 状态栏和手势条的真实高度：页面顶上要让出状态栏的空（假手机像一台 24px 状态栏、12px 手势条的机器）
+      safeInsets: () => ({ top: 24, bottom: 12 }),
     },
     CapacitorHttp: {
       request: async (o) => {
-        if (!/\/chat\/completions$/.test(String(o.url))) throw new Error(`unexpected url ${o.url}`);
-        const body = JSON.parse(o.data);
+        const url = String(o.url);
+        const requestHeaders = o.headers ?? {};
+        // 套餐（假服务）：激活、换新凭证、调模型。签名照真的验一遍
+        if (flags.planFake && /\/api\/plan\/activate\.php$/.test(url)) {
+          const body = JSON.parse(o.data);
+          const pair = await planKeys();
+          const publicKey = b64(new Uint8Array(await crypto.subtle.exportKey("spki", pair.publicKey)));
+          flags.planActivate = body;
+          if (body.publicKey !== publicKey) return { status: 409, data: { ok: false, message: "这台设备的密钥对不上" } };
+          return {
+            status: 200,
+            data: {
+              ok: true, token: "tk_fake_access", refresh: "rf_fake_refresh",
+              tokenExpiresAt: new Date(Date.now() + 3600_000).toISOString(),
+              expiresAt: new Date(Date.now() + 30 * 86_400_000).toISOString(),
+              baseUrl: "https://api.ianit.top/api/llm/chat/completions.php",
+              textModel: "shiguang-chat", visionModel: "shiguang-vision",
+              dailyLimit: flags.planLimit, usedToday: flags.planUsed,
+            },
+          };
+        }
+        if (flags.planFake && /\/api\/plan\/validate\.php$/.test(url)) {
+          return {
+            status: 200,
+            data: {
+              ok: true, token: "tk_fake_access_2", refresh: "rf_fake_refresh_2",
+              tokenExpiresAt: new Date(Date.now() + 3600_000).toISOString(),
+              expiresAt: new Date(Date.now() + 30 * 86_400_000).toISOString(),
+              baseUrl: "https://api.ianit.top/api/llm/chat/completions.php",
+              textModel: "shiguang-chat", visionModel: "shiguang-vision",
+              dailyLimit: flags.planLimit, usedToday: flags.planUsed,
+            },
+          };
+        }
+        if (flags.planFake && /\/api\/llm\/chat\/completions\.php$/.test(url)) {
+          const signed = `POST\n${new URL(url).pathname}\n${requestHeaders["X-Plan-Timestamp"]}\n${requestHeaders["X-Plan-Nonce"]}\n${await sha256Hex(o.data)}`;
+          const pair = await planKeys();
+          let ok = false;
+          try {
+            const signature = derToRaw(Uint8Array.from(atob(String(requestHeaders["X-Plan-Signature"] ?? "")), (char) => char.charCodeAt(0)));
+            ok = await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, pair.publicKey, signature, new TextEncoder().encode(signed));
+          } catch {
+            ok = false;
+          }
+          flags.planCalls.push({
+            auth: String(requestHeaders.Authorization ?? ""),
+            device: String(requestHeaders["X-Plan-Device"] ?? ""),
+            nonce: String(requestHeaders["X-Plan-Nonce"] ?? ""),
+            signature: String(requestHeaders["X-Plan-Signature"] ?? ""),
+            ok,
+          });
+          if (!ok) return { status: 401, data: { ok: false, message: "签名不对", code: "signature" } };
+          if (flags.plan429) {
+            return {
+              status: 429,
+              data: { ok: false, message: "今天的 " + flags.planLimit + " 次已经用完了，北京时间 0 点恢复", code: "limit", limit: flags.planLimit, used: flags.planUsed, retryAfter: 3600 },
+              headers: { ...planQuota(), "X-Plan-Remaining": "0", "Retry-After": "3600" },
+            };
+          }
+          flags.planUsed += 1;
+          return { ...planReply(), headers: planQuota() };
+        }
+        // 套餐服务和云端备份的 JSON 请求：交给真正的网络，和原生通道一样返回 { status, data }
+        // （密文的上传和下载是二进制，页面用自己的 fetch 发，不经过这里）
+        if (/\/(activate|validate)\.php$|\/api\/backup\/(bind|list|commit|delete)\.php$/.test(url)) {
+          const headers = Object.fromEntries(Object.entries(requestHeaders).map(([name, value]) => [name, String(value)]));
+          const res = await fetch(url, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: o.data });
+          const text = await res.text();
+          let data;
+          try { data = JSON.parse(text); } catch { data = text; }
+          return { status: res.status, data };
+        }
+        if (!/\/chat\/completions$/.test(url)) throw new Error(`unexpected url ${url}`);
         if (flags.httpStatus !== 200) return { status: flags.httpStatus, data: { error: { message: "invalid api key", code: "1002" } } };
-        const message = flags.chatScript.length > 1 ? flags.chatScript.shift() : flags.chatScript[0];
-        return completion(message, body.model);
+        return planReply();
+      },
+    },
+    // 套餐的设备密钥：真的那套在系统密钥库里，这里用 WebCrypto 照着做一遍
+    PlanKey: {
+      publicKey: async () => {
+        const pair = await planKeys();
+        return { publicKey: b64(new Uint8Array(await crypto.subtle.exportKey("spki", pair.publicKey))) };
+      },
+      sign: async (options) => {
+        const pair = await planKeys();
+        const raw = new Uint8Array(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, pair.privateKey, new TextEncoder().encode(String(options.data))));
+        // 转成 DER：和 Java 那一边的 SHA256withECDSA 给的一样
+        const half = raw.length / 2;
+        const part = (start) => {
+          let bytes = Array.from(raw.subarray(start, start + half));
+          while (bytes.length > 1 && bytes[0] === 0) bytes.shift();
+          return bytes[0] & 0x80 ? [0, ...bytes] : bytes;
+        };
+        const r = part(0);
+        const s = part(half);
+        return { signature: b64(Uint8Array.from([0x30, r.length + s.length + 4, 0x02, r.length, ...r, 0x02, s.length, ...s])) };
       },
     },
     // 语音对话：录音、听写、朗读。真的那套在安卓那一侧，这里只模拟“录到了、听成了什么、读完了”

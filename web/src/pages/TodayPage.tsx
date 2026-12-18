@@ -28,7 +28,7 @@ import { EventEditor } from "../components/EventEditor";
 import { InboxSheet } from "../components/InboxSheet";
 import { StickyNote } from "../components/StickyNote";
 import { PlanCard } from "../components/AssistantCards";
-import { toast, Button, Card, CategoryTag, CheckCircle, Empty, Note, ProgressRing, SectionTitle, Sheet, Toggle } from "../components/ui";
+import { Hint, toast, Button, Card, CategoryTag, CheckCircle, Note, noteVariant, ProgressRing, SectionTitle, Sheet, Toggle } from "../components/ui";
 
 /** 每半分钟刷新一次的"现在"，用来判断哪件事是下一件 */
 function useNow(): Date {
@@ -175,52 +175,59 @@ function DailyPlanCard({ date, modelName }: { date: string; modelName: string })
 
   return (
     <>
-      <Card className="p-5" testId="daily-plan">
-        <div className="flex items-start gap-3">
-          <span className="grid size-9 shrink-0 place-items-center rounded-full bg-accent/10 text-accent">
-            <Sparkles className="size-[18px]" />
-          </span>
+      {/* 推荐写在一张便签纸上：顶上贴着胶带，右下角翘起，贴上来时带一点回弹。纸的颜色按日期挑（浅黄 / 浅蓝 / 浅绿） */}
+      <div className={`note-card animate-note-in px-4 pt-4 pb-4 ${noteVariant(`daily-${date}`)}`} data-testid="daily-plan">
+        <div className="flex items-start gap-2">
           <div className="min-w-0 flex-1">
-            <div className="font-display text-[17px] font-semibold">今天的建议</div>
-            <div className="mt-0.5 text-[12px] text-ink-faint">{rec.variant > 1 ? `第 ${rec.variant} 版 · ` : ""}{rec.aiMode === "demo" ? "按你最近的记录排的" : `${modelName} 按你最近的记录排的`}</div>
+            <div className="text-[17px] font-semibold leading-snug">今天的建议</div>
+            <div className="mt-0.5 text-[12px] text-note-soft">
+              {rec.variant > 1 ? `第 ${rec.variant} 版 · ` : ""}
+              {rec.aiMode === "demo" ? "按你最近的记录排的" : `${modelName} 按你最近的记录排的`}
+            </div>
           </div>
-          <button onClick={() => void actions.setStatus("dismissed")} aria-label="今天不用" className="-mr-1 grid size-8 place-items-center rounded-full text-ink-faint">
+          <button onClick={() => void actions.setStatus("dismissed")} aria-label="今天不用" className="-mr-1.5 -mt-1 grid size-8 place-items-center rounded-full text-note-soft">
             <X className="size-4" />
           </button>
         </div>
-        {plan.analysis && <p className="mt-3 text-[14px] leading-relaxed text-ink">{plan.analysis}</p>}
-        <ul className="mt-2.5 flex flex-col gap-2">
+        {plan.analysis && <p className="mt-3 text-[14px] leading-relaxed">{plan.analysis}</p>}
+        <ul className="mt-2.5 flex flex-col gap-2 rounded-[14px] bg-white/55 px-3 py-2.5">
           {plan.blocks.map((b) => (
             <li key={`${b.start}-${b.title}`} className="flex items-baseline gap-2.5 text-[14px]">
-              <span className="w-[42px] shrink-0 font-num text-[13px] text-ink-soft">{b.start}</span>
+              <span className="w-[42px] shrink-0 font-num text-[13px] text-note-soft">{b.start}</span>
               <span className="size-1.5 shrink-0 rounded-full" style={{ background: categoryMeta(b.category).color }} />
               <span className="min-w-0 flex-1 truncate">{b.title}</span>
-              <span className="shrink-0 text-[11px] text-ink-faint">{categoryLabel(b.category)}</span>
+              <span className="shrink-0 text-[11px] text-note-soft">{categoryLabel(b.category)}</span>
             </li>
           ))}
           {plan.todos.map((t) => (
             <li key={t.title} className="flex items-baseline gap-2.5 text-[14px]">
-              <span className="w-[42px] shrink-0 text-[12px] text-ink-soft">待办</span>
+              <span className="w-[42px] shrink-0 text-[12px] text-note-soft">待办</span>
               <span className="size-1.5 shrink-0 rounded-full" style={{ background: categoryMeta(t.category).color }} />
               <span className="min-w-0 flex-1 truncate">{t.title}</span>
-              <span className="shrink-0 text-[11px] text-ink-faint">{categoryLabel(t.category)}</span>
+              <span className="shrink-0 text-[11px] text-note-soft">{categoryLabel(t.category)}</span>
             </li>
           ))}
         </ul>
-        {rec.basedOn.length > 0 && <p className="mt-2.5 text-[11px] leading-relaxed text-ink-faint">参考了：{rec.basedOn.join("、")}。确认后才会写进日程。</p>}
-        {rec.degraded && <p className="mt-1.5 text-[11px] leading-relaxed text-warn-ink">模型这次没连上，这一版是本机规则排的。</p>}
+        {(rec.basedOn.length > 0 || rec.degraded) && (
+          <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+            {rec.basedOn.length > 0 && <span className="rounded-full bg-white/70 px-2.5 py-0.5 text-[11px] text-note-soft">参考了本机记录</span>}
+            {rec.degraded && <span className="text-[12px] text-warn-ink">模型没连上，这一版是本机规则排的</span>}
+          </div>
+        )}
         <div className="mt-3.5 flex gap-2">
           <Button variant="accent" size="sm" onClick={() => setOpen(true)}>
             看看安排
           </Button>
-          <Button variant="outline" size="sm" onClick={() => void run(actions.regenerate)} loading={busy}>
+          <Button variant="note" size="sm" onClick={() => void run(actions.regenerate)} loading={busy}>
             换一版
           </Button>
         </div>
-      </Card>
+      </div>
       <Sheet open={open} onClose={() => setOpen(false)} title="今天的建议" bare>
+        {/* 便签顶上的胶带伸在外面，留出一点余量才不会被弹层裁掉 */}
         {open && (
-          <PlanCard
+          <div className="pt-3">
+            <PlanCard
             plan={plan}
             mode={rec.aiMode}
             degraded={rec.degraded}
@@ -237,6 +244,7 @@ function DailyPlanCard({ date, modelName }: { date: string; modelName: string })
               setOpen(false);
             }}
           />
+          </div>
         )}
       </Sheet>
     </>
@@ -273,7 +281,19 @@ function ReminderSheet({ open, onClose }: { open: boolean; onClose: () => void }
       <div className="space-y-4">
         <div className="flex items-center justify-between gap-4">
           <div>
-            <div className="text-[15px] font-medium">到点提醒我</div>
+            <div className="flex items-center gap-1.5 text-[15px] font-medium">
+              到点提醒我
+              <Hint
+                about="提醒"
+                text={
+                  isNativeApp
+                    ? isIOS
+                      ? "提醒由 iPhone 的系统通知发出，不用打开应用也会准时响。到点没响的话，到 设置 → 通知 → 拾光 里确认允许通知，并关掉“专注模式”对它的拦截。"
+                      : "提醒由手机系统通知栏发出，不用打开应用，关屏也会准时响。到点没响的话，确认系统允许拾光发通知，并且电池设置里没有限制它。"
+                    : "网页只有开着的时候才能提醒。装成安卓应用后，提醒由手机系统接管，关屏、关掉应用也会准时响。"
+                }
+              />
+            </div>
             <div className="mt-0.5 text-[13px] text-ink-soft">每项开始前 {lead} 分钟提醒</div>
           </div>
           <Toggle checked={enabled} onChange={setEnabled} label="到点提醒" />
@@ -308,15 +328,7 @@ function ReminderSheet({ open, onClose }: { open: boolean; onClose: () => void }
           )}
         </div>
 
-        <Note>
-          {isNativeApp
-            ? isIOS
-              ? "提醒由 iPhone 的系统通知发出，不用打开应用也会准时响。如果到点没响，到 设置 → 通知 → 拾光 里确认允许通知，并关掉“专注模式”对它的拦截。"
-              : "提醒由手机系统通知栏发出，不用打开应用，关屏也会准时响。如果到点没响，请确认系统允许拾光发通知，并在电池设置里不要限制它。"
-            : "网页只有开着的时候才能提醒。装成安卓应用后，提醒由手机系统接管，关屏、杀掉应用也会准时响。"}
-        </Note>
-
-        <Button variant="accent" block onClick={sendTest}>
+        <Button variant="accent" block onClick={sendTest} className="mt-5">
           1 分钟后发一条测试提醒
         </Button>
       </div>
@@ -405,42 +417,45 @@ export function TodayPage() {
 
   return (
     <div className="flex flex-col gap-5 pb-3">
-      <header className="flex items-start justify-between gap-3">
-        <div>
-          <div className="text-[13px] text-ink-soft">{kicker}</div>
-          <h1 className="mt-0.5 font-display text-[32px] font-semibold leading-tight tracking-tight">
-            {titled ? label : fmtDateCN(date)}
-            {isToday && <span className="ml-2 font-num text-[18px] font-normal text-ink-faint">{date.slice(5).replace("-", " / ")}</span>}
-          </h1>
+      {/* 页头吸顶：标题、翻日和提醒设置一直看得见，滚上去的内容从页头下面淡出 */}
+      <header className="page-head">
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <div className="text-[13px] text-ink-soft">{kicker}</div>
+            <h1 className="mt-0.5 font-display text-[32px] font-semibold leading-tight tracking-tight">
+              {titled ? label : fmtDateCN(date)}
+              {isToday && <span className="ml-2 font-num text-[18px] font-normal text-ink-faint">{date.slice(5).replace("-", " / ")}</span>}
+            </h1>
+          </div>
+          <div className="flex shrink-0 items-center gap-2 pt-1">
+            {aiMode === "demo" && (
+              <button onClick={() => setTab("settings", "ai")} className="rounded-full border border-warn-line bg-warn-soft px-2.5 py-1 text-[12px] font-medium text-warn-ink">
+                演示模式
+              </button>
+            )}
+            <button onClick={() => setReminderOpen(true)} aria-label="提醒设置" className="grid size-10 place-items-center rounded-full border border-line bg-card text-ink-soft">
+              <Bell className="size-[18px]" />
+            </button>
+          </div>
         </div>
-        <div className="flex shrink-0 items-center gap-2 pt-1">
-          {aiMode === "demo" && (
-            <button onClick={() => setTab("settings", "ai")} className="rounded-full border border-warn-line bg-warn-soft px-2.5 py-1 text-[12px] font-medium text-warn-ink">
-              演示模式
+
+        {/* 前后翻日子，离开今天后右侧出现"回到今天" */}
+        <div className="mt-2 flex items-center justify-between">
+          <div className="flex gap-2">
+            <button onClick={() => setOffset(offset - 1)} aria-label="前一天" className="grid size-9 place-items-center rounded-full border border-line bg-card text-ink-soft">
+              <ChevronLeft className="size-4" />
+            </button>
+            <button onClick={() => setOffset(offset + 1)} aria-label="后一天" className="grid size-9 place-items-center rounded-full border border-line bg-card text-ink-soft">
+              <ChevronRight className="size-4" />
+            </button>
+          </div>
+          {!isToday && (
+            <button onClick={() => setOffset(0)} className="text-[13px] text-ink-soft">
+              回到今天
             </button>
           )}
-          <button onClick={() => setReminderOpen(true)} aria-label="提醒设置" className="grid size-10 place-items-center rounded-full border border-line bg-card text-ink-soft">
-            <Bell className="size-[18px]" />
-          </button>
         </div>
       </header>
-
-      {/* 前后翻日子，离开今天后右侧出现"回到今天" */}
-      <div className="flex items-center justify-between">
-        <div className="flex gap-2">
-          <button onClick={() => setOffset(offset - 1)} aria-label="前一天" className="grid size-9 place-items-center rounded-full border border-line bg-card text-ink-soft">
-            <ChevronLeft className="size-4" />
-          </button>
-          <button onClick={() => setOffset(offset + 1)} aria-label="后一天" className="grid size-9 place-items-center rounded-full border border-line bg-card text-ink-soft">
-            <ChevronRight className="size-4" />
-          </button>
-        </div>
-        {!isToday && (
-          <button onClick={() => setOffset(0)} className="text-[13px] text-ink-soft">
-            回到今天
-          </button>
-        )}
-      </div>
 
       {day.isError ? (
         <Note tone="warn">这一天的情况没有读出来：{day.error.message}</Note>
@@ -482,39 +497,25 @@ export function TodayPage() {
           {inboxPending > 0 && (
             <Card onClick={() => setInboxOpen(true)} className="flex items-center gap-3 px-4 py-3.5">
               <ClipboardList className="size-5 shrink-0 text-accent" />
-              <div className="min-w-0 flex-1">
-                <div className="text-[14px] font-medium">{inboxPending} 条通知待确认</div>
-                <div className="text-[12px] text-ink-soft">里面可能有要放进日程的事</div>
-              </div>
+              <div className="min-w-0 flex-1 text-[14px] font-medium">{inboxPending} 条通知待确认</div>
               <ChevronRight className="size-4 text-ink-faint" />
             </Card>
           )}
 
           <section>
             <SectionTitle extra={<span className="text-[12px] text-ink-faint">{all.length} 项</span>}>{isToday ? "今日安排" : "当天的安排"}</SectionTitle>
+            {/* 空着的这一天：上面「让 AI 安排」的卡片已经说过话，这里只留两个手动添加的按钮 */}
             {day.data && all.length === 0 ? (
-              <Card>
-                <Empty
-                  icon={<Sparkles />}
-                  title="这一天还是空白的"
-                  hint="跟我说说想学什么、练什么、做哪些工作，我来排时间并设好提醒；没说时间的，记成不限时间的待办。"
-                  action={
-                    <Button variant="ink" onClick={() => askAssistant({ kind: "plan", date })}>
-                      用几句话安排
-                    </Button>
-                  }
-                />
-                <div className="grid grid-cols-2 gap-2 px-5 pb-5">
-                  <Button variant="outline" onClick={addManual} disabled={createEvent.isPending}>
-                    <AlarmClock className="size-4" />
-                    添加提醒
-                  </Button>
-                  <Button variant="outline" onClick={addTodo} disabled={createEvent.isPending}>
-                    <Plus className="size-4" />
-                    添加待办
-                  </Button>
-                </div>
-              </Card>
+              <div className="grid grid-cols-2 gap-2">
+                <Button variant="outline" onClick={addManual} disabled={createEvent.isPending}>
+                  <AlarmClock className="size-4" />
+                  添加提醒
+                </Button>
+                <Button variant="outline" onClick={addTodo} disabled={createEvent.isPending}>
+                  <Plus className="size-4" />
+                  添加待办
+                </Button>
+              </div>
             ) : (
               <div className="flex flex-col gap-3">
                 {timed.length > 0 && (
@@ -530,12 +531,9 @@ export function TodayPage() {
                 <Card className="px-4">
                   {todos.length > 0 && (
                     <>
-                      <div className="flex items-baseline justify-between gap-3 border-b border-line/70 py-3">
-                        <div>
-                          <span className="font-display text-[16px] font-semibold tracking-wide">待办</span>
-                          <span className="ml-2 text-[12px] text-ink-faint">不限时间 · 不提醒</span>
-                        </div>
-                        <span className="shrink-0 text-[12px] text-ink-faint">点一下写备注</span>
+                      <div className="flex items-center justify-between gap-3 border-b border-line/70 py-3">
+                        <span className="font-display text-[16px] font-semibold tracking-wide">待办</span>
+                        <span className="shrink-0 text-[12px] text-ink-faint">{todos.length} 项</span>
                       </div>
                       <div className="divide-y divide-line/70">
                         {todos.map((event) => (
@@ -564,7 +562,7 @@ export function TodayPage() {
               <BookOpen className="size-6 shrink-0 text-ink-soft" />
               <div className="min-w-0 flex-1">
                 <div className="font-display text-[16px] font-semibold">{day.data?.review ? "今天的总结已经写好" : "今晚给自己写一份总结"}</div>
-                <div className="mt-0.5 line-clamp-1 text-[13px] text-ink-soft">{day.data?.review ? day.data.review.verdict : "结合完成情况、运动、睡眠和消费，给出明天怎么安排的建议"}</div>
+                {day.data?.review && <div className="mt-0.5 line-clamp-1 text-[13px] text-ink-soft">{day.data.review.verdict}</div>}
               </div>
               <Button size="sm" variant={day.data?.review ? "outline" : "ink"} onClick={() => (day.data?.review ? openReview() : writeReview())} loading={createReview.isPending}>
                 {day.data?.review ? "查看" : "写总结"}

@@ -46,7 +46,7 @@ export function DiaryPicker({ bootstrap, selection, onChange, onClose, onWrite }
   return (
     <Sheet open title="参考日记" onClose={onClose}>
       <div className="space-y-3">
-        <p className="text-[13px] leading-relaxed text-ink-soft">只用于下一条文字或语音提问。这轮问答不存入对话历史和记忆，离开助手页后消失。</p>
+        <p className="text-[13px] leading-relaxed text-ink-soft">只用于下一条提问，不存入对话历史和记忆。</p>
         {isPending ? <p>正在读取目录…</p> : isError ? (
           <Button variant="outline" onClick={() => void refetch()}>重新加载目录</Button>
         ) : !items.length ? (

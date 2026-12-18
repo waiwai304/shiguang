@@ -11,6 +11,16 @@ import { searchLoose, searchRecords } from "../core/search";
 import { diaryTarget, type DiaryScope } from "../shared/diary";
 import { setDeviceTextGenerator, type DeviceRequest } from "../core/ai/device";
 import { setNativeHttp } from "../core/ai/client";
+import { PLAN_KEY, PLAN_SERVICE, planBuyLink } from "../shared/plan";
+import { setPlanPlatform } from "../core/plan";
+import { derToRaw } from "../core/plan/signer";
+import { CLOUD_SERVICE, backupKeyFromBytes, backupKeyToBytes, formatBackupKey, parseBackupKey } from "../shared/cloud";
+import { cloudIdentity, openBytes, packArchive, sealBytes, sha256Hex, unpackArchive } from "../core/archive";
+import { maybeAutoBackup, setCloudFetch } from "../core/cloud";
+import { chatCompletionsUrl } from "../core/ai/client";
+import { createHash, randomBytes } from "node:crypto";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { createMemoryStore } from "../core/store";
 import type { EventRow } from "../core/store";
 import { buildInsight, describeContext, normTitle } from "../core/insight";
@@ -2727,6 +2737,682 @@ await step("主题设置", async () => {
   check(/主题|theme|选项|无效|Invalid/i.test(message), "不认识的主题名会被拦下", message);
   await app.wipeAll();
   eq((await app.bootstrap()).settings.appearance.theme, "light", "清空后回到默认");
+});
+
+// ───────────── 拾光套餐（卡密 + 设备绑定） ─────────────
+
+/**
+ * 冒充套餐服务器：照 relay-site/app/relay.php 的规矩做真的验签（P-256 + DER）、算次数、认时间戳。
+ * 记下每次请求，测试里据此断言“带了设备号、签名对得上、换新走的是刷新凭证”。
+ */
+function planServer(options: { limit?: number; clockOffset?: number } = {}) {
+  const state = {
+    limit: options.limit ?? 200,
+    used: 0,
+    exhausted: false,
+    /** 服务器比这台机器快多少秒 */
+    clockOffset: options.clockOffset ?? 0,
+    expires: new Date(Date.now() + 30 * 86_400_000).toISOString(),
+    /** 下次激活时按这句话拒绝（试“卡密已到期”这类情况） */
+    reject: "",
+    /** 激活时收到的公钥和卡密 */
+    publicKey: "",
+    code: "",
+    verify: null as CryptoKey | null,
+    access: new Set<string>(),
+    refresh: new Set<string>(),
+    retired: new Set<string>(),
+    nonces: new Set<string>(),
+    issued: 0,
+  };
+  const calls: Array<{ path: string; auth: string; device: string; signed: boolean }> = [];
+  const digest = async (text: string) => {
+    const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));
+    return Array.from(hash).map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  };
+  /** 验一个带凭证的请求：时间戳、随机数、签名，缺一不可 */
+  const check = async (url: string, headers: Record<string, string>, body: string): Promise<string> => {
+    const timestamp = String(headers["X-Plan-Timestamp"] ?? "");
+    const nonce = String(headers["X-Plan-Nonce"] ?? "");
+    const signature = String(headers["X-Plan-Signature"] ?? "");
+    if (!timestamp || !nonce || !signature || !state.verify) return "signature";
+    const now = Math.floor(Date.now() / 1000) + state.clockOffset;
+    if (!/^\d+$/.test(timestamp) || Math.abs(now - Number(timestamp)) > 300) return "clock";
+    if (state.nonces.has(nonce)) return "replay";
+    const data = `POST\n${new URL(url).pathname}\n${timestamp}\n${nonce}\n${await digest(body)}`;
+    const raw = derToRaw(Uint8Array.from(Buffer.from(signature, "base64")));
+    const ok = await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, state.verify, Uint8Array.from(raw), new TextEncoder().encode(data));
+    if (!ok) return "signature";
+    state.nonces.add(nonce);
+    return "";
+  };
+  const issue = () => {
+    state.issued += 1;
+    const access = `tk_a${state.issued}`;
+    const refresh = `rf_${state.issued}`;
+    state.access.add(access);
+    state.refresh.add(refresh);
+    return { token: access, refresh };
+  };
+  const answer = () => ({
+    ok: true,
+    expiresAt: state.expires,
+    baseUrl: "https://plan.example/llm/chat/completions.php",
+    textModel: "shiguang-chat",
+    visionModel: "shiguang-vision",
+    dailyLimit: state.limit,
+    usedToday: state.used,
+  });
+  const mock = async (req: { url: string; headers: Record<string, string>; body: string }): Promise<{ status: number; text: string; headers?: Record<string, string> }> => {
+    const path = new URL(req.url).pathname;
+    const auth = String(req.headers.Authorization ?? "").replace(/^Bearer\s+/i, "");
+    const device = String(req.headers["X-Plan-Device"] ?? "");
+    if (path.endsWith("/activate.php")) {
+      const body = JSON.parse(req.body) as { code?: string; deviceId?: string; publicKey?: string };
+      calls.push({ path, auth, device: String(body.deviceId ?? ""), signed: true });
+      if (body.code === "BAD-CODE") return { status: 403, text: JSON.stringify({ ok: false, message: "卡密不对", code: "code" }) };
+      if (body.code === "FOREIGN") return { status: 409, text: JSON.stringify({ ok: false, message: "这张卡密已经绑在别的设备上", code: "device" }) };
+      if (state.reject) return { status: 403, text: JSON.stringify({ ok: false, message: state.reject, code: "expired" }) };
+      if (state.code && body.code === state.code && body.publicKey !== state.publicKey) {
+        return { status: 409, text: JSON.stringify({ ok: false, message: "这台设备的密钥对不上", code: "key" }) };
+      }
+      try {
+        state.verify = await crypto.subtle.importKey("spki", Uint8Array.from(Buffer.from(String(body.publicKey ?? ""), "base64")), { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
+      } catch {
+        return { status: 400, text: JSON.stringify({ ok: false, message: "设备公钥不可用", code: "key" }) };
+      }
+      state.code = String(body.code ?? "");
+      state.publicKey = String(body.publicKey ?? "");
+      return { status: 200, text: JSON.stringify({ ...answer(), ...issue(), tokenExpiresAt: new Date(Date.now() + 3600_000).toISOString() }) };
+    }
+    const lookedUp = path.endsWith("/validate.php") ? state.refresh.has(auth) : state.access.has(auth);
+    const code = lookedUp ? await check(req.url, req.headers, req.body) : (state.retired.has(auth) ? "replayed" : "invalid");
+    calls.push({ path, auth, device, signed: code !== "signature" && code !== "clock" });
+    if (code === "clock") return { status: 401, text: JSON.stringify({ ok: false, message: "手机时间和服务器差得太多", code, serverTime: Math.floor(Date.now() / 1000) + state.clockOffset }) };
+    if (code === "replayed") {
+      state.refresh.clear();
+      state.access.clear();
+      return { status: 401, text: JSON.stringify({ ok: false, message: "这份凭证已经用过了", code }) };
+    }
+    if (code) return { status: 401, text: JSON.stringify({ ok: false, message: "凭证或签名不对", code }) };
+    if (path.endsWith("/validate.php")) {
+      state.refresh.delete(auth);
+      state.retired.add(auth);
+      return { status: 200, text: JSON.stringify({ ...answer(), ...issue(), tokenExpiresAt: new Date(Date.now() + 3600_000).toISOString() }) };
+    }
+    if (state.exhausted) {
+      return {
+        status: 429,
+        text: JSON.stringify({ ok: false, message: `今天的 ${state.limit} 次已经用完了，北京时间 0 点恢复`, code: "limit", limit: state.limit, used: state.used, retryAfter: 3600 }),
+        headers: { "X-Plan-Limit": String(state.limit), "X-Plan-Used": String(state.used), "X-Plan-Remaining": "0", "Retry-After": "3600" },
+      };
+    }
+    state.used += 1;
+    return {
+      status: 200,
+      text: JSON.stringify({ choices: [{ message: { content: "好。" } }], usage: { prompt_tokens: 10, completion_tokens: 2 } }),
+      headers: { "X-Plan-Limit": String(state.limit), "X-Plan-Used": String(state.used), "X-Plan-Remaining": String(Math.max(0, state.limit - state.used)) },
+    };
+  };
+  return { mock, calls, state };
+}
+
+await step("套餐：激活、到期、暂停都按本机的记录判断", async () => {
+  const app = freshApi();
+  await app.seedSample();
+  const shipped = { ...PLAN_SERVICE };
+  // 默认指向 api.ianit.top；先清空，验证“没配地址”时的样子
+  PLAN_SERVICE.apiBase = "";
+  PLAN_SERVICE.buyUrl = "";
+  PLAN_SERVICE.modelBase = "";
+  const off = await app.bootstrap();
+  eq([off.plan.serviceReady, off.plan.active], [false, false], "没配服务地址时没有套餐入口");
+  await checkRejects(() => app.activatePlan("SHIGUANG-1234"), /套餐服务还没开通/, "没配地址时激活会被拦下");
+
+  PLAN_SERVICE.apiBase = "https://plan.example/api";
+  PLAN_SERVICE.modelBase = "https://plan.example/v1";
+  PLAN_SERVICE.buyUrl = "https://plan.example/buy";
+  try {
+    const ready = await app.bootstrap();
+    eq(ready.plan.serviceReady, true, "配上地址后出现入口");
+    const device = await app.planDeviceId();
+    check(/^dev_[a-f0-9]{16}$/.test(device), "设备编号是随机生成的", device);
+    eq(await app.planDeviceId(), device, "设备编号一直不变");
+    eq(planBuyLink(device, "monthly"), `https://plan.example/buy?device=${device}&plan=monthly`, "购买页带上设备编号和套餐");
+
+    const sent: Array<Record<string, unknown>> = [];
+    let expires = new Date(Date.now() + 30 * 86_400_000).toISOString();
+    const planMock = async (req: { url: string; body: string }) => {
+      const body = JSON.parse(req.body) as Record<string, unknown>;
+      sent.push({ url: req.url, ...body });
+      if (req.url.endsWith("/activate.php") && body.code === "BAD-CODE") return { status: 403, text: JSON.stringify({ ok: false, message: "卡密不对" }) };
+      if (req.url.endsWith("/activate.php") && body.deviceId !== device) return { status: 409, text: JSON.stringify({ ok: false, message: "这张卡密已经绑在别的设备上" }) };
+      return { status: 200, text: JSON.stringify({ ok: true, token: `tk_${sent.length}`, refresh: `rf_${sent.length}`, tokenExpiresAt: new Date(Date.now() + 3600_000).toISOString(), expiresAt: expires, baseUrl: "https://plan.example/llm/chat/completions.php", textModel: "shiguang-chat", visionModel: "shiguang-vision" }) };
+    };
+    setNativeHttp(planMock);
+
+    await checkRejects(() => app.activatePlan("BAD-CODE"), /卡密不对/, "卡密不对时如实说");
+    await checkRejects(() => app.activatePlan("SHI"), /完整卡密/, "太短的卡密不发请求");
+
+    const activated = await app.activatePlan("SHIGUANG-1234-5678");
+    eq([activated.active, activated.daysLeft, activated.paused], [true, 30, false], "激活后能用，还剩 30 天");
+    eq(activated.codeHint, "••••5678", "界面上只显示卡密尾号");
+    eq(sent.at(-1)?.deviceId, device, "激活时带上这台设备的编号");
+    eq(sent.at(-1)?.url, "https://plan.example/api/activate.php", "入口是 .php 文件（目录地址会被服务器跳转）");
+    check(typeof sent.at(-1)?.publicKey === "string" && String(sent.at(-1)?.publicKey).length > 40, "激活时把设备公钥交给服务器（之后每个请求都用它验签）", sent.at(-1)?.publicKey);
+
+    // 云端请求改用套餐的地址和凭证
+    const boot = await app.bootstrap();
+    eq([boot.aiMode, boot.aiModel], ["live", "shiguang-chat"], "开通后是云端，模型用套餐给的");
+    eq(boot.settings.ai.apiKeySet, false, "套餐的凭证不当作「用户自己填的 Key」显示");
+    const requests: Array<{ url: string; auth: string }> = [];
+    setNativeHttp(async (req) => {
+      if (req.url.includes("plan.example/api")) return planMock(req);
+      requests.push({ url: req.url, auth: req.headers.Authorization ?? "" });
+      return reply({ content: "好。" });
+    });
+    await ask(app, "今天有什么安排");
+    eq(requests[0]?.url, "https://plan.example/llm/chat/completions.php", "对话走套餐给的接口：以 .php 结尾的地址原样用");
+    check(/^Bearer tk_/.test(requests[0]?.auth ?? ""), "带上套餐的凭证", requests[0]?.auth);
+
+    // 暂停：回到用户自己的配置
+    eq((await app.setPlanPaused(true)).active, false, "暂停后不算在用");
+    eq((await app.bootstrap()).aiMode, "demo", "暂停后回到本机规则");
+    await app.setPlanPaused(false);
+    eq((await app.bootstrap()).aiMode, "live", "重新用上又是云端");
+
+    // 到期：本机按到期时间判断，不联网也知道
+    expires = new Date(Date.now() - 1000).toISOString();
+    const lapsed = await app.activatePlan("SHIGUANG-RENEW-0000");
+    eq([lapsed.active, lapsed.expired, lapsed.daysLeft], [false, true, 0], "到期后不能用");
+    eq((await app.bootstrap()).aiMode, "demo", "到期后回到本机规则");
+    eq((await app.bootstrap()).plan.codeHint, "••••0000", "到期后还能看到原来的卡密");
+    eq((await app.setPlanPaused(true)).paused, true, "到期后记录还能动");
+
+    // 换一台「设备」用同一张卡密：服务端按 deviceId 拒绝
+    const other = freshApi();
+    await checkRejects(() => other.activatePlan("SHIGUANG-1234-5678"), /别的设备/, "卡密和第一台设备绑定");
+
+    // 清掉记录
+    const removed = await app.removePlan();
+    eq([removed.active, removed.codeHint], [false, ""], "移除后没有记录");
+    eq((await app.bootstrap()).plan.serviceReady, true, "移除后入口还在，可以再买");
+  } finally {
+    Object.assign(PLAN_SERVICE, shipped);
+    setNativeHttp(null);
+  }
+});
+
+await step("套餐：设备号、签名、换新凭证和每日上限", async () => {
+  const store = createMemoryStore();
+  const app = createLocalApi(Promise.resolve(store));
+  await app.seedSample();
+  const shipped = { ...PLAN_SERVICE };
+  PLAN_SERVICE.apiBase = "https://plan.example/api";
+  PLAN_SERVICE.modelBase = "https://plan.example/llm/chat/completions.php";
+  const server = planServer({ limit: 3 });
+  try {
+    setNativeHttp(server.mock);
+    const device = await app.planDeviceId();
+
+    // 激活：公钥交上去，之后每个请求都带设备号和签名
+    const activated = await app.activatePlan("SHIGUANG-SIGN-0001");
+    eq(server.state.code, "SHIGUANG-SIGN-0001", "服务器收到了卡密");
+    check(server.state.publicKey.length > 40, "服务器收到了设备公钥", server.state.publicKey);
+    eq([activated.active, activated.usedToday, activated.dailyLimit], [true, 0, 3], "激活后能用，今天 0 次，上限 3");
+
+    await ask(app, "今天有什么安排");
+    const chat = server.calls.filter((call) => call.path.endsWith("/completions.php"));
+    eq(chat.length, 1, "一次对话调了一次模型");
+    eq(chat[0].device, device, "模型请求带上了这台设备的编号");
+    eq(chat[0].signed, true, "签名对得起发出去的内容（服务器用激活时的公钥验过）");
+    check(/^tk_/.test(chat[0].auth), "带的是访问凭证", chat[0].auth);
+    eq((await app.bootstrap()).plan.usedToday, 1, "服务器报的用量记进了本机");
+
+    // 凭证快到期：用刷新凭证换一对新的，之后用新的
+    const before = (await store.kv.get(PLAN_KEY)) as Record<string, unknown>;
+    await store.kv.set(PLAN_KEY, { ...before, tokenExpiresAt: new Date(Date.now() + 60_000).toISOString() });
+    await ask(app, "今天还有什么");
+    const validates = server.calls.filter((call) => call.path.endsWith("/validate.php"));
+    eq(validates.length, 1, "快过期时先用刷新凭证换新");
+    check(/^rf_/.test(validates[0].auth), "换新带的是刷新凭证", validates[0].auth);
+    eq(validates[0].signed, true, "换新也要签名");
+    const after = (await store.kv.get(PLAN_KEY)) as Record<string, unknown>;
+    check(String(after.refresh) !== String(before.refresh) && String(after.token) !== String(before.token), "换到了新的一对凭证");
+    const lastChat = server.calls.filter((call) => call.path.endsWith("/completions.php")).at(-1);
+    check(lastChat?.auth === String(after.token), "下一次对话用的是新的访问凭证", lastChat?.auth);
+
+    // 刷新凭证在服务器上作废了（比如被别人用掉、或者整串被作废）：用卡密在这台设备上重新激活，不用麻烦用户
+    await store.kv.set(PLAN_KEY, { ...after, refresh: "rf_revoked", token: "tk_revoked", tokenExpiresAt: new Date(Date.now() + 60_000).toISOString() });
+    server.calls.length = 0;
+    await ask(app, "今天还有安排吗");
+    const recovered = await app.bootstrap();
+    eq(recovered.plan.active, true, "换新被拒之后仍然是开通状态");
+    check(server.calls.some((call) => call.path.endsWith("/activate.php")), "用卡密在这台设备上重新激活了", server.calls.map((call) => call.path));
+
+    // 今天的次数用完了：不再请求套餐的接口，回到本机规则；到点自动恢复
+    server.state.used = 3;
+    server.state.exhausted = true;
+    await ask(app, "今天还有什么");
+    const limited = await app.bootstrap();
+    eq(limited.aiMode, "demo", "今天的次数用完后回到本机规则");
+    check(limited.plan.exhausted, "界面上知道是今天的次数用完了");
+    eq(limited.plan.usedToday, 3, "界面上显示今天用了 3 次");
+    const fresh = await app.bootstrap();
+    eq(fresh.plan.active, true, "次数用完不算到期，卡密还在有效期内");
+
+    // 服务器里被拒绝（例如卡密已到期）：如实说出来，不把原因藏起来
+    server.state.exhausted = false;
+    server.state.used = 0;
+    server.state.reject = "卡密已到期";
+    await checkRejects(() => app.activatePlan("SHIGUANG-SIGN-0001"), /卡密已到期/, "服务器拒绝时如实说");
+  } finally {
+    Object.assign(PLAN_SERVICE, shipped);
+    setNativeHttp(null);
+  }
+});
+
+await step("套餐：手机时间不准时按服务器的时间校正", async () => {
+  const store = createMemoryStore();
+  const app = createLocalApi(Promise.resolve(store));
+  await app.seedSample();
+  const shipped = { ...PLAN_SERVICE };
+  PLAN_SERVICE.apiBase = "https://plan.example/api";
+  PLAN_SERVICE.modelBase = "https://plan.example/llm/chat/completions.php";
+  // 服务器比这台手机快 400 秒：第一次签名一定被拒，校正之后才行
+  const server = planServer({ clockOffset: 400 });
+  try {
+    setNativeHttp(server.mock);
+    await app.activatePlan("SHIGUANG-CLOCK-0001");
+    await ask(app, "今天有什么安排");
+    const chats = server.calls.filter((call) => call.path.endsWith("/completions.php"));
+    eq(chats.length, 2, "第一次被时间戳拦下，按服务器的时间校正后重试成功");
+    eq(server.state.used, 1, "只算了一次");
+    const record = (await store.kv.get(PLAN_KEY)) as Record<string, unknown>;
+    check(Math.abs(Number(record.clockSkew) - 400) <= 2, "把和服务器的时间差记在本机，之后的请求都用它", record.clockSkew);
+  } finally {
+    Object.assign(PLAN_SERVICE, shipped);
+    setNativeHttp(null);
+  }
+});
+
+await step("套餐：只有安卓应用能开通", async () => {
+  const shipped = { ...PLAN_SERVICE };
+  PLAN_SERVICE.apiBase = "https://plan.example/api";
+  PLAN_SERVICE.buyUrl = "https://plan.example/buy";
+  try {
+    setPlanPlatform(false);
+    const app = freshApi();
+    const off = await app.bootstrap();
+    eq([off.plan.serviceReady, off.plan.androidOnly], [false, true], "网页版：没有开通入口，说明只在安卓应用里提供");
+    await checkRejects(() => app.activatePlan("SHIGUANG-1234"), /套餐服务还没开通/, "网页版不能激活");
+    setPlanPlatform(true);
+    const on = await app.bootstrap();
+    eq([on.plan.serviceReady, on.plan.androidOnly], [true, false], "安卓应用：入口正常");
+  } finally {
+    setPlanPlatform(true);
+    Object.assign(PLAN_SERVICE, shipped);
+  }
+});
+
+await step("套餐：用户自己填的 Key 在套餐到期后照旧能用", async () => {
+  const app = freshApi();
+  await app.updateSettings({ ai: { baseUrl: "https://mine.example/v1", apiKey: "my-own-key" } });
+  const shipped = { ...PLAN_SERVICE };
+  PLAN_SERVICE.apiBase = "https://plan.example/api";
+  PLAN_SERVICE.modelBase = "https://plan.example/v1";
+  try {
+    setNativeHttp(async (req) => {
+      if (req.url.includes("plan.example/api")) {
+        return { status: 200, text: JSON.stringify({ ok: true, token: "tk_plan", refresh: "rf_plan", tokenExpiresAt: new Date(Date.now() + 3600_000).toISOString(), expiresAt: new Date(Date.now() + 10 * 86_400_000).toISOString() }) };
+      }
+      return reply({ content: "好。" });
+    });
+    await app.activatePlan("SHIGUANG-9999");
+    const urls: string[] = [];
+    setNativeHttp(async (req) => {
+      urls.push(req.url);
+      return reply({ content: "好。" });
+    });
+    await ask(app, "今天有什么安排");
+    check(urls[0]?.startsWith("https://plan.example/v1/"), "套餐在用时走套餐的接口", urls[0]);
+    // 暂停之后回到用户自己填的地址和 Key
+    await app.setPlanPaused(true);
+    await ask(app, "今天有什么安排");
+    check(urls.at(-1)?.startsWith("https://mine.example/v1/"), "暂停后回到自己的接口", urls.at(-1));
+    // 用户的地址和 Key 一直没被改掉
+    const settings = (await app.bootstrap()).settings.ai;
+    eq([settings.baseUrl, settings.apiKeyHint], ["https://mine.example/v1", "••••-key"], "自己的配置原样留着");
+  } finally {
+    Object.assign(PLAN_SERVICE, shipped);
+    setNativeHttp(null);
+  }
+});
+
+// ───────────── 云端备份（打包、加密、上传、换手机取回） ─────────────
+
+const KEY_A = backupKeyFromBytes(new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]));
+const KEY_B = backupKeyFromBytes(new Uint8Array([241, 242, 243, 244, 245, 246, 247, 248, 249, 250]));
+const KEY_C = backupKeyFromBytes(new Uint8Array([201, 202, 203, 204, 205, 206, 207, 208, 209, 210]));
+
+await step("云端备份：密钥、压缩包和加密", async () => {
+  eq(KEY_A.length, 16, "备份密钥是 16 位");
+  check(!/[01IL]/.test(KEY_A), "不含 0、1、I、L 这些容易看错的字符", KEY_A);
+  check([...KEY_A].every((char) => char >= "2" && char <= "Z"), "只用约定的字母表", KEY_A);
+  check(!/I|L/.test(backupKeyFromBytes(new Uint8Array(10))) && backupKeyFromBytes(new Uint8Array(10)) === "2".repeat(16), "全是 0 的字节编成 16 个“2”");
+  eq([...backupKeyToBytes(KEY_A)!], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], "能还原成原来的字节");
+  eq([...backupKeyToBytes("2".repeat(16))!], new Array(10).fill(0), "每一位都认得出来");
+  eq(backupKeyToBytes(KEY_A.slice(1)), null, "少一位认不出");
+  eq(backupKeyToBytes(KEY_A.slice(0, 15) + "0"), null, "字母表里没有的字符认不出");
+  eq(formatBackupKey(KEY_A), KEY_A.match(/.{4}/g)!.join("-"), "显示时四位一组");
+  eq(parseBackupKey(`${KEY_A.slice(0, 4).toLowerCase()} ${KEY_A.slice(4, 8).toLowerCase()}-${KEY_A.slice(8)}`), KEY_A, "大小写、空格、横线都可以不讲究");
+  eq(parseBackupKey("随便填的"), "", "不对的密钥返回空");
+
+  const identity = await cloudIdentity(KEY_A);
+  eq([identity.id.length, identity.auth.length], [43, 43], "编号和凭证都是 43 位");
+  eq((await cloudIdentity(KEY_A)).auth, identity.auth, "同一把密钥每次派生出的凭证一样");
+  check((await cloudIdentity(KEY_B)).id !== identity.id && (await cloudIdentity(KEY_B)).auth !== identity.auth, "不同的密钥派生出不同的编号和凭证");
+
+  // 压缩包：里面是和“导出备份”同一种格式的 JSON，指纹只看内容
+  const app = freshApi();
+  await app.seedSample();
+  const bundle = (await app.exportBundle(false)).bundle;
+  const first = await packArchive(bundle, "测试机");
+  const again = await packArchive({ ...bundle, exportedAt: "2099-01-01T00:00:00.000Z" }, "测试机");
+  eq(again.fingerprint, first.fingerprint, "导出时间变了，指纹不变");
+  check((await packArchive({ ...bundle, chat: [...bundle.chat] }, "测试机")).fingerprint === first.fingerprint, "内容一样指纹就一样");
+  check((await packArchive({ ...bundle, transactions: bundle.transactions.slice(1) }, "测试机")).fingerprint !== first.fingerprint, "内容变了指纹就变");
+  const opened = unpackArchive(first.bytes);
+  eq(opened.manifest?.device, "测试机", "压缩包里带着设备名");
+  eq(opened.manifest?.counts.transactions, bundle.transactions.length, "压缩包里带着各类条数");
+  eq((await app.readBackup(opened.text)).preview.transactions, bundle.transactions.length, "解出来的 JSON 能直接走导入流程");
+  check(first.bytes.length < JSON.stringify(bundle).length, "压缩之后比原来的 JSON 小", [first.bytes.length, JSON.stringify(bundle).length]);
+
+  // 加密：一段以内的和跨多段的都要能原样解回来
+  const small = new TextEncoder().encode("拾光的备份");
+  const sealedSmall = await sealBytes(small, KEY_A);
+  eq([...(await openBytes(sealedSmall, KEY_A))], [...small], "小文件加密后能解开");
+  check(!new TextDecoder().decode(sealedSmall).includes("拾光"), "密文里看不到明文");
+  const big = new Uint8Array(2.5 * 1024 * 1024 + 777);
+  for (let i = 0; i < big.length; i += 1) big[i] = (i * 31 + (i >> 8)) & 255;
+  const sealedBig = await sealBytes(big, KEY_A);
+  eq(sealedBig.length, 46 + 3 * 4 + big.length + 3 * 16, "文件头 46 字节，每段 4 字节长度 + 16 字节校验");
+  eq((await openBytes(sealedBig, KEY_A)).length, big.length, "跨三段的文件能解开");
+  eq(await sha256Hex(small), createHash("sha256").update(small).digest("hex"), "校验值和 Node 算的一样");
+
+  // 密钥不对、被改动、缺一段、多一个字节、换顺序，都打不开，报的是同一句话
+  const broken = /密钥不对|被改动过/;
+  await checkRejects(() => openBytes(sealedBig, KEY_B), broken, "密钥不对打不开");
+  const tampered = sealedBig.slice();
+  tampered[46 + 4 + 100] ^= 1;
+  await checkRejects(() => openBytes(tampered, KEY_A), broken, "改了一个字节打不开");
+  await checkRejects(() => openBytes(sealedBig.slice(0, sealedBig.length - 9), KEY_A), broken, "缺了尾巴打不开");
+  await checkRejects(() => openBytes(new Uint8Array([...sealedSmall, 0]), KEY_A), broken, "后面多一个字节打不开");
+  await checkRejects(() => openBytes(sealedBig.slice(0, 46), KEY_A), broken, "只有文件头打不开");
+  const chunk = 1024 * 1024 + 16;
+  const frame = 4;
+  const swapped = sealedBig.slice();
+  swapped.set(sealedBig.subarray(46 + frame + chunk, 46 + 2 * (frame + chunk)), 46);
+  swapped.set(sealedBig.subarray(46, 46 + frame + chunk), 46 + frame + chunk);
+  await checkRejects(() => openBytes(swapped, KEY_A), broken, "两段换了顺序打不开");
+  const header = sealedBig.slice();
+  header[25] ^= 1;
+  await checkRejects(() => openBytes(header, KEY_A), broken, "改了文件头打不开");
+  const length = sealedBig.slice();
+  length[38] ^= 1;
+  await checkRejects(() => openBytes(length, KEY_A), /头信息不对|被改动过/, "改了总长度打不开");
+  await checkRejects(() => openBytes(new Uint8Array(80), KEY_A), /不是拾光的云端备份/, "别的文件不认");
+
+  eq(chatCompletionsUrl("https://open.example/v1"), "https://open.example/v1/chat/completions", "普通接口地址后面拼 /chat/completions");
+  eq(chatCompletionsUrl("https://api.example/api/llm/chat/completions.php"), "https://api.example/api/llm/chat/completions.php", "以 .php 结尾的地址原样用");
+});
+
+/** 一个按协议写的本机假服务器：记下每个用户的凭证和备份，校验值、去重都照着做 */
+async function fakeBackupServer() {
+  interface Stored { id: string; createdAt: string; size: number; sha: string; fingerprint: string; device: string; bytes: Buffer }
+  const vaults = new Map<string, { auth: string; objects: Stored[]; pending: Map<string, Buffer[]>; created: number }>();
+  const seen: Array<{ path: string; id: string; auth: string; authHeader: boolean; bytes: number; planToken: string }> = [];
+  const state = { failUploads: 0 };
+  const server = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (part: Buffer) => chunks.push(part));
+    req.on("end", () => {
+      const json = (status: number, body: unknown) => {
+        res.writeHead(status, { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" });
+        res.end(JSON.stringify(body));
+      };
+      if (req.method === "OPTIONS") {
+        res.writeHead(204, { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": req.headers["access-control-request-headers"] ?? "*" });
+        res.end();
+        return;
+      }
+      const path = new URL(req.url ?? "/", "http://x").pathname;
+      const id = String(req.headers["x-backup-id"] ?? "");
+      const auth = String(req.headers["authorization"] ?? "");
+      seen.push({ path, id, auth, authHeader: auth.startsWith("Bearer "), bytes: Buffer.concat(chunks).length, planToken: String(req.headers["x-plan-token"] ?? "") });
+      if (path === "/api/backup/bind.php") {
+        const found = vaults.get(id);
+        if (found && found.auth !== auth) return json(401, { ok: false, message: "凭证不对" });
+        if (!found) vaults.set(id, { auth, objects: [], pending: new Map(), created: Date.now() });
+        const vault = vaults.get(id)!;
+        return json(200, { ok: true, vault: { created: !found, backups: vault.objects.length, bytes: vault.objects.reduce((sum, item) => sum + item.size, 0), keep: 10 } });
+      }
+      const vault = vaults.get(id);
+      if (!vault || vault.auth !== auth) return json(401, { ok: false, message: "凭证不对" });
+      if (path === "/api/backup/list.php") return json(200, { ok: true, backups: vault.objects.map(({ bytes: _bytes, ...rest }) => rest) });
+      if (path === "/api/backup/upload.php") {
+        if (state.failUploads > 0) {
+          state.failUploads -= 1;
+          req.socket.destroy();
+          return;
+        }
+        const upload = String(req.headers["x-backup-upload"] ?? "");
+        if (!vault.pending.has(upload)) vault.pending.set(upload, []);
+        vault.pending.get(upload)![Number(req.headers["x-backup-part"])] = Buffer.concat(chunks);
+        return json(200, { ok: true, received: Number(req.headers["x-backup-part"]) });
+      }
+      if (path === "/api/backup/commit.php") {
+        const body = JSON.parse(Buffer.concat(chunks).toString()) as { upload: string; parts: number; size: number; sha256: string; fingerprint: string; device: string };
+        const parts = vault.pending.get(body.upload) ?? [];
+        if (parts.length !== body.parts) return json(400, { ok: false, message: "还有分段没有传完" });
+        const bytes = Buffer.concat(parts);
+        const sha = createHash("sha256").update(bytes).digest("hex");
+        if (bytes.length !== body.size || sha !== body.sha256) return json(400, { ok: false, message: "备份的校验值对不上" });
+        const latest = vault.objects[0];
+        if (latest && latest.fingerprint === body.fingerprint) {
+          vault.pending.delete(body.upload);
+          const { bytes: _bytes, ...rest } = latest;
+          return json(200, { ok: true, skipped: true, backup: rest });
+        }
+        const stored: Stored = { id: String(vault.objects.length + 1), createdAt: new Date().toISOString(), size: bytes.length, sha, fingerprint: body.fingerprint, device: body.device, bytes };
+        vault.objects.unshift(stored);
+        vault.pending.delete(body.upload);
+        const { bytes: _bytes, ...rest } = stored;
+        return json(200, { ok: true, backup: rest });
+      }
+      if (path === "/api/backup/download.php") {
+        const stored = vault.objects.find((item) => item.id === (JSON.parse(Buffer.concat(chunks).toString()) as { id: string }).id);
+        if (!stored) return json(404, { ok: false, message: "这份备份已经不在了" });
+        res.writeHead(200, { "Content-Type": "application/octet-stream", "Access-Control-Allow-Origin": "*", "Access-Control-Expose-Headers": "x-backup-sha256", "X-Backup-Sha256": stored.sha });
+        res.end(stored.bytes);
+        return;
+      }
+      if (path === "/api/backup/delete.php") {
+        const body = JSON.parse(Buffer.concat(chunks).toString()) as { id?: string; all?: boolean };
+        if (body.all) vault.objects = [];
+        else vault.objects = vault.objects.filter((item) => item.id !== body.id);
+        return json(200, { ok: true });
+      }
+      json(404, { ok: false, message: "没有这个接口" });
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as AddressInfo;
+  return {
+    base: `http://127.0.0.1:${port}/api/backup`,
+    vaults,
+    seen,
+    state,
+    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+  };
+}
+
+await step("云端备份：绑定、上传、换手机取回、删除", async () => {
+  const server = await fakeBackupServer();
+  const shipped = { ...CLOUD_SERVICE };
+  const shippedPlan = { ...PLAN_SERVICE };
+  CLOUD_SERVICE.apiBase = "";
+  /* 云端备份是套餐专享：每个要用备份的“手机”都要先有一份可用的套餐 */
+  const plan = planServer();
+  const activateOn = async (api: Api, code = "SHIGUANG-CLOUD-0001") => {
+    PLAN_SERVICE.apiBase = "https://plan.example/api";
+    PLAN_SERVICE.modelBase = "https://plan.example/llm/chat/completions.php";
+    setNativeHttp(plan.mock);
+    try {
+      await api.activatePlan(`${code}-${Math.random().toString(16).slice(2, 6)}`);
+    } finally {
+      setNativeHttp(null);
+    }
+  };
+  const phoneStore = createMemoryStore();
+  const phone = createLocalApi(Promise.resolve(phoneStore));
+  await phone.seedSample();
+  const off = await phone.bootstrap();
+  eq([off.cloud.serviceReady, off.cloud.hasKey, off.cloud.planReady], [false, false, false], "没配服务地址时只有占位");
+  await checkRejects(() => phone.createCloudBackupKey("测试机"), /还没开通/, "没配地址时生成不了能用的密钥");
+
+  CLOUD_SERVICE.apiBase = server.base;
+  try {
+    const locked = await phone.bootstrap();
+    eq([locked.cloud.serviceReady, locked.cloud.planReady], [true, false], "配了地址、但还没有套餐：备份还开不了");
+    await activateOn(phone);
+    eq((await phone.bootstrap()).cloud.planReady, true, "开通套餐之后可以备份");
+    const key = await phone.createCloudBackupKey("测试机");
+    check(/^[2-9A-HJKM-Z]{16}$/.test(key), "密钥是 16 位约定字符（没有 0、1、I、L）", key);
+    const fresh = (await phone.bootstrap()).cloud;
+    eq([fresh.hasKey, fresh.confirmed, fresh.bound, fresh.auto], [true, false, false, false], "刚生成：有了密钥，还没确认、没绑定、不自动");
+    eq(fresh.keyHint, `••••${key.slice(-4)}`, "界面上只显示尾号");
+    check(!JSON.stringify(fresh).includes(key), "给界面的状态里没有密钥原文");
+    await checkRejects(() => phone.createCloudBackupKey("测试机"), /已经有一把/, "已经有密钥时不覆盖");
+    await checkRejects(() => phone.runCloudBackup(), /先确认/, "没确认保存之前不备份");
+
+    /* 有密钥、但套餐没了的时候，绑定这一步也要被拦下（说明门槛在数据层，不是只在界面上） */
+    await phone.removePlan();
+    eq((await phone.bootstrap()).cloud.planReady, false, "套餐移除之后备份也用不了");
+    await checkRejects(() => phone.bindCloudBackup(), /拾光套餐/, "没有可用的套餐时绑定被拦下");
+    await activateOn(phone, "SHIGUANG-CLOUD2");
+    eq((await phone.bootstrap()).cloud.planReady, true, "重新开通之后又能用");
+
+    const bound = await phone.bindCloudBackup();
+    eq([bound.vault.created, bound.vault.backups, bound.vault.keep], [true, 0, 10], "绑定：新建的保险箱，还没有备份");
+    eq((await phone.bootstrap()).cloud.bound, true, "绑定后状态变了");
+
+    // 备份：压缩、加密、分段上传、提交
+    const progress: string[] = [];
+    const first = await phone.runCloudBackup((p) => progress.push(p.stage));
+    const firstSize = first.skipped ? 0 : first.size;
+    check(first.skipped === false && firstSize > 1000, "第一次备份真的传上去了", first);
+    eq(progress.at(-1), "commit", "进度走到提交");
+    const uploads = server.seen.filter((call) => call.path.endsWith("upload.php"));
+    eq(uploads.length, 1, "示例数据不到一段，只传了一次");
+    check(uploads.every((call) => call.authHeader && call.id.length === 43 && uploads[0]!.id === call.id), "每个请求都带同一个编号和 Bearer 凭证");
+    const gated = server.seen.filter((call) => call.path.endsWith("bind.php") || call.path.endsWith("commit.php"));
+    check(gated.every((call) => /^tk_/.test(call.planToken)), "绑定和提交带着套餐凭证（X-Plan-Token），取回和删除不用", gated.map((call) => call.planToken.slice(0, 6)));
+    const stored = server.vaults.get(uploads[0]!.id)!.objects[0]!;
+    eq(stored.size, firstSize, "服务器记下的大小和传上去的一样");
+    check(!stored.bytes.includes(Buffer.from("晨间快走")) && !stored.bytes.includes(Buffer.from("shiguang-backup")), "服务器上只有密文");
+    eq(stored.device, "测试机", "服务器记下是哪台设备传的");
+    const done = (await phone.bootstrap()).cloud;
+    eq([done.bound, done.lastSize, done.lastError], [true, firstSize, ""], "本机记下了这次备份");
+
+    const second = await phone.runCloudBackup();
+    eq([second.skipped, server.vaults.get(uploads[0]!.id)!.objects.length], [true, 1], "内容没变、刚备过：不重复上传");
+
+    // 大一点的备份要分段传：每一段一个请求，提交时核对总长度。
+    // 直接往账本里放一万五千笔、备注是随机字符（压不小），让数据超过一段（2 MiB）
+    const filler = Array.from({ length: 15_000 }, (_, index) => ({
+      id: `tx_fill_${index}`, type: "expense" as const, amountCents: index, category: "餐饮", account: "",
+      note: randomBytes(150).toString("base64").slice(0, 200),
+      date: "2026-01-01", source: "manual" as const, createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z",
+    }));
+    await phoneStore.ledger.putMany(filler);
+    await phone.updateSettings({ profile: { name: "小林" } });
+    server.state.failUploads = 1;
+    const third = await phone.runCloudBackup();
+    const thirdSize = third.skipped ? 0 : third.size;
+    check(third.skipped === false && thirdSize > 2 * 1024 * 1024, "断了一次网，重试之后传完；这份超过一段", third);
+    const later = server.seen.filter((call) => call.path.endsWith("upload.php")).length;
+    check(later > uploads.length + 1, "超过一段的备份分成了多次上传（外加一次重试）", later);
+    eq(server.vaults.get(uploads[0]!.id)!.objects.length, 2, "云端现在有两份");
+    eq((await phone.listCloudBackups()).length, 2, "列表里也是两份，新的在前");
+
+    // 自动备份：不到时候不做；到了时候做一次；失败记下原因、不抛出
+    const autoStore = createMemoryStore();
+    const auto = createLocalApi(Promise.resolve(autoStore));
+    await auto.seedSample();
+    await activateOn(auto, "SHIGUANG-AUTO");
+    await auto.adoptCloudBackupKey(formatBackupKey(KEY_B), "新手机");
+    const start = Date.now();
+    eq(await maybeAutoBackup(autoStore, start + 3 * 86_400_000), false, "没开自动备份时不做");
+    await auto.setCloudBackupOptions({ auto: true });
+    eq(await maybeAutoBackup(autoStore, start + 3 * 86_400_000), true, "开着、从没备份过：做一次");
+    eq(await maybeAutoBackup(autoStore, start + 3 * 86_400_000 + 1000), false, "刚试过（成功或失败都算），半小时内不再试");
+    eq(await maybeAutoBackup(autoStore, start + 3 * 86_400_000 + 2 * 3_600_000), false, "离上一次备份不到一天：不做");
+    await autoStore.ledger.putMany(filler.slice(0, 500).map((row) => ({ ...row, id: `auto_${row.id}` })));
+    const day = start + 4 * 86_400_000;
+    eq(await maybeAutoBackup(autoStore, day), true, "过了一天、内容有变化：再备份一次");
+    const autoKey = server.vaults.get((await cloudIdentity(KEY_B)).id)!;
+    eq(autoKey.objects.length, 2, "云端有了两份");
+    setCloudFetch(async () => {
+      throw new TypeError("fetch failed");
+    });
+    await autoStore.ledger.putMany(filler.slice(500, 600).map((row) => ({ ...row, id: `auto_${row.id}` })));
+    eq(await maybeAutoBackup(autoStore, day + 86_400_000), false, "断网时自动备份失败，但不出错");
+    eq(autoKey.objects.length, 2, "失败不会在云端留下半份");
+    check(/连不上/.test((await auto.bootstrap()).cloud.lastError), "失败原因记在本机", (await auto.bootstrap()).cloud.lastError);
+    setCloudFetch(null);
+    eq(await maybeAutoBackup(autoStore, day + 2 * 86_400_000), true, "网络好了再试就成功");
+    eq((await auto.bootstrap()).cloud.lastError, "", "成功后清掉失败原因");
+
+    // 换手机：输入密钥 → 绑定 → 看到云端的备份 → 取回 → 导入
+    const newPhone = freshApi();
+    await activateOn(newPhone, "SHIGUANG-NEWPHONE");
+    await checkRejects(() => newPhone.adoptCloudBackupKey("不是密钥", "新手机"), /16 位/, "乱填的密钥被拦下");
+    const adopted = await newPhone.adoptCloudBackupKey(`${key.slice(0, 4).toLowerCase()} ${key.slice(4)}`, "新手机");
+    eq([adopted.vault.created, adopted.vault.backups], [false, 2], "同一把密钥：不是新建，看得到原来的两份");
+    const unknown = await (async () => { const other = freshApi(); await activateOn(other, "SHIGUANG-OTHER"); return other.adoptCloudBackupKey(KEY_C, "新手机"); })();
+    eq([unknown.vault.created, unknown.vault.backups], [true, 0], "另一把密钥：是另一个用户，没有备份");
+    const rows = await newPhone.listCloudBackups();
+    eq(rows.length, 2, "新手机列得出云端的备份");
+    const parsed = await newPhone.downloadCloudBackup(rows[0]!.id);
+    eq(parsed.preview.transactions, (await phone.ledger("2000-01-01", "2100-12-31")).transactions.length, "解开之后和旧手机上的账目一样多");
+    eq(parsed.bundle.settings.profile.name, "小林", "设置也在备份里");
+    eq(parsed.preview.hasApiKey, false, "默认不带 AI Key");
+    await newPhone.importBackup(parsed, "merge");
+    eq((await newPhone.ledger("2000-01-01", "2100-12-31")).transactions.length, parsed.preview.transactions, "导入之后新手机上有这些账目");
+    eq((await newPhone.bootstrap()).cloud.hasKey, true, "导入不影响这台手机的备份密钥");
+
+    // 连 AI Key 一起备份的选项
+    await phone.updateSettings({ ai: { baseUrl: "https://mine.example/v1", apiKey: "sk-test-key-123456" } });
+    await phone.setCloudBackupOptions({ includeKey: true });
+    await phone.runCloudBackup();
+    const withKey = await newPhone.downloadCloudBackup((await newPhone.listCloudBackups())[0]!.id);
+    eq([withKey.preview.hasApiKey, withKey.bundle.settings.ai.apiKey], [true, "sk-test-key-123456"], "勾选之后备份里带着 Key（服务器上仍是密文）");
+
+    // 删除与解除绑定
+    await newPhone.deleteCloudBackup(rows[1]!.id);
+    eq((await newPhone.listCloudBackups()).length, 2, "删掉一份之后剩两份");
+    await phone.forgetCloudBackup(true);
+    eq([(await phone.bootstrap()).cloud.hasKey, (await newPhone.listCloudBackups()).length], [false, 0], "连云端一起删：本机忘掉密钥，云端清空");
+    eq((await phone.bootstrap()).cloud.keyHint, "", "设置首页不再显示这把密钥");
+    await checkRejects(() => phone.runCloudBackup(), /备份密钥/, "忘掉之后不能备份");
+  } finally {
+    Object.assign(CLOUD_SERVICE, shipped);
+    Object.assign(PLAN_SERVICE, shippedPlan);
+    setNativeHttp(null);
+    setCloudFetch(null);
+    await server.close();
+  }
 });
 
 console.log(`\n通过 ${passed} 项，失败 ${failed} 项`);

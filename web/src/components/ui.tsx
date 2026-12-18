@@ -1,9 +1,14 @@
 // 通用界面组件：卡片、按钮、标签、进度环、底部弹层、提示条、表单控件，以及轻量的 toast 和确认框。
+// 说明性的文字不直接摆在页面上：放在 <Hint text="…" /> 的问号里，点一下才显示。
 import {
+  Children,
+  cloneElement,
   createContext,
+  isValidElement,
   useCallback,
   useContext,
   useEffect,
+  useId,
   useRef,
   useState,
   type ButtonHTMLAttributes,
@@ -15,6 +20,9 @@ import {
 import { createPortal } from "react-dom";
 import { Check, ChevronDown, X } from "lucide-react";
 import { CATEGORY_META, categoryLabel, type Category } from "../shared";
+import { Hint, HintText } from "./Hint";
+
+export { Hint, HintText };
 
 // ───────────── 卡片与分区 ─────────────
 
@@ -27,10 +35,14 @@ export function Card({ className = "", children, onClick, label, testId }: { cla
   );
 }
 
-export function SectionTitle({ children, extra }: { children: ReactNode; extra?: ReactNode }) {
+/** 分区标题。这一块是干什么的写在 hint 里，不另起一行小字 */
+export function SectionTitle({ children, extra, hint, about }: { children: ReactNode; extra?: ReactNode; hint?: ReactNode; about?: string }) {
   return (
     <div className="mb-3 mt-7 flex items-baseline justify-between gap-3 first:mt-0">
-      <h2 className="font-display text-[17px] font-semibold tracking-wide text-ink">{children}</h2>
+      <h2 className="flex items-center gap-1.5 font-display text-[17px] font-semibold tracking-wide text-ink">
+        {children}
+        {hint && <Hint text={hint} about={about ?? (typeof children === "string" ? children : "")} />}
+      </h2>
       {extra}
     </div>
   );
@@ -93,7 +105,8 @@ export function Empty({ icon, title, hint, action }: { icon?: ReactNode; title: 
 // ───────────── 按钮 ─────────────
 
 type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
-  variant?: "ink" | "accent" | "outline" | "ghost" | "danger";
+  /** note / noteGhost：放在便签上的两种，字用便签自己的墨色——深色主题下 text-ink 是浅的，在便签上看不清 */
+  variant?: "ink" | "accent" | "outline" | "ghost" | "danger" | "note" | "noteGhost";
   size?: "sm" | "md" | "lg";
   loading?: boolean;
   block?: boolean;
@@ -106,13 +119,15 @@ export function Button({ variant = "ink", size = "md", loading = false, block = 
     outline: "border border-ink/20 bg-transparent text-ink active:bg-paper-deep",
     ghost: "bg-transparent text-ink-soft hover:bg-paper-deep hover:text-ink",
     danger: "bg-danger-soft text-accent-deep active:bg-danger-soft-deep",
+    note: "border border-note-ink/30 bg-transparent text-note-ink active:bg-note-ink/10",
+    noteGhost: "bg-transparent text-note-soft hover:bg-note-ink/10 hover:text-note-ink",
   };
   const sizes: Record<string, string> = { sm: "h-9 px-3.5 text-[13px]", md: "h-11 px-5 text-[15px]", lg: "h-[52px] px-6 text-[16px]" };
   return (
     <button
       {...rest}
       disabled={disabled || loading}
-      className={`inline-flex items-center justify-center gap-2 rounded-full font-medium transition active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45 ${tones[variant]} ${sizes[size]} ${block ? "w-full" : ""} ${className}`}
+      className={`inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-full font-medium transition active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45 ${tones[variant]} ${sizes[size]} ${block ? "w-full" : ""} ${className}`}
     >
       {loading && (
         <span className="size-4 animate-spin rounded-full border-2 border-current border-t-transparent" aria-hidden />
@@ -158,7 +173,9 @@ export function Sheet({ open, onClose, title, bare = false, children }: { open: 
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && panel.current === [...document.querySelectorAll('[role="dialog"]')].at(-1)) onClose();
+      // 已经被问号的说明用掉的 Esc（只收起说明）不再关弹层
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      if (panel.current === [...document.querySelectorAll('[role="dialog"]')].at(-1)) onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -279,16 +296,38 @@ export function useConfirm() {
 
 // ───────────── 表单控件 ─────────────
 
+const NOTE_PAPERS = ["", "note-blue", "note-green"] as const;
+
+/** 便签用哪种浅色纸（浅黄 / 浅蓝 / 浅绿，见 index.css 的 .note-blue / .note-green）：按内容散出来，同一张便签每次都是同一种 */
+export function noteVariant(seed: string): string {
+  let hash = 0;
+  for (let i = 0; i < seed.length; i += 1) hash = (hash * 31 + seed.charCodeAt(i)) >>> 0;
+  return NOTE_PAPERS[hash % NOTE_PAPERS.length];
+}
+
 const controlClass =
   "h-11 w-full rounded-[12px] border border-line bg-paper px-3.5 text-[15px] text-ink outline-none transition placeholder:text-ink-faint focus:border-ink/40 focus:bg-card";
 
-export function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
+/**
+ * 表单的一行。hint 是解释性的话，收在标签旁边的问号里；
+ * note 是和当前状态有关、必须让人看到的话（比如“保存时会清除原来的 Key”），照常显示在输入框下面。
+ *
+ * 标签用 for 连到输入框上，问号放在 label 外面：问号是个按钮，包在 label 里的话 label 会连到按钮上，输入框就没有名字了。
+ * 输入框外面又包了一层 div 的（比如带“清除”按钮的那种），id 给不到输入框，要在输入框上自己写 aria-label。
+ */
+export function Field({ label, hint, note, children }: { label: string; hint?: ReactNode; note?: ReactNode; children: ReactNode }) {
+  const id = useId();
+  const only = Children.toArray(children).length === 1 ? Children.toArray(children)[0] : null;
+  const control = isValidElement<Record<string, unknown>>(only) && only.type !== "div" ? cloneElement(only, { id }) : children;
   return (
-    <label className="block">
-      <span className="mb-1.5 block text-[13px] font-medium text-ink-soft">{label}</span>
-      {children}
-      {hint && <span className="mt-1.5 block text-[12px] leading-relaxed text-ink-faint">{hint}</span>}
-    </label>
+    <div>
+      <div className="mb-1.5 flex items-center gap-1.5 text-[13px] font-medium text-ink-soft">
+        <label htmlFor={id}>{label}</label>
+        {hint && <Hint text={hint} about={label} />}
+      </div>
+      {control}
+      {note && <span className="mt-1.5 block text-[12px] leading-relaxed text-ink-faint">{note}</span>}
+    </div>
   );
 }
 
@@ -300,6 +339,7 @@ export function TextArea({ className = "", ...rest }: TextareaHTMLAttributes<HTM
   return <textarea {...rest} className={`${controlClass} h-auto min-h-[88px] resize-y py-2.5 leading-relaxed ${className}`} />;
 }
 
+/** 开关，照 iOS 的样子：打开是绿的 */
 export function Toggle({ checked, onChange, label }: { checked: boolean; onChange: (next: boolean) => void; label: string }) {
   return (
     <button
@@ -308,17 +348,17 @@ export function Toggle({ checked, onChange, label }: { checked: boolean; onChang
       aria-checked={checked}
       aria-label={label}
       onClick={() => onChange(!checked)}
-      className={`relative h-[30px] w-[52px] shrink-0 rounded-full transition-colors ${checked ? "bg-ink" : "bg-line"}`}
+      className={`relative h-[31px] w-[51px] shrink-0 rounded-full transition-colors duration-200 ${checked ? "bg-switch" : "bg-switch-off"}`}
     >
-      <span className={`absolute top-[3px] size-6 rounded-full bg-card shadow transition-all ${checked ? "left-[25px]" : "left-[3px]"}`} />
+      <span className={`absolute top-[2px] size-[27px] rounded-full bg-card shadow-[0_3px_8px_rgba(0,0,0,0.15),0_1px_1px_rgba(0,0,0,0.16)] transition-all duration-200 ${checked ? "left-[22px]" : "left-[2px]"}`} />
     </button>
   );
 }
 
-export function Select({ value, onChange, options, disabled, className = "" }: { value: string; onChange: (next: string) => void; options: Array<{ value: string; label: string }>; disabled?: boolean; className?: string }) {
+export function Select({ value, onChange, options, disabled, className = "", id }: { value: string; onChange: (next: string) => void; options: Array<{ value: string; label: string }>; disabled?: boolean; className?: string; id?: string }) {
   return (
     <div className={`relative ${className}`}>
-      <select value={value} disabled={disabled} onChange={(e) => onChange(e.target.value)} className={`${controlClass} appearance-none pr-9 disabled:opacity-50`}>
+      <select id={id} value={value} disabled={disabled} onChange={(e) => onChange(e.target.value)} className={`${controlClass} appearance-none pr-9 disabled:opacity-50`}>
         {options.map((o) => (
           <option key={o.value} value={o.value}>
             {o.label}

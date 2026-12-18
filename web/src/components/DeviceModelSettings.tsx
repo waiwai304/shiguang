@@ -5,7 +5,7 @@ import {
   cancelLocalModel, deleteLocalModel, importLocalModel, installLocalModel,
   localModelArtifact, localModelStatus, onLocalModelProgress, type LocalModelStatus,
 } from "../local-model-native";
-import { Button, Note, toast, useConfirm } from "./ui";
+import { Button, Hint, Note, toast, useConfirm } from "./ui";
 
 interface Props {
   selected: boolean;
@@ -72,29 +72,29 @@ export function DeviceModelSettings({ selected, dirty, switchTo }: Props) {
   };
 
   if (phase === "unavailable" && !selected) {
-    return <p className="text-[13px] text-ink-soft">本机大模型可在 64 位 ARM 安卓版中安装。</p>;
+    return <p className="text-[12px] text-ink-faint">本机大模型可在 64 位 ARM 安卓版中安装。</p>;
   }
   return (
     <section data-testid="device-model" className="space-y-3 rounded-[20px] border border-line bg-paper/65 p-4">
       <div className="flex items-center gap-3">
         <span className="grid size-10 place-items-center rounded-full bg-card text-accent"><Cpu className="size-5" /></span>
         <div className="min-w-0 flex-1">
-          <h3 className="text-[15px] font-semibold">本机模型 · {localModelArtifact.name}</h3>
+          <div className="flex items-center gap-1.5">
+            <h3 className="text-[15px] font-semibold">本机模型 · {localModelArtifact.name}</h3>
+            <Hint about="本机模型" text="开放式对话在手机上生成。排程、提醒和记账仍由本机规则处理。仅支持文字，无法识图，不会自动改用云端。" />
+          </div>
           <p className="mt-0.5 text-[12px] text-ink-soft">
             {running ? state?.message : phase === "ready" ? (selected ? "正在使用 · 离线文字对话" : "已安装 · 尚未启用") :
               phase === "unavailable" ? "不支持本机模型，当前只用本机规则" : phase === "missing" ? "未安装 · 约 344 MB" : "正在检查模型…"}
           </p>
         </div>
       </div>
-      <p className="text-[13px] leading-relaxed text-ink-soft">
-        开放式对话在手机上生成。排程、提醒和记账仍由本机规则处理。仅支持文字，无法识图，不会自动改用云端。
-      </p>
       {phase === "missing" && <>
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Button size="sm" disabled={busy} onClick={() => void run("install")}><Download className="size-4" />下载模型</Button>
           <Button size="sm" variant="outline" disabled={busy} onClick={() => void run("import")}><FileUp className="size-4" />从文件导入</Button>
+          <span className="text-[12px] text-ink-soft">约 830 MB，用 Wi-Fi；下载时保持应用打开，安装后可先测试再切换</span>
         </div>
-        <p className="text-[12px] text-ink-soft">建议使用 Wi-Fi，预留 830 MB 给模型和运行缓存。下载时请保持应用打开。安装后可先测试，再切换。</p>
         <details className="text-[12px] text-ink-soft">
           <summary className="cursor-pointer">手动下载与校验</summary>
           <p className="mt-2">从 Hugging Face 下载指定的 LiteRT-LM 文件，导入时会核对大小和 SHA-256。模型不随个人备份导出。</p>

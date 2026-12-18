@@ -21,7 +21,7 @@ export function InboxSheet({ open, onClose, onAccepted }: { open: boolean; onClo
         <Empty
           icon={<Sparkles />}
           title="没有待确认的通知"
-          hint="在 AI 助手里粘贴一条通知，识别出的事项会出现在这里。"
+          hint="在 AI 助手里粘贴一条通知，认出的事项会出现在这里。"
         />
       ) : (
         <div className="space-y-3">
@@ -94,10 +94,7 @@ export function PendingItem({ item, busy, onAccepted }: { item: InboxItem; busy?
         {x.reason && <p className="mt-2 text-[12px] leading-relaxed text-ink-faint">{x.reason}</p>}
 
         <div className="mt-3 flex items-center justify-between gap-3">
-          <div>
-            <div className="text-[14px] font-medium">不限时间</div>
-            <div className="mt-0.5 text-[12px] leading-snug text-ink-faint">{untimed ? "记成待办，不设时间也不提醒；没做完会一直留着" : "按下面的时间提醒你"}</div>
-          </div>
+          <div className="text-[14px] font-medium">不限时间</div>
           <Toggle checked={untimed} onChange={setUntimed} label="不限时间" />
         </div>
 
@@ -128,7 +125,7 @@ export function PendingItem({ item, busy, onAccepted }: { item: InboxItem; busy?
               {accepted.untimed ? `已加入 ${relativeDateLabel(accepted.date, todayLocal())} 的待办` : `已加入 ${relativeDateLabel(accepted.date, todayLocal())} ${accepted.start} 的日程`}
             </div>
             <div>
-              {accepted.untimed ? "不设时间，也不提醒；没做完会一直留到后面。" : accepted.remindBeforeMin === 0 ? "开始时会提醒你" : `开始前 ${accepted.remindBeforeMin} 分钟会提醒你`}
+              {accepted.untimed ? "不设时间，也不提醒" : accepted.remindBeforeMin === 0 ? "开始时会提醒你" : `开始前 ${accepted.remindBeforeMin} 分钟会提醒你`}
             </div>
           </Note>
         </div>

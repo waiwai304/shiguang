@@ -89,14 +89,15 @@ export function HabitTracker({ today }: { today: string }) {
       <div className="flex items-center justify-between gap-2">
         <div>
           <h2 className="font-display text-[19px] font-semibold">{items.length ? `今天已打卡 ${completed} / ${items.length}` : "想坚持做什么？"}</h2>
-          <p className="mt-1 text-[12px] text-ink-soft">点日期打卡，再点一次撤销</p>
         </div>
         <Button className="shrink-0" variant="accent" onClick={() => setOpen(true)}><Plus size={16} />添加习惯</Button>
       </div>
       {log.isError && <p className="text-warn-ink">习惯记录读取失败，请重新打开页面。</p>}
       {log.isSuccess && !items.length && (
         <Card className="p-5">
-          <p className="text-[15px] leading-7">从一件小事开始，比如读书、拉伸或早睡。也可以直接对助手说「打卡阅读」，确认后这里会多一条记录。</p>
+          <p className="text-[15px] leading-7">
+            从一件小事开始，比如读书、拉伸或早睡。也可以直接对助手说「打卡阅读」，确认后这里会多一条记录。
+          </p>
         </Card>
       )}
       {items.length > 0 && (

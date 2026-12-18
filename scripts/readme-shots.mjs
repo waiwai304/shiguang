@@ -17,7 +17,7 @@ const OUT = path.join(ROOT, "docs", "images");
 const PHONE = { width: 390, height: 844 };
 const NOW = new Date("2026-12-12T09:41:00+08:00");
 /** 这个脚本生成的文件。目录里别的文件（手画的图）不动 */
-const SHOTS = ["today", "assistant", "ledger", "memory", "backup", "health", "review", "sticky-note", "daily-plan", "dark", "voice", "life-log", "habits", "report", "recall"].map((name) => `${name}.png`).concat("hero.jpg");
+const SHOTS = ["today", "assistant", "ledger", "memory", "backup", "health", "review", "sticky-note", "daily-plan", "dark", "voice", "life-log", "habits", "report", "recall", "chat-theme", "chat-plain", "header-scroll"].map((name) => `${name}.png`).concat("hero.jpg");
 
 const fail = (message) => {
   console.error(`\n${message}`);
@@ -58,7 +58,8 @@ const settings = async (page, name) => {
   await tab(page, "设置");
   await page.getByTestId("settings-index").getByRole("button", { name, exact: true }).click();
 };
-const assistant = (page) => page.getByRole("button", { name: "AI 助手" }).click();
+// 限定在底部导航里：助手页标题旁的问号写着「说明：AI 助手现在怎么回答」，不限定会撞名
+const assistant = (page) => page.locator('nav[aria-label="主导航"]').getByRole("button", { name: "AI 助手" }).click();
 const input = (page) => page.getByPlaceholder("想做什么、想问什么");
 /** 助手页一直挂在文档里（切走时只是藏起来），所以找当前页面上的元素时要限定在看得见的那一块 */
 const shown = (page) => page.locator("main:visible");
@@ -81,6 +82,53 @@ const assistantDone = async (page) => {
 };
 /** 提示条三秒多自己消失；等它走了再截图 */
 const quiet = (page) => page.locator(".z-\\[90\\]").waitFor({ state: "detached", timeout: 15_000 });
+/** 把当前看得见的那一页往下滚 delta 像素。谁真的在滚就滚谁：页面自己，或者里面那个滚动容器（光看样式不为准） */
+const scrollPageBy = (page, delta) =>
+  page.evaluate((by) => {
+    const main = [...document.querySelectorAll("main")].find((m) => m.getBoundingClientRect().width > 0);
+    const candidates = [];
+    for (let node = main; node && node !== document.body; node = node.parentElement) if (/auto|scroll/.test(getComputedStyle(node).overflowY)) candidates.push(node);
+    candidates.push(document.scrollingElement);
+    for (const box of candidates) {
+      const was = box.scrollTop;
+      box.scrollTop = was + by;
+      if (box.scrollTop !== was) return;
+    }
+  }, delta);
+/** 对话那张：卡片上面的半行不截进来（见 hideCutRows）。对话短的时候滚不动，所以是藏，不是滚 */
+const cleanChatTop = async (page, card) => hideCutRows(page, card);
+/** 底部导航是浮在内容上的，透过它能看到下面的东西。放进推广图的手机框里以后，压在导航栏上的半行看着像坏了：
+ *  把导航栏那一段里的“行”藏掉，导航栏后面留成空白。比一行高得多的（整张卡片）不算行，照常留着 */
+const clearBehindNav = (page) =>
+  page.evaluate(() => {
+    const nav = document.querySelector('nav[aria-label="主导航"]');
+    const main = [...document.querySelectorAll("main")].find((m) => m.getBoundingClientRect().width > 0);
+    if (!nav || !main) return;
+    const zone = nav.getBoundingClientRect();
+    const hits = new Set();
+    for (const element of main.querySelectorAll("*")) {
+      const rect = element.getBoundingClientRect();
+      if (rect.height > 0 && rect.height <= 140 && rect.top < zone.bottom + 4 && rect.bottom > zone.top - 4) hits.add(element);
+    }
+    // 里面的小块跟着外面的一起藏，只藏最外面那一层
+    for (const element of hits) if (!hits.has(element.parentElement)) element.style.visibility = "hidden";
+  });
+/** 底部导航是浮在内容上的：把页面滚到“最后一行完整地落在导航栏上面”，推广图里导航栏下面就不压着半行 */
+const alignAboveNav = async (page) => {
+  const delta = await page.evaluate(() => {
+    const nav = document.querySelector('nav[aria-label="主导航"]');
+    const main = [...document.querySelectorAll("main")].find((m) => m.getBoundingClientRect().width > 0);
+    if (!nav || !main) return 0;
+    const edge = nav.getBoundingClientRect().top;
+    let bottom = -Infinity;
+    for (const row of main.querySelectorAll('button[aria-label^="编辑："]')) {
+      const rect = row.getBoundingClientRect();
+      if (rect.height > 0 && rect.bottom <= edge && rect.bottom > bottom) bottom = rect.bottom;
+    }
+    return Number.isFinite(bottom) ? Math.round(edge - bottom) : 0;
+  });
+  if (delta > 0) await scrollPageBy(page, delta);
+};
 /** 某个标题所在的整张卡片 */
 const cardOf = (page, heading) => page.getByRole("heading", { name: heading, exact: true }).locator("xpath=ancestor::div[contains(@class,'rounded-[20px]')][1]");
 const loadSamples = async (page) => {
@@ -100,8 +148,27 @@ const newPage = async (context) => {
 /** 把一张卡片滚到最上面再截图 */
 const shootCard = async (page, card, name) => {
   await card.evaluate((element) => element.scrollIntoView({ block: "start" }));
+  await hideCutRows(page, card);
   await shot(page, name);
 };
+/** 一块内容在截图里占的百分比（推广页和推广图按这组数从截图里把它裁出来）。padTop：便签顶上的胶带伸在卡片外面，往上多留一点 */
+const frameOf = (locator, padTop = 0) =>
+  locator.evaluate((element, pad) => {
+    const rect = element.getBoundingClientRect();
+    const f = (value) => Math.round(value * 100) / 100;
+    return `--l:${f((rect.left / innerWidth) * 100)};--t:${f(((rect.top - pad) / innerHeight) * 100)};--r:${f((rect.right / innerWidth) * 100)};--b:${f((rect.bottom / innerHeight) * 100)}`;
+  }, padTop);
+/** 对话滚到底时卡片顶不到最上面，上沿会压着上面的半行字（半个气泡最难看）：把被上沿切到的那些行藏掉，那里留成空白。
+ *  只藏“露出一半”的；整行都在屏幕上面的本来就看不见，整行都在上沿下面的照常留着 */
+const hideCutRows = (page, card) =>
+  card.evaluate((element) => {
+    const row = element.closest(".chat-row");
+    if (!row) return;
+    for (let sibling = row.parentElement?.previousElementSibling; sibling; sibling = sibling.previousElementSibling) {
+      const rect = sibling.getBoundingClientRect();
+      if (rect.bottom > 0 && rect.top < 12) sibling.style.visibility = "hidden";
+    }
+  });
 /** 切换外观主题，等页面换完 */
 const pickTheme = async (page, name, expected) => {
   await settings(page, "外观");
@@ -130,36 +197,50 @@ try {
   await page.getByText("今日安排").waitFor();
   await page.getByTestId("daily-plan").waitFor({ timeout: 20_000 });
   await quiet(page);
+  await clearBehindNav(page);
   await shot(page, "today");
+  // 推广页和推广图从这张里裁出“今天的建议”：把取景打出来，对得上 promo/index.html 和 promo-posters.mjs 里写的那组数
+  console.log(`  取景（建议卡）：${await frameOf(page.getByTestId("daily-plan"), 14)}`);
 
   await tab(page, "记账");
   await page.getByRole("heading", { name: "记账", exact: true }).waitFor();
+  await alignAboveNav(page);
+  await clearBehindNav(page);
   await shot(page, "ledger");
 
   // 对话：记一笔账并确认、查账、排一件事、记住一句偏好
   await assistant(page);
-  await page.getByText("或者问我任何事。").waitFor();
+  await shown(page).getByText("想做什么，直接说。").waitFor();
   await say(page, "记一笔午饭 32，地铁 4 块");
-  await page.getByText("待确认的账目", { exact: true }).waitFor({ timeout: 20_000 });
+  await shown(page).getByTestId("actions-card").last().waitFor({ timeout: 20_000 });
   await page.getByRole("button", { name: "确认，保存 2 项" }).click();
   await page.getByText(/已保存：2 笔账已写入账本/).waitFor();
   await say(page, "这个月花了多少");
   await page.getByText(/12 月 1 日到现在/).waitFor({ timeout: 20_000 });
   await assistantDone(page);
   await say(page, "提醒我明天下午 3 点去取快递");
-  await page.getByText("计划草案", { exact: true }).waitFor({ timeout: 20_000 });
+  await shown(page).getByTestId("plan-card").last().waitFor({ timeout: 20_000 });
   await assistantDone(page);
   await quiet(page);
+  // 这张要放进推广图的手机框里：上沿别切着半行，导航栏后面也别压着半行
+  await cleanChatTop(page, shown(page).getByTestId("plan-card").last());
+  await clearBehindNav(page);
   await shot(page, "assistant");
+  // 推广页从这张里裁出整张计划便签，推广图裁出它的上半截（到第一栏的底边为止）：把取景打出来
+  const planNote = shown(page).getByTestId("plan-card").last();
+  const wholeNote = await frameOf(planNote, 14);
+  const firstBlock = await frameOf(planNote.locator(".rounded-\\[14px\\]").first());
+  console.log(`  取景（计划卡）：${wholeNote}`);
+  console.log(`  取景（计划卡上半）：${wholeNote.replace(/--b:[\d.]+$/, firstBlock.match(/--b:[\d.]+$/)[0])}`);
 
   // 一句话记生活：拍那张等确认的卡片。这里不确认，后面的截图就不受它影响
   await say(page, "昨晚睡了七个半小时，今天跑步三十分钟，走了八千步，打卡睡前阅读");
-  const lifeTitle = page.getByText("待确认的生活记录", { exact: true });
-  await lifeTitle.waitFor({ timeout: 20_000 });
+  const lifeCard = shown(page).getByTestId("actions-card").last();
+  await lifeCard.getByText("待确认的生活记录").waitFor({ timeout: 20_000 });
   await assistantDone(page);
   await quiet(page);
   // 对话不会自己滚到这张卡片，得先把它滚上来
-  await shootCard(page, lifeTitle.locator("xpath=ancestor::div[contains(@class,'rounded-[20px]')][1]"), "life-log");
+  await shootCard(page, lifeCard, "life-log");
 
   await say(page, "记住我不吃香菜");
   await shown(page).getByText(/我记下了：不吃香菜/).waitFor({ timeout: 20_000 });
@@ -167,7 +248,7 @@ try {
 
   // 一件没说时间的待办（示例数据里没有，后面拍便利贴要用）
   await say(page, "记一个待办：给妈妈买生日礼物");
-  const todoCard = page.getByText("计划草案", { exact: true }).last().locator("xpath=ancestor::div[contains(@class,'rounded-[20px]')][1]");
+  const todoCard = shown(page).getByTestId("plan-card").last();
   await todoCard.getByText("给妈妈买生日礼物").first().waitFor({ timeout: 20_000 });
   await todoCard.getByRole("button", { name: /^确认，加入 \d+ 项$/ }).click();
   await page.getByText(/项已加入 .*的待办/).last().waitFor({ timeout: 20_000 });
@@ -242,6 +323,44 @@ try {
   await shot(page, "daily-plan");
   await planSheet.getByRole("button", { name: "关闭", exact: true }).click();
 
+  // 设置：对话主题。先拍四种样式的小预览；纯文字那张新开一页只问一句，画面干净、说话人前缀也看得清
+  await settings(page, "对话主题");
+  await page.getByRole("radiogroup", { name: "对话主题" }).waitFor();
+  await shot(page, "chat-theme");
+  {
+    const plain = await newPage(await browser.newContext(contextOptions));
+    await loadSamples(plain);
+    await settings(plain, "对话主题");
+    await plain.getByRole("radio", { name: "纯文字" }).click();
+    await plain.getByRole("button", { name: "保存", exact: true }).click();
+    await plain.getByText("已保存", { exact: true }).waitFor();
+    await quiet(plain);
+    await assistant(plain);
+    await say(plain, "这个月花了多少");
+    await plain.getByText(/12 月 1 日到现在/).first().waitFor({ timeout: 20_000 });
+    await assistantDone(plain);
+    // 气泡是从透明淡入的：等这一页的入场动画都放完再截
+    await plain.waitForFunction(
+      () =>
+        [...document.querySelectorAll("main")]
+          .filter((m) => m.getBoundingClientRect().width > 0)
+          .every((main) => [...main.querySelectorAll(".bubble")].every((b) => Number(getComputedStyle(b).opacity) > 0.99)),
+      null,
+      { timeout: 10_000 },
+    );
+    await plain.locator("main:visible").evaluate((el) => el.scrollTo({ top: 0 }));
+    await quiet(plain);
+    await shot(plain, "chat-plain");
+    await plain.close();
+  }
+
+  // 页头吸顶：今天页往下滚一段，标题和翻日仍停在顶上，内容从它下面过
+  await tab(page, "今天");
+  await page.getByText("今日安排").waitFor();
+  await page.locator("main:visible").evaluate((el) => el.scrollTo({ top: 520 }));
+  await page.waitForTimeout(400);
+  await shot(page, "header-scroll");
+
   // 深色主题
   await pickTheme(page, /^深色/, "dark");
   await tab(page, "今天");
@@ -258,9 +377,9 @@ try {
   // 这台假手机像国行机：没有系统自带的识别，所以点话筒走内置的离线识别
   await app.evaluate(() => Object.assign(window.__native.flags, { mic: "granted", recognizer: false, offline: true, offlineReady: true }));
   await assistant(app);
-  await app.getByText("现在由本机的规则理解你的话").waitFor({ timeout: 20_000 });
+  await shown(app).getByRole("heading", { name: "AI 助手" }).waitFor({ timeout: 20_000 });
   await say(app, "今天有什么安排");
-  await shown(app).getByText(/参考了：/).first().waitFor({ timeout: 20_000 });
+  await shown(app).getByText("参考了本机记录").first().waitFor({ timeout: 20_000 });
   await assistantDone(app);
   await app.getByTestId("voice-mic").click();
   await app.getByText(/正在听/).waitFor({ timeout: 10_000 });
@@ -278,9 +397,10 @@ try {
     picture(path.join(OUT, "ledger.png")),
     picture(path.join(ROOT, "web", "public", "icon-512.png")),
   ]);
-  /** 一台“手机”：深色的边框里放一张截图 */
+  /** 一台“手机”：深色的边框里放一张截图。截图最底下导航栏下面还露着一小条内容（导航是浮在页面上的），
+   *  框里把这一条裁掉：图按高度撑满再往下多出一截，多出来的那截落在框外 */
   const phone = (source, left, top, tilt, front = false) =>
-    `<div style="position:absolute;left:${left}px;top:${top}px;width:336px;height:727px;padding:9px;border-radius:46px;background:#17171a;box-shadow:0 30px 70px rgba(40,20,10,.28);transform:rotate(${tilt}deg) scale(${front ? 1 : 0.94});${front ? "z-index:2" : ""}"><img src="${source}" width="318" height="689" style="display:block;border-radius:38px"></div>`;
+    `<div style="position:absolute;left:${left}px;top:${top}px;width:336px;height:727px;padding:9px;border-radius:46px;background:#17171a;box-shadow:0 30px 70px rgba(40,20,10,.28);transform:rotate(${tilt}deg) scale(${front ? 1 : 0.94});${front ? "z-index:2" : ""}"><div style="height:689px;border-radius:38px;overflow:hidden"><img src="${source}" style="display:block;width:318px;height:701px;object-fit:cover;object-position:center top"></div></div>`;
   const poster = await browser.newPage({ viewport: { width: 1800, height: 1080 }, deviceScaleFactor: 1 });
   await poster.setContent(
     `<!doctype html><html lang="zh-CN"><body style="margin:0;width:1800px;height:1080px;overflow:hidden;position:relative;background:linear-gradient(135deg,#fcfbf9 0%,#f4efe9 55%,#ede4da 100%);color:#1b1b1d;font-family:'PingFang SC','HarmonyOS Sans SC','MiSans','Microsoft YaHei','Noto Sans SC',system-ui,sans-serif">
@@ -288,9 +408,9 @@ try {
 <div style="position:absolute;right:-200px;bottom:-360px;width:900px;height:900px;border-radius:50%;background:radial-gradient(circle,#e9dccf 0%,rgba(233,220,207,0) 70%)"></div>
 <div style="position:absolute;left:120px;top:226px;width:620px">
 <img src="${icon}" width="132" height="132" style="border-radius:34px;box-shadow:0 18px 40px rgba(60,30,20,.16)">
-<div style="margin-top:40px;font-family:'Noto Serif SC','Source Han Serif SC','Songti SC','STSong','SimSun',Georgia,serif;font-size:118px;line-height:1;letter-spacing:10px">拾光</div>
+<div style="margin-top:40px;font-family:'Songti SC','STSong','Noto Serif SC','Source Han Serif SC','SimSun',Georgia,serif;font-size:118px;line-height:1;letter-spacing:10px">拾光</div>
 <div style="margin-top:26px;font-size:34px;letter-spacing:4px;color:#5c5650">个人生活助手</div>
-<div style="margin-top:44px;font-size:26px;line-height:2;color:#3d3936">说几句话，把一天排好，到点提醒<br>记账、识图、每日总结，都在一个对话框里<br><span style="color:#c8553d">没有服务器，数据只留在你的手机里</span></div>
+<div style="margin-top:44px;font-size:26px;line-height:2;color:#3d3936">说几句话，把一天排好，到点提醒<br>记账、识图、每日总结，都在一个对话框里<br><span style="color:#c8553d">没有账号，数据默认只留在你的手机里</span></div>
 </div>
 <div style="position:absolute;left:780px;top:0;width:960px;height:1080px">${phone(ledger, 0, 236, -5)}${phone(today, 624, 236, 5)}${phone(chat, 312, 168, 0, true)}</div>
 </body></html>`,

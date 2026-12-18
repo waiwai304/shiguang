@@ -23,6 +23,14 @@ import { deleteRecord, insertRecords, listRecords } from "./health";
 import { deleteTransaction, insertTransaction, listTransactions, monthlyTotals, summarizeLedger, updateTransaction } from "./ledger";
 import { clearSample, hasSample, seedSample } from "./seed";
 import { loadSettings, updateSettings } from "./settings";
+import { activatePlan, deviceIdOf, ensurePlan, loadPlan, notePlanClock, notePlanLimited, notePlanUsage, planHeaderProvider, planPublic, refreshPlan, removePlan, setPlanPaused, withPlan } from "./plan";
+import { setChatHeaderProvider, setChatHooks } from "./ai/client";
+import type { PlanPublic } from "../shared/plan";
+import {
+  adoptCloudKey, backupNow, bindCloud, cloudPublic, createCloudKey, deleteCloudBackup, downloadCloudBackup,
+  forgetCloud, listCloudBackups, maybeAutoBackup, revealCloudKey, setCloudOptions,
+} from "./cloud";
+import type { CloudBackupEntry, CloudBackupResult, CloudProgress, CloudPublic, CloudVault } from "../shared/cloud";
 import { backupFileName, exportAll, exportSelected, importBackup, readBackup } from "./transfer";
 import type { ParsedBackup } from "./transfer";
 import { appendChat, loadChat, recentTurns } from "./chat";
@@ -164,6 +172,42 @@ export interface LocalApi {
   updateSettings(patch: SettingsUpdate): Promise<PublicSettings>;
   testAi(target?: AiProbeTarget): Promise<AiTestResponse>;
 
+  // ───────────── 套餐（按月订阅的云端模型） ─────────────
+
+  /** 用卡密开通这台手机。卡密在服务端和设备绑定 */
+  activatePlan(code: string): Promise<PlanPublic>;
+  /** 重新问一次服务端：到期时间、凭证以这次为准 */
+  refreshPlan(): Promise<PlanPublic>;
+  /** 先不用套餐的接口 / 再用上 */
+  setPlanPaused(paused: boolean): Promise<PlanPublic>;
+  /** 在这台手机上删掉套餐记录。卡密在服务端仍然有效 */
+  removePlan(): Promise<PlanPublic>;
+  /** 这台手机的编号：买卡密时带上，卖家把卡密绑到它上面 */
+  planDeviceId(): Promise<string>;
+
+  // ───────────── 云端备份（打包、加密后存到发行方的服务器，靠备份密钥找回） ─────────────
+
+  /** 生成一把新的备份密钥。返回密钥原文，界面只在用户确认保存之前显示它 */
+  createCloudBackupKey(device: string): Promise<string>;
+  /** 换手机：输入以前保存的备份密钥，交给服务端认一次 */
+  adoptCloudBackupKey(input: string, device: string): Promise<{ key: string; vault: CloudVault }>;
+  /** 让服务端认一次本机的密钥：生成之后第一次用，或者上一次没连上 */
+  bindCloudBackup(): Promise<{ vault: CloudVault }>;
+  setCloudBackupOptions(patch: { auto?: boolean; includeKey?: boolean }): Promise<CloudPublic>;
+  /** 密钥原文。界面要先问过用户 */
+  revealCloudBackupKey(): Promise<string>;
+  /** 现在备份一次 */
+  runCloudBackup(onProgress?: (progress: CloudProgress) => void): Promise<CloudBackupResult>;
+  /** 到点了的自动备份：没开、不到时候、正在做都返回 false；失败原因记在本机，不抛出 */
+  autoCloudBackup(): Promise<boolean>;
+  listCloudBackups(): Promise<CloudBackupEntry[]>;
+  /** 取回一份备份并解开，内容和“导入备份”选好文件之后拿到的一样 */
+  downloadCloudBackup(id: string): Promise<ParsedBackup>;
+  /** 删掉云端的一份；"all" 是全部。本机的密钥留着 */
+  deleteCloudBackup(target: string | "all"): Promise<void>;
+  /** 在这台手机上忘掉备份密钥。deleteRemote 为真时连云端的备份一起删 */
+  forgetCloudBackup(deleteRemote: boolean): Promise<void>;
+
   seedSample(): Promise<void>;
   clearSample(): Promise<void>;
   /** 清空这台手机上的全部数据 */
@@ -205,6 +249,27 @@ export function createLocalApi(storePromise: Promise<Store>): LocalApi {
   const today = () => todayLocal();
   const dayOf = (value?: string) => normalizeDateInput(value ?? "", today());
 
+  /**
+   * 喂给模型的那份设置：套餐在用时，地址和凭证换成套餐的（凭证快过期会先换一对新的）。
+   * 界面、备份、提醒里显示的还是用户自己填的那份（loadSettings）。
+   */
+  const aiSettings = async (store: Store): Promise<Settings> => withPlan(await loadSettings(store), await ensurePlan(store));
+
+  // 走套餐的模型请求要带上设备号和这台手机的签名；服务器报回来的用量、“今天用完了”记进本机
+  setChatHeaderProvider(planHeaderProvider(() => storePromise));
+  setChatHooks({
+    onPlanLimited: async (used, limit, retryAfter) => {
+      await notePlanLimited(await storePromise, used, limit, retryAfter);
+      await dataChanged();
+    },
+    onPlanUsage: async (used, limit) => {
+      await notePlanUsage(await storePromise, used, limit);
+    },
+    onPlanClock: async (serverTime) => {
+      await notePlanClock(await storePromise, serverTime);
+    },
+  });
+
   async function dayDetail(date: string): Promise<DayDetail> {
     const store = await storePromise;
     // 不限时间、还没做完的待办会从更早的日子顺延过来，所以这里读的是“这一天要面对的”，不只是这一天记下的
@@ -222,12 +287,16 @@ export function createLocalApi(storePromise: Promise<Store>): LocalApi {
     async bootstrap(): Promise<BootstrapResponse> {
       const store = await storePromise;
       const settings = await loadSettings(store);
+      // 显示用的是“实际会用的那份”：套餐在用时，模式是云端、模型名取套餐给的
+      const effective = withPlan(settings, await loadPlan(store));
       return {
         now: new Date().toISOString(),
         today: today(),
-        aiMode: resolveAiMode(settings.ai),
-        aiModel: settings.ai.provider === "device" ? DEVICE_MODEL : settings.ai.textModel,
+        aiMode: resolveAiMode(effective.ai),
+        aiModel: effective.ai.provider === "device" ? DEVICE_MODEL : effective.ai.textModel,
         settings: toPublicSettings(settings),
+        plan: await planPublic(store),
+        cloud: await cloudPublic(store),
         inboxPending: await pendingCount(store),
         hasSampleData: await hasSample(store),
       };
@@ -259,7 +328,7 @@ export function createLocalApi(storePromise: Promise<Store>): LocalApi {
       await dataChanged();
     },
 
-    plan: async (input, emit) => generatePlan(await storePromise, await loadSettings(await storePromise), input, emit),
+    plan: async (input, emit) => generatePlan(await storePromise, await aiSettings(await storePromise), input, emit),
 
     async confirmPlan(draft, now = new Date()) {
       const result = await confirmPlan(await storePromise, await loadSettings(await storePromise), draft, "", now);
@@ -282,13 +351,13 @@ export function createLocalApi(storePromise: Promise<Store>): LocalApi {
       await dataChanged();
     },
 
-    analyzeImages: async (images) => analyzeImages(await loadSettings(await storePromise), images),
+    analyzeImages: async (images) => analyzeImages(await aiSettings(await storePromise), images),
 
     // ───────────── 通知收件箱 ─────────────
 
     ingestNotification: async (input) => {
       const store = await storePromise;
-      const res = await ingestNotification(store, await loadSettings(store), input);
+      const res = await ingestNotification(store, await aiSettings(store), input);
       await dataChanged();
       return res;
     },
@@ -320,7 +389,7 @@ export function createLocalApi(storePromise: Promise<Store>): LocalApi {
     reviews: async (days) => listReviews(await storePromise, addDays(today(), -(Math.min(90, Math.max(1, Math.round(days) || 14)) - 1)), today()),
 
     async createReview(date) {
-      const res = await createReview(await storePromise, await loadSettings(await storePromise), date ?? today());
+      const res = await createReview(await storePromise, await aiSettings(await storePromise), date ?? today());
       await dataChanged();
       return res;
     },
@@ -355,7 +424,7 @@ export function createLocalApi(storePromise: Promise<Store>): LocalApi {
 
     search: async (query, options = {}) => searchRecords(await storePromise, query, { diary: options.diary === true }),
     timeline: async (date) => dayTimeline(await storePromise, dayOf(date)),
-    report: async (kind, anchor) => buildReport(await storePromise, await loadSettings(await storePromise), kind, dayOf(anchor)),
+    report: async (kind, anchor) => buildReport(await storePromise, await aiSettings(await storePromise), kind, dayOf(anchor)),
 
     // ───────────── 智能助手 ─────────────
 
@@ -373,7 +442,7 @@ export function createLocalApi(storePromise: Promise<Store>): LocalApi {
 
     agent: async (text, emit, diary) => {
       const store = await storePromise;
-      const settings = await loadSettings(store);
+      const settings = await aiSettings(store);
       const trimmed = text.trim();
       // 在任何记忆、摘要、待确认操作前分流。没有授权时普通调用不会查询日记目录。
       if (diary !== undefined) return askDiary(store, settings, diary, trimmed, emit);
@@ -490,10 +559,10 @@ export function createLocalApi(storePromise: Promise<Store>): LocalApi {
 
     // ───────────── 语音对话 ─────────────
 
-    transcribeSpeech: async (send) => transcribeSpeech(await loadSettings(await storePromise), send),
+    transcribeSpeech: async (send) => transcribeSpeech(await aiSettings(await storePromise), send),
 
     async voiceSettings() {
-      return voicePrefsOf(await loadSettings(await storePromise));
+      return voicePrefsOf(await aiSettings(await storePromise));
     },
 
     // ───────────── 助手记忆与每日推荐 ─────────────
@@ -537,7 +606,7 @@ export function createLocalApi(storePromise: Promise<Store>): LocalApi {
     /** now 只在测试里指定；平时就是此刻 */
     async dailyRecommendation(now = new Date()) {
       const store = await storePromise;
-      const settings = await loadSettings(store);
+      const settings = await aiSettings(store);
       if (!settings.assistant.dailyPlan) return null;
       const stored = await loadDailyPlan(store);
       // 一天只排一次：排过的今天不再动，用掉了或先不用了就不再出现
@@ -565,7 +634,7 @@ export function createLocalApi(storePromise: Promise<Store>): LocalApi {
 
     async regenerateDailyRecommendation(now = new Date()) {
       const store = await storePromise;
-      const settings = await loadSettings(store);
+      const settings = await aiSettings(store);
       if (!settings.assistant.dailyPlan) return null;
       const stored = await loadDailyPlan(store);
       const earlier = stored?.date === todayLocal(now) ? stored : null;
@@ -596,7 +665,7 @@ export function createLocalApi(storePromise: Promise<Store>): LocalApi {
     },
 
     async testAi(target): Promise<AiTestResponse> {
-      const settings = await loadSettings(await storePromise);
+      const settings = await aiSettings(await storePromise);
       if (settings.ai.provider === "device") return testDeviceModel(target);
       const engine = target && settings.ai.provider === "auto" ? new LiveEngine(settings.ai) : createEngine(settings);
       const model = target === "text" ? settings.ai.textModel : engine.model;
@@ -606,6 +675,88 @@ export function createLocalApi(storePromise: Promise<Store>): LocalApi {
       } catch (err) {
         return { ok: false, aiMode: engine.mode, model, message: err instanceof Error ? err.message : String(err), latencyMs: 0 };
       }
+    },
+
+    // ───────────── 套餐 ─────────────
+
+    async activatePlan(code) {
+      const plan = await activatePlan(await storePromise, code);
+      await dataChanged();
+      return plan;
+    },
+
+    async refreshPlan() {
+      const plan = await refreshPlan(await storePromise);
+      await dataChanged();
+      return plan;
+    },
+
+    async setPlanPaused(paused) {
+      const plan = await setPlanPaused(await storePromise, paused);
+      await dataChanged();
+      return plan;
+    },
+
+    async removePlan() {
+      const plan = await removePlan(await storePromise);
+      await dataChanged();
+      return plan;
+    },
+
+    planDeviceId: async () => deviceIdOf(await storePromise),
+
+    // ───────────── 云端备份 ─────────────
+
+    async createCloudBackupKey(device) {
+      const key = await createCloudKey(await storePromise, device);
+      await dataChanged();
+      return key;
+    },
+
+    async adoptCloudBackupKey(input, device) {
+      const result = await adoptCloudKey(await storePromise, input, device);
+      await dataChanged();
+      return result;
+    },
+
+    async bindCloudBackup() {
+      const result = await bindCloud(await storePromise);
+      await dataChanged();
+      return result;
+    },
+
+    async setCloudBackupOptions(patch) {
+      const state = await setCloudOptions(await storePromise, patch);
+      await dataChanged();
+      return state;
+    },
+
+    revealCloudBackupKey: async () => revealCloudKey(await storePromise),
+
+    async runCloudBackup(onProgress) {
+      const result = await backupNow(await storePromise, onProgress);
+      await dataChanged();
+      return result;
+    },
+
+    async autoCloudBackup() {
+      const done = await maybeAutoBackup(await storePromise);
+      if (done) await dataChanged();
+      return done;
+    },
+
+    listCloudBackups: async () => listCloudBackups(await storePromise),
+
+    downloadCloudBackup: async (id) => downloadCloudBackup(await storePromise, id),
+
+    async deleteCloudBackup(target) {
+      await deleteCloudBackup(await storePromise, target);
+      await dataChanged();
+    },
+
+    async forgetCloudBackup(deleteRemote) {
+      await forgetCloud(await storePromise, deleteRemote);
+      await dataChanged();
     },
 
     // ───────────── 示例数据、清空、备份 ─────────────

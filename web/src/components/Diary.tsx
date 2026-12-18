@@ -59,7 +59,7 @@ export function DiarySection({ today }: { today: string }) {
         <div className="glass-surface rounded-[22px] border px-6 py-9">
           <BookOpen size={27} strokeWidth={1.5} className="mb-5 text-accent-deep" />
           <p className="font-display text-lg font-semibold">今天，想记住哪一刻？</p>
-          <p className="mt-2 text-sm leading-relaxed text-ink-soft">点「写日记」开始。每天可以写多篇，也可以选以前的日期补写。</p>
+          <p className="mt-2 text-sm leading-relaxed text-ink-soft">每天可以写多篇，也可以补写以前的日期。</p>
         </div>
       )}
       {visible.map((item, i) => (

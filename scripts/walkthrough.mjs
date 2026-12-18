@@ -2,10 +2,10 @@
 // 前置：先 npm run build，再在另一个终端运行 npm run preview（端口 5180）。
 // 运行：npm run walkthrough      截图输出到 demo-shots/
 import { chromium } from "playwright-core";
-import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
-import os from "node:os";
+import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { installFakeBridge } from "./fake-native-bridge.mjs";
 
 const BASE = process.env.APP_URL ?? "http://127.0.0.1:5180";
 const OUT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../demo-shots");
@@ -29,7 +29,9 @@ async function step(name, run) {
     await run();
   } catch (err) {
     failed += 1;
-    console.error(`  ✗ 抛出了异常：${err instanceof Error ? err.message.split("\n")[0] : String(err)}`);
+    // 带上 Playwright 调用记录的前几行：点不动的时候，里面写着是没显示、还在动，还是被别的元素挡住了
+    const reason = err instanceof Error ? err.message : String(err);
+    console.error(`  ✗ 抛出了异常：${reason.split("\n").slice(0, 12).map((line) => line.slice(0, 220)).join("\n    ")}`);
     // 失败时留下现场：一张截图和页面上的文字，方便对照
     const file = path.join(OUT, `fail-${String(stepNo).padStart(2, "0")}.png`);
     await page.screenshot({ path: file }).catch(() => {});
@@ -65,10 +67,14 @@ const shot = async (name) => {
   await settle();
   await page.screenshot({ path: path.join(OUT, `${name}.png`) });
 };
-/** 截整页：先把视口拉到和内容一样高，吸底的元素才会画在该在的位置 */
+/** 截整页：先把视口拉到和内容一样高，吸底的元素才会画在该在的位置。
+ *  页面在 main.page-scroll 里自己滚（不是文档在滚），所以要量那一块的内容高度 */
 async function shotFull(name) {
   await settle();
-  const height = await page.evaluate(() => document.documentElement.scrollHeight);
+  const height = await page.evaluate(() => {
+    const scroller = [...document.querySelectorAll("main")].find((m) => m.getBoundingClientRect().width > 0);
+    return Math.max(document.documentElement.scrollHeight, scroller ? scroller.scrollHeight + 120 : 0);
+  });
   await page.setViewportSize({ width: PHONE.width, height: Math.min(4600, Math.max(PHONE.height, height)) });
   await page.waitForTimeout(250);
   await page.screenshot({ path: path.join(OUT, `${name}.png`) });
@@ -80,7 +86,8 @@ const settings = async (name) => {
   await tab("设置");
   await page.getByTestId("settings-index").getByRole("button", { name, exact: true }).click();
 };
-const assistant = () => page.getByRole("button", { name: "AI 助手" }).click();
+// 限定在底部导航里：助手页标题旁的问号写着「说明：AI 助手现在怎么回答」，不限定会撞名
+const assistant = () => page.locator('nav[aria-label="主导航"]').getByRole("button", { name: "AI 助手" }).click();
 const input = () => page.getByPlaceholder("想做什么、想问什么");
 /** 助手页一直挂在文档里（切走时只是藏起来），所以找当前页面上的元素时要限定在看得见的那一块 */
 const shown = () => page.locator("main:visible");
@@ -88,8 +95,31 @@ const say = async (text) => {
   await input().fill(text);
   await input().press("Enter");
 };
-const noOverflow = () => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1);
+/** 看得见的那一页有没有横向溢出。页面在 main.page-scroll 里滚，文档本身不再变宽，两个都量 */
+const noOverflow = () =>
+  page.evaluate(() => {
+    const scroller = [...document.querySelectorAll("main")].find((m) => m.getBoundingClientRect().width > 0);
+    const doc = document.documentElement.scrollWidth <= window.innerWidth + 1;
+    const inner = !scroller || scroller.scrollWidth <= scroller.clientWidth + 1;
+    return doc && inner;
+  });
 const bodyText = () => page.locator("body").innerText();
+/** 把一块里看得见的问号逐个点开，收齐里面的说明（点开后按 Esc 关掉）。说明不点开时不在页面文字里 */
+async function hintTexts(scope) {
+  const dots = scope.getByTestId("hint");
+  const out = [];
+  for (let i = 0; i < (await dots.count()); i++) {
+    const dot = dots.nth(i);
+    if (!(await dot.isVisible())) continue;
+    await dot.click();
+    const bubble = page.getByTestId("hint-bubble");
+    await bubble.waitFor();
+    out.push(await bubble.innerText());
+    await page.keyboard.press("Escape");
+    await bubble.waitFor({ state: "detached" });
+  }
+  return out.join("\n");
+}
 /** 从今天起 n 天后的日期（YYYY-MM-DD） */
 const wantDate = (n) => {
   const d = new Date();
@@ -153,8 +183,18 @@ await step("记账页", async () => {
 });
 
 await step("手动记一笔、改、删", async () => {
+  // 悬浮按钮可以先拖到顺手的位置：按住挪一段，位置要记在本机
+  const fab = page.getByRole("button", { name: "记一笔", exact: true });
+  const before = await fab.boundingBox();
+  await page.mouse.move(before.x + before.width / 2, before.y + before.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(before.x + before.width / 2 - 120, before.y + before.height / 2 - 140, { steps: 8 });
+  await page.mouse.up();
+  const after = await fab.boundingBox();
+  check(after.x < before.x - 60 && after.y < before.y - 80, "记一笔的按钮拖到了新位置", { before, after });
   await page.getByRole("button", { name: "记一笔", exact: true }).click();
   await page.getByRole("dialog", { name: "记一笔" }).waitFor();
+  check(true, "拖过之后再点，打开的还是记一笔的弹层");
   await page.getByLabel("金额").fill("23.5");
   await page.getByRole("dialog").getByRole("button", { name: "交通" }).click();
   await page.getByPlaceholder("例如：午饭、打车、日用品").fill("打车回家");
@@ -181,23 +221,38 @@ await step("手动记一笔、改、删", async () => {
   // “已删除”的提示比列表重绘早一拍：等到这一行真的从页面里没了再下结论
   await page.getByRole("button", { name: "编辑：打车回家" }).waitFor({ state: "detached" });
   check(true, "删除后不在列表里");
+
+  // 拖出来的位置要记住：刷新之后还在同一个地方
+  const savedX = after.x;
+  const savedY = after.y;
+  await page.reload({ waitUntil: "networkidle" });
+  await tab("记账");
+  const restored = await page.getByRole("button", { name: "记一笔", exact: true }).boundingBox();
+  check(Math.abs(restored.x - savedX) < 2 && Math.abs(restored.y - savedY) < 2, "刷新后按钮还在拖到的地方", { savedX, savedY, restored });
+  await page.evaluate(() => localStorage.removeItem("shiguang-ledger-fab"));
+  await page.reload({ waitUntil: "networkidle" });
+  await tab("记账");
+  const back = await page.getByRole("button", { name: "记一笔", exact: true }).boundingBox();
+  check(back.x > restored.x + 60, "位置清掉之后回到右下角", back);
 });
 
 let ledgerCount = 0;
 await step("助手：记一笔账", async () => {
   ledgerCount = await page.locator('button[aria-label^="编辑："]').count();
   await assistant();
-  await page.getByText("或者问我任何事。").waitFor();
+  await shown().getByText("想做什么，直接说。").waitFor();
+  check((await shown().locator(".bubble-other").count()) === 1, "空状态下先由助手说一句（气泡）");
   await shot("05-assistant-empty");
-  await page.getByRole("button", { name: /记一笔午饭 32，地铁 4 块/ }).click();
-  await page.getByText("待确认的账目", { exact: true }).waitFor({ timeout: 20_000 });
-  const card = page.getByText("待确认的账目", { exact: true }).locator("xpath=ancestor::div[contains(@class,'rounded-[20px]')][1]");
+  await shown().getByRole("button", { name: /记一笔午饭 32，地铁 4 块/ }).click();
+  const card = page.getByTestId("actions-card").last();
+  await card.waitFor({ timeout: 20_000 });
   const cardText = await card.innerText();
-  check(cardText.includes("午饭") && cardText.includes("地铁"), "认出了两笔", cardText);
+  check(cardText.includes("待确认的账目") && cardText.includes("午饭") && cardText.includes("地铁"), "认出了两笔", cardText);
   check(cardText.includes("餐饮") && cardText.includes("交通"), "分类对了", cardText);
   check(cardText.includes("32.00") && cardText.includes("4.00"), "金额对了", cardText);
+  check(!cardText.includes("确认后才会保存"), "标题“待确认的账目”自己说明还没写入，不再加问号");
   await shot("06-assistant-actions");
-  await page.getByRole("button", { name: "确认，保存 2 项" }).click();
+  await card.getByRole("button", { name: "确认，保存 2 项" }).click();
   await page.getByText(/已保存：2 笔账已写入账本/).waitFor();
   await tab("记账");
   // 等新记的那一笔出现，再数行数（ 示例数据里也有叫“午饭”的账，所以要连金额一起找 ）
@@ -213,13 +268,13 @@ await step("助手：对话里说“确认”，账真的写进账本", async ()
   const before = await page.locator('button[aria-label^="编辑："]').count();
   await assistant();
   await say("记一笔咖啡 8");
-  await page.getByText("待确认的账目", { exact: true }).last().waitFor({ timeout: 20_000 });
-  await page.getByText("确认后才会保存，现在还没有写入").last().waitFor();
+  const card = page.getByTestId("actions-card").last();
+  await card.waitFor({ timeout: 20_000 });
   await say("确认");
   await shown().getByText(/好，都写进账本了/).waitFor({ timeout: 20_000 });
   const answer = await shown().getByText(/好，都写进账本了/).innerText();
   check(/咖啡/.test(answer) && /本月支出到 [\d,.]+ 元/.test(answer), "回答里是真正写进去的内容和本月合计", answer);
-  await shown().getByText(/1 笔账已写入账本/).waitFor({ timeout: 10_000 });
+  await page.getByText(/已保存：1 笔账已写入账本/).waitFor({ timeout: 10_000 });
   check(true, "待确认的卡片换成了“已保存”");
   await shot("06b-assistant-confirm-text");
   await tab("记账");
@@ -251,13 +306,26 @@ await step("助手：查账与问答", async () => {
   await shotFull("08-assistant-full");
 });
 
+/** 当前页面上所有计划卡片（便签），按出现的先后排。确认过的换成另一张，不在这里 */
+const planCards = () => shown().getByTestId("plan-card");
+/** 卡片标题下面那一行，写着排的是哪一天 */
+const planDay = async (index) => planCards().nth(index).getByTestId("plan-day").innerText();
+
+/** 等最新的一张计划卡片写好（还在想的时候是一串跳动的点，还不是卡片），把它返回出来 */
+const lastPlan = async () => {
+  const card = planCards().last();
+  await card.waitFor({ timeout: 20_000 });
+  return card;
+};
+
 await step("助手：加一条待办", async () => {
   await say("提醒我明天下午 3 点去取快递");
-  await page.getByText("计划草案", { exact: true }).waitFor({ timeout: 20_000 });
-  const plan = page.getByText("计划草案", { exact: true }).locator("xpath=ancestor::div[contains(@class,'rounded-[20px]')][1]");
+  const plan = await lastPlan();
   const planText = await plan.innerText();
   check(planText.includes("去取快递") && planText.includes("15:00"), "排出 15:00 取快递", planText);
   check(!planText.includes("待办事项"), "没有多出一项“待办事项”", planText);
+  check(await plan.evaluate((el) => el.classList.contains("note-card")), "推荐写在便签卡片上");
+  check(!planText.includes("这只是草案"), "标题“计划草案”自己说明是草案，不再加问号");
   await shot("09-assistant-plan");
   await plan.getByRole("button", { name: "确认，加入 1 项" }).click();
   await page.getByText(/1 项已加入/).waitFor();
@@ -268,32 +336,22 @@ await step("助手：加一条待办", async () => {
   await shot("10-tomorrow");
 });
 
-/** 当前页面上所有计划卡片，按出现的先后排 */
-const planCards = () => page.getByText("计划草案", { exact: true }).locator("xpath=ancestor::div[contains(@class,'rounded-[20px]')][1]");
-/** 卡片标题下面那一行，写着排的是哪一天 */
-const planDay = async (index) => (await planCards().nth(index).innerText()).split("\n")[1];
-
-/** 等最新的一张计划卡片写好（还在想的时候卡片上没有“计划草案”这几个字），把它返回出来 */
-const lastPlan = async () => {
-  const card = planCards().last();
-  await card.waitFor({ timeout: 20_000 });
-  return card;
-};
-
 await step("助手：没说时间的记成待办，不替用户定时间", async () => {
   await assistant();
   await say("记一个待办：给妈妈买生日礼物");
   const card = await lastPlan();
   const text = await card.innerText();
   check(text.includes("给妈妈买生日礼物"), "记下了这件事", text);
-  check(text.includes("不限时间") && !/\d{2}:\d{2}\s*[–-]/.test(text), "没说时间，就没有替用户定时间", text);
+  const todos = card.getByTestId("plan-todos");
+  const todoText = (await todos.count()) === 1 ? await todos.innerText() : "";
+  check(todoText.includes("给妈妈买生日礼物") && todoText.includes("待办 · 不提醒") && !/\d{2}:\d{2}/.test(todoText), "没说时间，就记成待办，没有替用户定时间", todoText);
   await shot("10b-assistant-todo");
   await card.getByRole("button", { name: /确认，加入 \d+ 项/ }).click();
   await page.getByText(/项已加入 .*的待办/).last().waitFor();
   await tab("今天");
   await page.locator("main:visible").getByText("给妈妈买生日礼物").first().waitFor();
   const todayText = await page.locator("main:visible").innerText();
-  check(todayText.includes("待办") && todayText.includes("不限时间 · 不提醒"), "今天页多了一块不限时间的待办", todayText.slice(0, 500));
+  check(todayText.includes("待办") && todayText.includes("给妈妈买生日礼物"), "今天页多了一块待办", todayText.slice(0, 500));
   check(await noOverflow(), "没有横向溢出");
   await shot("10c-today-todo");
 });
@@ -306,7 +364,7 @@ await step("助手：三天后的事记在三天后；没做完的待办跟着�
   check(text.includes("续借图书馆的书"), "三天后的事也记下了", text);
   const [, month, day] = wantDate(3).split("-");
   const wantLabel = `${Number(month)}月${Number(day)}日`;
-  const planDayText = text.split("\n")[1];
+  const planDayText = await card.getByTestId("plan-day").innerText();
   check(planDayText.includes(wantLabel), "排在了三天后", { planDayText, wantLabel });
   await card.getByRole("button", { name: /确认，加入 \d+ 项/ }).click();
   await page.getByText(/项已加入 .*的待办/).last().waitFor();
@@ -330,9 +388,9 @@ await step("助手：粘贴通知", async () => {
 
 await step("助手：回答写明参考了什么，并接得住追问", async () => {
   await say("今天有什么安排");
-  await shown().getByText(/参考了：/).first().waitFor({ timeout: 20_000 });
-  const note = await shown().getByText(/参考了：/).first().innerText();
-  check(note.includes("今天的安排"), "回答下面写明参考了哪些数据", note);
+  // 回答下面留“参考了本机记录”几个字；读了哪些数据不展开，标签自己说明
+  await shown().getByText("参考了本机记录").first().waitFor({ timeout: 20_000 });
+  check(true, "回答下面标着“参考了本机记录”");
   await shot("09b-assistant-context");
 
   const before = await planCards().count();
@@ -559,8 +617,8 @@ await step("重新打开后接着上次的对话；可以清空", async () => {
   await page.getByRole("button", { name: "清空对话" }).click();
   await page.getByRole("dialog").getByRole("button", { name: "清空", exact: true }).click();
   await page.getByText("对话已清空").waitFor();
-  await page.getByText("或者问我任何事。").waitFor();
-  check((await shown().getByText(/参考了：/).count()) === 0, "对话清掉后回到开头");
+  await shown().getByText("想做什么，直接说。").waitFor();
+  check((await shown().getByText("参考了本机记录").count()) === 0, "对话清掉后回到开头");
   check((await page.getByRole("button", { name: "清空对话" }).count()) === 0, "没有对话时不再显示清空按钮");
   await shot("15c-assistant-cleared");
 
@@ -646,9 +704,17 @@ const pickTheme = async (name, expected) => {
   await radio.click();
   await appearanceCard().getByRole("button", { name: "保存", exact: true }).click();
   await page.getByText("已保存").waitFor();
-  // 等设置读回来、换主题的那一下生效，底色过渡完
+  // 等设置读回来、换主题的那一下生效
   await page.waitForFunction((want) => document.documentElement.dataset.theme === want, expected, { timeout: 10_000 });
-  await page.waitForTimeout(400);
+  // 底色有 0.25 秒的过渡；页面忙的时候这一下会晚一点才开始，所以等它真的换完，而不是数着时间等
+  await page.waitForFunction(
+    (want) => {
+      const paper = getComputedStyle(document.querySelector(".app-shell")).backgroundColor.match(/\d+/g).map(Number);
+      return want === "light" ? paper[0] >= 240 : paper.every((n) => n < 32);
+    },
+    expected,
+    { timeout: 10_000 },
+  );
 };
 
 await step("深色主题：黑底；刷新后还在", async () => {
@@ -710,11 +776,29 @@ await step("今天的建议：先不用、换一版、过目后写进日程", as
   await timed.clock.setFixedTime(morning);
   page = timed;
   await page.goto(BASE, { waitUntil: "networkidle" });
+  try {
+    await dailyPlanChecks();
+  } catch (err) {
+    // 失败现场要赶在关掉这一页之前留下（step 里统一截的那张，截到的已经是换回去的那一页了）
+    const file = path.join(OUT, "fail-daily-plan.png");
+    await page.screenshot({ path: file }).catch(() => {});
+    console.error("  这一步的截图：", file);
+    throw err;
+  } finally {
+    // 不管成没成都换回原来的页面，后面的步骤才接着在原来那一份上跑
+    await page.close().catch(() => {});
+    page = realPage;
+  }
+});
 
+/** 「今天的建议」那一步在定住时间的新页面上要查的事（页面是外面临时换上去的那一页） */
+async function dailyPlanChecks() {
   const card = page.getByTestId("daily-plan");
   await card.waitFor({ timeout: 20_000 });
   const text = await card.innerText();
-  check(text.includes("今天的建议") && text.includes("按你最近的记录排的") && text.includes("参考了：") && text.includes("确认后才会写进日程"), "打开今天页就有一版建议，并说明确认后才写进日程", text);
+  check(text.includes("今天的建议") && text.includes("按你最近的记录排的"), "打开今天页就有一版建议", text);
+  // 标题“今天的建议”自己说明，不再加问号；下面的小标签写着参考了什么
+  check(text.includes("参考了本机记录") && !text.includes("确认了才写进日程"), "便签上只留标题和“参考了本机记录”，没有问号");
   check(/\d{2}:\d{2}/.test(text), "有具体的时间", text);
   check(await noOverflow(), "带着这张卡片，今天页没有横向溢出");
   await shot("19-daily-plan");
@@ -751,7 +835,7 @@ await step("今天的建议：先不用、换一版、过目后写进日程", as
   const sheet = page.getByRole("dialog", { name: "今天的建议" });
   await sheet.waitFor();
   const sheetText = await sheet.innerText();
-  check(sheetText.includes("确认后才会写入日程"), "过目的那一页也写明确认后才写入", sheetText);
+  check(sheetText.includes("今天的建议") && !sheetText.includes("这只是草案"), "过目的那一页也是便签，标题自己说明，没有问号");
   await shot("19b-daily-plan-sheet");
   const countBefore = Number((await page.locator("main:visible").innerText()).match(/今日安排\s*(\d+)\s*项/)?.[1]);
   await sheet.getByRole("button", { name: /^确认，加入 \d+ 项$/ }).click();
@@ -761,10 +845,7 @@ await step("今天的建议：先不用、换一版、过目后写进日程", as
   const countAfter = Number((await page.locator("main:visible").innerText()).match(/今日安排\s*(\d+)\s*项/)?.[1]);
   check(countAfter > countBefore, "确认的几项写进了今天的安排，卡片收起", { countBefore, countAfter });
   await shot("19c-today-after-plan");
-
-  await page.close();
-  page = realPage;
-});
+}
 
 await step("语音对话：网页里没有话筒，设置里说明只有安卓应用才有", async () => {
   await settings("语音对话");
@@ -772,6 +853,7 @@ await step("语音对话：网页里没有话筒，设置里说明只有安卓�
   await card.scrollIntoViewIfNeeded();
   const text = await card.innerText();
   check(text.includes("语音对话") && text.includes("装成安卓应用之后才有"), "网页里写明语音对话要装成安卓应用", text.slice(0, 300));
+  check(!text.includes("不经过输入法") && (await hintTexts(card)).includes("不经过输入法"), "怎么用收在标题旁的问号里");
   check((await card.getByRole("button", { name: /试一下/ }).count()) === 0, "网页里没有“试一下”");
 
   // 浏览器里没有原生层，助手页也不该冒出一个点不动的话筒
@@ -825,6 +907,52 @@ await step("角色卡可以切换、自定义并在重开后保留", async () =>
   await page.getByRole("dialog", { name: "删除这张角色卡？" }).getByRole("button", { name: "删除", exact: true }).click();
   await page.getByText("已删除角色卡", { exact: true }).waitFor();
   check((await activeRole.inputValue()) === "shiguang", "删除选中的卡会回到默认角色");
+});
+
+await step("对话主题：四种消息样式可以切换", async () => {
+  await settings("对话主题");
+  await page.getByRole("radiogroup", { name: "对话主题" }).waitFor();
+  for (const label of ["仿微信", "经典", "QQ", "纯文字"]) {
+    check(await page.getByRole("radio", { name: label }).count() === 1, `有「${label}」这一项`);
+  }
+
+  // 纯文字：没有气泡、没有头像，说的人写在段前
+  await page.getByRole("radio", { name: "纯文字" }).click();
+  await page.getByRole("button", { name: "保存", exact: true }).click();
+  await page.getByText("已保存", { exact: true }).waitFor();
+  await assistant();
+  await say("记一笔咖啡 8");
+  await shown().getByTestId("actions-card").last().waitFor({ timeout: 20_000 });
+  const readTheme = () =>
+    shown().evaluate(
+      (main) => main.querySelector(".chat-wechat,.chat-classic,.chat-qq,.chat-plain")?.className.match(/chat-(?:wechat|classic|qq|plain)/)?.[0] ?? null,
+    );
+  const theme = await readTheme();
+  check(theme === "chat-plain", "助手页换成了纯文字的样式", theme);
+  const answer = await shown().locator(".bubble-other").last();
+  check(await answer.evaluate((el) => getComputedStyle(el).backgroundColor) === "rgba(0, 0, 0, 0)", "纯文字没有气泡的底色");
+  check(await answer.evaluate((el) => getComputedStyle(el, "::before").content).then((c) => c.includes("拾光")), "段前写着说话的人");
+  // 头像还在 DOM 里，但纯文字主题下不显示
+  const avatar = shown().locator(".chat-avatar").first();
+  check((await avatar.count()) === 0 || (await avatar.evaluate((el) => getComputedStyle(el).display)) === "none", "纯文字没有头像");
+  await shot("21b-chat-theme-plain");
+
+  // 换回 QQ：蓝色气泡、圆头像；再回到仿微信
+  await settings("对话主题");
+  await page.getByRole("radio", { name: "QQ" }).click();
+  await page.getByRole("button", { name: "保存", exact: true }).click();
+  await page.getByText("已保存", { exact: true }).waitFor();
+  await assistant();
+  const qqBubble = await shown().locator(".bubble-me").last();
+  check(await qqBubble.evaluate((el) => getComputedStyle(el).backgroundColor) === "rgb(11, 147, 255)", "QQ 主题自己的话是蓝气泡");
+  await settings("对话主题");
+  await page.getByRole("radio", { name: "仿微信" }).click();
+  await page.getByRole("button", { name: "保存", exact: true }).click();
+  await page.getByText("已保存", { exact: true }).waitFor();
+  await assistant();
+  const wechatTheme = await readTheme();
+  check(wechatTheme === "chat-wechat", "换回仿微信");
+  await shot("21c-chat-theme-back");
 });
 
 await step("生活记录：逐项确认、打卡、补签及独立备份", async () => {
@@ -903,14 +1031,22 @@ await step("分类设置：首页只显示分类，点模块进入独立页面",
   await tab("设置");
   const index = shown().getByTestId("settings-index");
   await index.waitFor();
-  check(await index.getByRole("button").count() === 8, "设置有 8 个模块");
+  check(await index.getByRole("button").count() === 10, "设置有 10 个模块");
   check(!(await shown().locator("input,textarea,select").count()), "分类首页不渲染设置表单");
   await page.waitForTimeout(3350);
   await shot("24-settings");
-  for (const name of ["个人画像", "提醒", "AI 接入", "数据与备份"]) {
+  for (const name of ["个人画像", "提醒", "AI 接入", "数据与备份", "云端备份"]) {
     await index.getByRole("button", { name, exact: true }).click();
     await shown().getByRole("heading", { name, exact: true }).waitFor();
     check(await index.count() === 0, name + "独立显示");
+    // 套餐只在安卓应用里提供（要用系统密钥库里的私钥签名）：网页版这里说明原因，不显示开通入口
+    if (name === "AI 接入") {
+      const text = await shown().innerText();
+      check(text.includes("拾光套餐") && text.includes("仅安卓应用"), "AI 接入里有套餐说明：只在安卓应用里开通");
+      check((await shown().getByRole("textbox", { name: "卡密" }).count()) === 0, "网页版没有卡密输入框");
+    }
+    // 云端备份是套餐专享：网页版没有套餐，这里说明原因、不给入口，也不会自己联网
+    if (name === "云端备份") check((await shown().innerText()).includes("需要拾光套餐"), "云端备份说明要开通套餐");
     await shown().getByRole("button", { name: "返回设置" }).click();
   }
   await assistant();
@@ -1057,7 +1193,8 @@ await step("回忆：搜日程、账目和总结，日记要自己打开开关",
   await toggle.click();
   await hitRows().filter({ hasText: "日记" }).waitFor({ timeout: 10_000 });
   check(JSON.stringify(await chips()) === JSON.stringify(["全部 3", "日程 1", "账目 1", "日记 1"]), "打开开关后日记也找得到", await chips());
-  check((await area.innerText()).includes("只在这台手机上找，不经过助手"), "写明日记只在本机找");
+  // “只在本机找”这句话收在「也搜日记」旁的问号里：点开看
+  check((await hintTexts(area)).includes("只在这台手机上找，不经过助手"), "写明日记只在本机找（在问号里）");
   await area.getByRole("button", { name: "账目 1", exact: true }).click();
   await hitRows().filter({ hasText: "去公园放风筝" }).waitFor({ state: "detached" });
   check((await hitRows().count()) === 1 && (await hitRows().innerText()).includes("账目"), "点“账目”只剩账目");
@@ -1079,7 +1216,7 @@ await step("回忆：搜日程、账目和总结，日记要自己打开开关",
   check((await dayBox.inputValue()) === wantDate(0), "不搜的时候翻的是今天");
   text = await area.innerText();
   check(text.includes("风筝") && text.includes("去公园放风筝") && !text.includes("河边"), "时间线里有这一天的账目和待办，日记只列标题", text.slice(0, 800));
-  check(/这一天的总结：综合 \d+ 分/.test(text), "写过总结的那一天写着分数", text.slice(-400));
+  check(/这一天综合 \d+ 分/.test(text), "写过总结的那一天写着分数", text.slice(-400));
   await area.getByRole("button", { name: "往前一天" }).click();
   await area.getByRole("button", { name: "回到今天" }).waitFor();
   check((await dayBox.inputValue()) === wantDate(-1), "往前翻一天");
@@ -1191,6 +1328,17 @@ await step("目标：本机规则拆不了步骤时照实说；目标进展在�
   const body = await report.innerText();
   check(body.includes("跑完十公里") && body.includes("还没拆步骤"), "周报里有这个目标", body.slice(body.indexOf("目标进展") - 20, body.indexOf("目标进展") + 120));
   await shotFull("30-report-goal");
+});
+
+// 云端备份现在是套餐专享，只在安卓应用里能用（完整流程见 walkthrough-native）。
+// 网页版这里只确认“说明了要开通套餐、没有给入口”，不联网。
+await step("云端备份：网页版说明要开通套餐", async () => {
+  await settings("云端备份");
+  const text = await (await shown()).innerText();
+  check(text.includes("需要拾光套餐"), "网页版说明云端备份要套餐", text.slice(0, 120));
+  check((await page.getByTestId("cloud-create").count()) === 0, "没有套餐时不给生成密钥的入口");
+  check((await page.getByTestId("cloud-adopt").count()) === 0, "换手机恢复的入口也要先有套餐");
+  await shot("31-cloud-locked");
 });
 
 await step("全程没有控制台报错", async () => {

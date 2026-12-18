@@ -1,6 +1,7 @@
 // "记账"页：按月看收支合计、支出分类排行、近几个月的对比和每一笔流水。
 // 可以在这里手动记，也可以直接跟助手说"午饭 32"，由它记好、等你确认。
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { createPortal } from "react-dom";
 import { Award, Briefcase, Bus, ChevronLeft, ChevronRight, Dumbbell, Film, Gift, GraduationCap, Home, Laptop, Plane, Plus, RotateCcw, ShoppingBag, Smartphone, Sparkles, Stethoscope, Tag, Trash2, TrendingUp, Utensils } from "lucide-react";
 import { useNav } from "../App";
 import { useCreateTransaction, useDeleteTransaction, useLedger, useUpdateTransaction } from "../hooks";
@@ -39,6 +40,20 @@ function shiftMonth(month: string, delta: number): string {
 /** 千分位、两位小数的金额，不带符号 */
 const yuan = (cents: number) => (cents / 100).toLocaleString("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
+/** 记一笔悬浮按钮的位置（CSS 像素，屏幕左上角原点）。存在本机，下一次打开还在那里 */
+const FAB_POS_KEY = "shiguang-ledger-fab";
+
+function readFabPos(): { x: number; y: number } | null {
+  try {
+    const raw = localStorage.getItem(FAB_POS_KEY);
+    if (!raw) return null;
+    const pos = JSON.parse(raw) as { x?: unknown; y?: unknown };
+    return typeof pos.x === "number" && typeof pos.y === "number" ? { x: pos.x, y: pos.y } : null;
+  } catch {
+    return null;
+  }
+}
+
 function CategoryIcon({ category, selected = false }: { category: string; selected?: boolean }) {
   const Icon = CATEGORY_ICONS[category] ?? Tag;
   const color = LEDGER_COLORS[category] ?? LEDGER_COLORS.其他;
@@ -74,6 +89,69 @@ export function LedgerPage() {
   const [month, setMonth] = useState(currentMonth);
   const [filter, setFilter] = useState<"all" | TransactionType>("all");
   const [editing, setEditing] = useState<Transaction | "new" | null>(null);
+  // 记一笔的悬浮按钮：按住可以拖到屏幕上顺手的位置，松手记住，下一次打开还在那里
+  const [fabPos, setFabPos] = useState(readFabPos);
+  const [fabDragging, setFabDragging] = useState(false);
+  const fabRef = useRef<HTMLButtonElement>(null);
+  const fabDrag = useRef<{ pointerId: number; startX: number; startY: number; baseX: number; baseY: number } | null>(null);
+  const fabMoved = useRef(false);
+
+  /** 把按钮按在屏幕里：左右贴边留 8px，上从内容顶开始，下到导航栏上面 */
+  const clampFab = (x: number, y: number, w: number, h: number) => {
+    const topEdge = (parseFloat(getComputedStyle(document.querySelector(".app-shell") ?? document.documentElement).paddingTop) || 0) + 8;
+    return {
+      x: Math.min(Math.max(8, x), Math.max(8, window.innerWidth - w - 8)),
+      y: Math.min(Math.max(topEdge, y), Math.max(topEdge, window.innerHeight - h - 8)),
+    };
+  };
+
+  const onFabPointerDown = (e: ReactPointerEvent<HTMLButtonElement>) => {
+    const button = fabRef.current;
+    if (!button) return;
+    const rect = button.getBoundingClientRect();
+    fabDrag.current = { pointerId: e.pointerId, startX: e.clientX, startY: e.clientY, baseX: rect.left, baseY: rect.top };
+    button.setPointerCapture(e.pointerId);
+  };
+
+  const onFabPointerMove = (e: ReactPointerEvent<HTMLButtonElement>) => {
+    const drag = fabDrag.current;
+    const button = fabRef.current;
+    if (!drag || !button || drag.pointerId !== e.pointerId) return;
+    const dx = e.clientX - drag.startX;
+    const dy = e.clientY - drag.startY;
+    if (!fabDragging && Math.hypot(dx, dy) < 6) return;
+    if (!fabDragging) setFabDragging(true);
+    setFabPos(clampFab(drag.baseX + dx, drag.baseY + dy, button.offsetWidth, button.offsetHeight));
+  };
+
+  const onFabPointerUp = (e: ReactPointerEvent<HTMLButtonElement>) => {
+    const drag = fabDrag.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    fabDrag.current = null;
+    if (!fabDragging) return;
+    setFabDragging(false);
+    fabMoved.current = true;
+    setFabPos((pos) => {
+      if (pos) {
+        try {
+          localStorage.setItem(FAB_POS_KEY, JSON.stringify(pos));
+        } catch {
+          // 私下模式写不进 localStorage：只是位置不记住，别的都不影响
+        }
+      }
+      return pos;
+    });
+  };
+
+  // 转屏幕或换窗口大小之后，把记住的位置拉回屏幕里
+  useEffect(() => {
+    const onResize = () => {
+      const button = fabRef.current;
+      setFabPos((pos) => (pos && button ? clampFab(pos.x, pos.y, button.offsetWidth, button.offsetHeight) : pos));
+    };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
 
   const ledger = useLedger(`${month}-01`, `${month}-31`, 6);
   const data = ledger.data;
@@ -93,12 +171,9 @@ export function LedgerPage() {
   const emptyTitle = filter === "expense" ? "这个月还没有支出" : filter === "income" ? "这个月还没有收入" : "这个月还没有记账";
 
   return (
-    <div className="flex flex-col gap-4 pb-3">
-      <header className="flex items-start justify-between gap-3">
-        <div>
-          <h1 className="font-display text-[26px] font-semibold leading-tight">记账</h1>
-          <p className="mt-0.5 text-[13px] text-ink-soft">花过的每一笔，都帮你算清楚</p>
-        </div>
+    <div className="flex flex-col gap-4 pb-24">
+      <header className="page-head flex items-start justify-between gap-3">
+        <h1 className="font-display text-[26px] font-semibold leading-tight">记账</h1>
         <button onClick={() => askAssistant({ kind: "plan", text: "这个月哪类花得最多？" })} aria-label="问问 AI 这个月的账" className="grid size-10 shrink-0 place-items-center rounded-full bg-ink text-card">
           <Sparkles className="size-[18px]" />
         </button>
@@ -191,7 +266,7 @@ export function LedgerPage() {
             <Empty
               icon={<Plus />}
               title={emptyTitle}
-              hint="点右下角的“记一笔”，或者直接跟助手说“午饭 32”，它会记好等你确认。"
+              hint="点悬浮的「记一笔」（按住可以拖到顺手的位置），或者直接跟助手说“午饭 32”，它会记好等你确认。"
               action={
                 <Button variant="ink" onClick={() => setEditing("new")}>
                   记一笔
@@ -231,16 +306,36 @@ export function LedgerPage() {
         )}
       </section>
 
-      {/* 记一笔的按钮固定在导航栏上方 */}
-      <button
-        onClick={() => setEditing("new")}
-        aria-label="记一笔"
-        style={{ right: "max(20px, calc(50vw - 210px))", bottom: "calc(var(--tabbar-h) + 16px)" }}
-        className="fixed z-30 flex h-12 items-center gap-1.5 rounded-full bg-accent px-5 text-[15px] font-medium text-white shadow-lift transition active:scale-95"
-      >
-        <Plus className="size-5" />
-        记一笔
-      </button>
+      {/* 记一笔的悬浮按钮：按住拖到顺手的位置，松手记住；轻轻点一下打开记一笔的弹层。
+          portal 到 body 上：页面根节点带着入场动画，动画没停时里面元素的 fixed 会退化成按页面定位，拖出来的位置就对不上屏幕 */}
+      {createPortal(
+        <button
+          ref={fabRef}
+          onPointerDown={onFabPointerDown}
+          onPointerMove={onFabPointerMove}
+          onPointerUp={onFabPointerUp}
+          onPointerCancel={() => {
+            fabDrag.current = null;
+            setFabDragging(false);
+          }}
+          onClick={() => {
+            // 拖完松手浏览器也会补一个 click：拖过就只记位置，不打开弹层
+            if (fabMoved.current) {
+              fabMoved.current = false;
+              return;
+            }
+            setEditing("new");
+          }}
+          aria-label="记一笔"
+          title="按住可以拖动"
+          style={fabPos ? { left: `${fabPos.x}px`, top: `${fabPos.y}px` } : { right: "max(20px, calc(50vw - 210px))", bottom: "calc(var(--tabbar-h) + 16px)" }}
+          className={`fixed z-30 flex h-12 touch-none items-center gap-1.5 rounded-full bg-accent px-5 text-[15px] font-medium text-white shadow-lift ${fabDragging ? "" : "transition active:scale-95"}`}
+        >
+          <Plus className="size-5" />
+          记一笔
+        </button>,
+        document.body,
+      )}
 
       <TransactionSheet transaction={editing} defaultDate={month === currentMonth ? today : `${month}-01`} onClose={() => setEditing(null)} />
     </div>

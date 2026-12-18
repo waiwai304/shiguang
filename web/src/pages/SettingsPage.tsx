@@ -1,7 +1,7 @@
-// "设置"页：AI 接入、助手记忆、个人画像、提醒、数据与备份。
+// "设置"页：AI 接入、助手记忆、个人画像、提醒、数据与备份、云端备份。
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, Bell, Brain, ChevronRight, CircleUserRound, Database, MessagesSquare, Moon, SlidersHorizontal, Download, Eye, EyeOff, FlaskConical, Mic, Trash2, Upload, X } from "lucide-react";
+import { ArrowLeft, Bell, Brain, ChevronRight, CircleUserRound, CloudUpload, Database, KeyRound, MessagesSquare, Moon, Paintbrush, SlidersHorizontal, Download, Eye, EyeOff, FlaskConical, Mic, Trash2, Upload, X, BadgeCheck } from "lucide-react";
 import { api } from "../api";
 import { saveBackup } from "../backup";
 import {
@@ -11,6 +11,7 @@ import {
   isNativeApp,
   notificationPower,
   openBatterySettings,
+  openExternal,
   voiceStatus,
   warmOfflineEngine,
 } from "../native";
@@ -18,7 +19,8 @@ import { hearOnce, hearWithSystem, sayOnce } from "../voice";
 import { normalizeAiEndpoint, sameAiEndpoint } from "../../../core/ai/endpoint";
 import { defaultAsrModels, resolveVoiceInput, voiceUnavailableNote, type VoiceInput } from "../../../core/voice";
 import type { ParsedBackup } from "../../../core/transfer";
-import { useAddMemory, useBootstrap, useForgetAllMemories, useHabits, useMemories, useSaveSettings } from "../hooks";
+import { useAddMemory, useBootstrap, useForgetAllMemories, useHabits, useMemories, useSaveSettings, keys } from "../hooks";
+import type { BackupGroup, BootstrapResponse, ChatTheme, CloudBackupEntry, CloudVault, ImportPreview, MemoryKind, PlanPublic, SettingsUpdate, ThemeOption } from "../shared";
 import {
   BACKUP_GROUPS,
   DEFAULT_AI_BASE_URL,
@@ -26,28 +28,30 @@ import {
   MEMORY_KINDS,
   MEMORY_KIND_LABELS,
   MEMORY_SOURCE_LABELS,
+  PLAN_CATALOG,
+  planBuyLink,
   WEEKDAYS,
   categoryMeta,
   fmtDateCN,
+  formatBackupKey,
+  parseBackupKey,
+  yuan,
   type AiTestResponse,
   type AiProbeTarget,
-  type BackupGroup,
-  type ImportPreview,
-  type MemoryKind,
-  type SettingsUpdate,
-  type ThemeOption,
 } from "../shared";
-import { toast, Button, Card, Field, Note, Select, Sheet, TextInput, TextArea, Toggle, useConfirm } from "../components/ui";
+import { Hint, HintText, toast, Button, Card, Field, Note, Select, Sheet, TextInput, TextArea, Toggle, useConfirm } from "../components/ui";
 import { DeviceModelSettings } from "../components/DeviceModelSettings";
 import { activePersona } from "../../../shared/personas";
 import { PersonaSettings } from "../components/PersonaSettings";
 
-/** 一个可以单独保存的设置区块，有改动时才出现保存按钮 */
-function SettingsCard({ title, description, dirty, saving, onSave, children }: { title: string; description?: string; dirty: boolean; saving: boolean; onSave: () => void; children: ReactNode }) {
+/** 一个可以单独保存的设置区块，有改动时才出现保存按钮。这一块是干什么的写在问号里，不另起一行说明 */
+function SettingsCard({ title, description, dirty, saving, onSave, children }: { title: string; description?: ReactNode; dirty: boolean; saving: boolean; onSave: () => void; children: ReactNode }) {
   return (
     <Card className="p-5">
-      <h2 className="font-display text-[18px] font-semibold">{title}</h2>
-      {description && <p className="mt-1 text-[13px] leading-relaxed text-ink-soft">{description}</p>}
+      <div className="flex items-center gap-1.5">
+        <h2 className="font-display text-[18px] font-semibold">{title}</h2>
+        {description && <Hint text={description} about={title} />}
+      </div>
       <div className="mt-4 flex flex-col gap-4">{children}</div>
       {dirty && (
         <div className="mt-5 border-t border-line pt-4">
@@ -76,15 +80,15 @@ function usePersist() {
   return { persist, saving: save.isPending };
 }
 
-/** 一行"说明 + 开关" */
-function ToggleRow({ label, hint, checked, onChange, icon }: { label: string; hint: string; checked: boolean; onChange: (next: boolean) => void; icon?: ReactNode }) {
+/** 一行“名字 + 开关”。名字说清楚功能的不加问号；只有要解释的才传 hint */
+function ToggleRow({ label, hint, checked, onChange, icon }: { label: string; hint?: ReactNode; checked: boolean; onChange: (next: boolean) => void; icon?: ReactNode }) {
   return (
     <div className="flex items-center justify-between gap-4">
       <div className="flex min-w-0 items-center gap-3">
         {icon}
-        <div className="min-w-0">
-          <div className="text-[15px]">{label}</div>
-          <div className="text-[12px] leading-snug text-ink-faint">{hint}</div>
+        <div className="flex min-w-0 items-center gap-1.5 text-[15px]">
+          {label}
+          {hint && <Hint text={hint} about={label} />}
         </div>
       </div>
       <Toggle checked={checked} onChange={onChange} label={label} />
@@ -106,15 +110,202 @@ function useSystemState<T>(read: () => Promise<T>, fallback: T): T {
 }
 
 /** 系统里某项权限的状态和“去设置”按钮 */
-function SystemStateRow({ ok, okText, badText, action, actionLabel = "去设置" }: { ok: boolean; okText: string; badText: string; action?: () => void; actionLabel?: string }) {
+function SystemStateRow({ ok, okText, badText, hint, action, actionLabel = "去设置" }: { ok: boolean; okText: string; badText: string; hint?: string; action?: () => void; actionLabel?: string }) {
   return (
     <div className="flex items-center justify-between gap-3 rounded-[14px] bg-paper px-4 py-3">
-      <div className="min-w-0 text-[13px] leading-snug">{ok ? okText : badText}</div>
+      <div className="flex min-w-0 items-center gap-1.5 text-[13px] leading-snug">
+        <span className="min-w-0">{ok ? okText : badText}</span>
+        {hint && <Hint text={hint} />}
+      </div>
       {action && (
-        <Button size="sm" variant="outline" onClick={action}>
-          {actionLabel}
-        </Button>
+        <span className="shrink-0">
+          <Button size="sm" variant="outline" onClick={action} className="whitespace-nowrap">
+            {actionLabel}
+          </Button>
+        </span>
       )}
+    </div>
+  );
+}
+
+// ───────────── 拾光套餐 ─────────────
+
+/**
+ * 按月套餐：不用自己填 Key，也不用注册账号。买一张卡密，在这台手机上激活。
+ * 卡密在服务端和设备绑定，换手机要另外开通。
+ *
+ * 套餐服务没配地址时（shared/plan.ts 里三项留空）这里显示“还没开通”的占位：
+ * 入口先留着，配好地址、发版之后就能用，AI 接入的其它部分不受影响。
+ */
+function PlanSettings() {
+  const bootstrap = useBootstrap();
+  const queryClient = useQueryClient();
+  const plan = bootstrap.data?.plan;
+  const [code, setCode] = useState("");
+  const [busy, setBusy] = useState<"activate" | "refresh" | "pause" | "remove" | null>(null);
+  const [shown, setShown] = useState(false);
+  const [device, setDevice] = useState("");
+  const confirm = useConfirm();
+
+  useEffect(() => {
+    if (!plan?.serviceReady) return;
+    void api.planDeviceId().then(setDevice).catch(() => undefined);
+  }, [plan?.serviceReady]);
+
+  // 快到期（或者刚到期）时进来顺手问一次服务端：续上了就接着用，没续上也不影响别的
+  useEffect(() => {
+    if (!plan?.serviceReady || !plan.planId || plan.paused || plan.daysLeft > 1) return;
+    void api.refreshPlan().then((next) => {
+      queryClient.setQueryData<BootstrapResponse>(keys.bootstrap, (old) => (old ? { ...old, plan: next } : old));
+    }).catch(() => undefined);
+    // 只在进来时试一次
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [plan?.serviceReady, plan?.planId]);
+
+  if (!plan) return null;
+
+  if (!plan.serviceReady) {
+    return (
+      <div className="rounded-2xl border border-dashed border-line bg-paper/40 px-3.5 py-3">
+        <div className="flex items-center gap-1.5 text-[14px] font-medium text-ink-soft">
+          <BadgeCheck className="size-4" aria-hidden />
+          拾光套餐
+          <span className="rounded-full bg-line/60 px-2 py-0.5 text-[11.5px] font-normal">{plan.androidOnly ? "仅安卓应用" : "还没开通"}</span>
+          <Hint
+            about="拾光套餐"
+            text={plan.androidOnly ? "拾光套餐要用这台手机系统密钥库里的密钥签名，网页版和 iPhone 上没有开通入口。装了安卓版，在设置里买卡密激活。" : "按月套餐，开通后不用自己填 Key。购买和激活要等套餐服务配好。"}
+          />
+        </div>
+      </div>
+    );
+  }
+
+  /** 每次改完套餐都重新读一遍引导数据：状态、具体用哪个模型都跟着变 */
+  const after = async (next: PlanPublic) => {
+    queryClient.setQueryData<BootstrapResponse>(keys.bootstrap, (old) => (old ? { ...old, plan: next } : old));
+    await queryClient.invalidateQueries({ queryKey: keys.bootstrap });
+  };
+
+  const run = async (what: "activate" | "refresh" | "pause" | "remove", action: () => Promise<PlanPublic>, done: string) => {
+    setBusy(what);
+    try {
+      await after(await action());
+      toast(done, "success");
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "没有完成，请稍后再试", "error");
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const activate = () => run("activate", () => api.activatePlan(code), "已开通，现在用的是套餐的接口").then(() => setCode(""));
+  const offer = PLAN_CATALOG[0];
+
+  const status = plan.active
+    ? `已开通，还有 ${plan.daysLeft} 天`
+    : plan.expired
+      ? "已到期"
+      : plan.paused
+        ? "已暂停"
+        : "还没有开通";
+
+  return (
+    <div className="rounded-2xl border border-line bg-paper/65 px-3.5 py-3">
+      {/* 标题和状态在一行，说明单独占满一行：挤在右侧会让说明变成一条窄条 */}
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-1.5 text-[14px] font-medium">
+          <BadgeCheck className="size-4 shrink-0 text-accent" aria-hidden />
+          拾光套餐
+          <Hint about="拾光套餐" text="不用自己填 Key，也不用注册账号。买一张卡密，在这台手机上激活，直接用拾光配套的模型接口。卡密和这台手机绑定，换手机要另外开通；每天能调用的次数有上限。" />
+        </div>
+        <span className={`shrink-0 rounded-full px-2 py-0.5 text-[11.5px] ${plan.active ? "bg-accent-soft text-accent-deep" : "bg-line/60 text-ink-soft"}`}>{status}</span>
+      </div>
+
+      {plan.active && (
+        <p className="mt-1.5 text-[12px] text-ink-soft">
+          {plan.planName || "按月套餐"} · {fmtDateCN(plan.expiresAt.slice(0, 10))} 到期{plan.codeHint ? ` · 卡密 ${plan.codeHint}` : ""}
+          {" · "}今天已用 {plan.usedToday} 次{plan.dailyLimit > 0 ? ` / ${plan.dailyLimit} 次` : ""}
+        </p>
+      )}
+      {plan.exhausted && <p className="mt-2 text-[12px] text-warn-ink">今天的次数用完了，北京时间 0 点恢复。</p>}
+      {plan.lastError && <p className="mt-2 text-[12px] text-warn-ink">套餐暂时不能用：{plan.lastError}</p>}
+      {plan.expired && <p className="mt-2 text-[12px] text-ink-soft">续一张卡密激活，就能接着用。</p>}
+
+      <div className="mt-3 flex flex-col gap-2">
+        {!plan.active && (
+          <>
+            <div className="flex gap-2">
+              <div className="relative min-w-0 flex-1">
+                <TextInput
+                  type={shown ? "text" : "password"}
+                  value={code}
+                  onChange={(e) => setCode(e.target.value)}
+                  placeholder={plan.expired ? "续费用：输入新卡密" : "输入卡密"}
+                  aria-label="卡密"
+                  autoComplete="off"
+                  autoCapitalize="off"
+                  spellCheck={false}
+                  className="pr-11"
+                />
+                <button type="button" onClick={() => setShown(!shown)} aria-label={shown ? "隐藏卡密" : "显示卡密"} className="absolute right-1 top-1/2 grid size-9 -translate-y-1/2 place-items-center rounded-full text-ink-faint">
+                  {shown ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+                </button>
+              </div>
+              <Button variant="accent" onClick={() => void activate()} disabled={code.trim().length < 4 || busy !== null} loading={busy === "activate"}>
+                激活
+              </Button>
+            </div>
+            <Button
+              variant="outline"
+              block
+              onClick={() => {
+                const url = planBuyLink(device, offer.id);
+                if (!url) return toast("购买页面还没配好", "error");
+                if (!openExternal(url)) toast("没能打开浏览器", "error");
+              }}
+            >
+              去购买卡密 · {yuan(offer.priceCents)} 元 / 月
+            </Button>
+          </>
+        )}
+
+        {plan.active && (
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" variant="outline" onClick={() => void run("refresh", () => api.refreshPlan(), "已经是最新的状态")} loading={busy === "refresh"} disabled={busy !== null}>
+              刷新状态
+            </Button>
+            <Button size="sm" variant="outline" onClick={() => void run("pause", () => api.setPlanPaused(true), "先不用套餐的接口了")} loading={busy === "pause"} disabled={busy !== null}>
+              先不用
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={async () => {
+                if (!(await confirm({ title: "在这台手机上移除套餐？", message: "套餐记录会从这台手机删掉。卡密本身仍然有效，换手机要先联系客服解绑。", confirmText: "移除", danger: true }))) return;
+                await run("remove", () => api.removePlan(), "已经移除");
+              }}
+              loading={busy === "remove"}
+              disabled={busy !== null}
+            >
+              移除
+            </Button>
+          </div>
+        )}
+
+        {plan.paused && !plan.expired && (
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" variant="accent" onClick={() => void run("pause", () => api.setPlanPaused(false), "已重新用上套餐的接口")} loading={busy === "pause"} disabled={busy !== null}>
+              重新用上
+            </Button>
+            <Button size="sm" variant="ghost" onClick={async () => {
+              if (!(await confirm({ title: "在这台手机上移除套餐？", message: "套餐记录会从这台手机删掉，卡密本身仍然有效。", confirmText: "移除", danger: true }))) return;
+              await run("remove", () => api.removePlan(), "已经移除");
+            }} loading={busy === "remove"} disabled={busy !== null}>
+              移除
+            </Button>
+          </div>
+        )}
+      </div>
     </div>
   );
 }
@@ -199,6 +390,7 @@ function AiSettings() {
 
   return (
     <SettingsCard title="AI 接入" description="选择适合你的方式。记录保存在手机上，使用云端时会发送本次请求所需的内容。" dirty={dirty} saving={saving} onSave={saveAll}>
+      <PlanSettings />
       <Field label="使用方式" hint={provider === "device" ? "已保存的云端 Key 不会用于本机模式。" : "没有 Key 时，自动模式使用本机规则。"}>
         <Select
           value={provider}
@@ -213,13 +405,16 @@ function AiSettings() {
       <DeviceModelSettings selected={ai?.provider === "device"} dirty={dirty || saving || testing !== null}
         switchTo={(next) => persist({ ai: { provider: next } }, next === "device" ? "已启用本机模型" : "已切换到本机规则")} />
       {provider === "auto" && <>
-      <Field label="API Key" hint={ai?.apiKeySet
-        ? addressChanged ? "接口地址已修改，保存时会清除原来的 Key。请填写新地址的 Key。" : `已保存一个 Key（${ai.apiKeyHint}）。这里留空表示继续用它。`
-        : "Key 保存在本机，用于向你填写的模型接口验证身份。"}>
+      <Field
+        label="API Key"
+        hint={ai?.apiKeySet ? `已保存一个 Key（${ai.apiKeyHint}）。这里留空表示继续用它。` : "Key 保存在本机，用于向你填写的模型接口验证身份。"}
+        note={ai?.apiKeySet && addressChanged ? "接口地址已修改，保存时会清除原来的 Key。请填写新地址的 Key。" : undefined}
+      >
         <div className="flex gap-2">
           <div className="relative min-w-0 flex-1">
             <TextInput
               type={showKey ? "text" : "password"}
+              aria-label="API Key"
               value={apiKey}
               onChange={(e) => {
                 setApiKey(e.target.value);
@@ -261,9 +456,11 @@ function AiSettings() {
 
       </>}
       {provider !== "demo" && <details className="rounded-2xl border border-line bg-paper/65 px-3.5 py-2.5">
-        <summary className="cursor-pointer text-[14px] font-medium">生成参数</summary>
-        <p className="mb-3 mt-2 text-[12px] text-ink-soft">{provider === "device" ? "用于本机和云端对话。本机默认回复 256 Token，最多 512。" : "用于对话回复。留空使用应用默认值。"}</p>
-        <div className="grid grid-cols-2 gap-3">
+        <summary className="flex cursor-pointer list-none items-center gap-1.5 text-[14px] font-medium">
+          生成参数
+          <Hint about="生成参数" text={provider === "device" ? "用于本机和云端对话。本机默认回复 256 Token，最多 512。" : "用于对话回复。留空使用应用默认值。"} />
+        </summary>
+        <div className="mt-3 grid grid-cols-2 gap-3">
           <Field label="温度（0–2）">
             <TextInput type="number" min="0" max="2" step="any" placeholder={provider === "device" ? "0.7" : "0.4"} value={temperature} onChange={(e) => setTemperature(e.target.value)} />
           </Field>
@@ -285,7 +482,6 @@ function AiSettings() {
           </Button>
           <Button variant="outline" onClick={() => void test("text")} disabled={testing !== null || saving} loading={testing === "text"}>测试文本模型</Button>
         </div>
-        <p className="mt-2 text-[12px] leading-relaxed text-ink-soft">测试会向接口发送固定短句。识图测试附带一张小测试图。</p>
         {testResult && (
           <div className="mt-3">
             <Note tone={testResult.ok ? "info" : "warn"}>
@@ -297,14 +493,10 @@ function AiSettings() {
           </div>
         )}
       </div>
-
-      <Note>
-        智谱编码套餐里的 Key 只能给编码工具用。这里需要到 bigmodel.cn 控制台另外创建一个 API Key；默认模型 {DEFAULT_AI_MODEL}
-        支持识图。真实模型连不上时，应用会自动改用本机规则继续处理，不会卡住。
-        <br />
-        接入之后，每次和助手说话会发给模型接口三样东西：你说的这句话、最近几轮对话、以及从这台设备的数据里整理出的一份摘要（今天的安排、没做完的事、近
-        7 天身体数据、本月账目、最近的总结和过去 28 天的完成规律）。不填 Key 时这些都不会离开手机。
-      </Note>
+      <div className="flex flex-wrap gap-x-4 gap-y-1 text-[12.5px] text-ink-soft">
+        <HintText label="Key 从哪来" text={`智谱编码套餐里的 Key 只能给编码工具用。这里需要到 bigmodel.cn 控制台另外创建一个 API Key；默认模型 ${DEFAULT_AI_MODEL} 支持识图。真实模型连不上时，应用会自动改用本机规则继续处理，不会卡住。`} />
+        <HintText label="会发给模型什么" text="接入之后，每次和助手说话会发给模型接口三样东西：你说的这句话、最近几轮对话、以及从这台设备的数据里整理出的一份摘要（今天的安排、没做完的事、近 7 天身体数据、本月账目、最近的总结和过去 28 天的完成规律）。不填 Key 时这些都不会离开手机。" />
+      </div>
       </> }
     </SettingsCard>
   );
@@ -362,13 +554,11 @@ function AssistantSettings() {
     <SettingsCard title="助手记忆" description="你在对话里说到的偏好、习惯、目标和固定安排，助手会记下来，之后的回答、排程和每天的建议都参考这些。" dirty={false} saving={saving} onSave={() => {}}>
       <ToggleRow
         label="记住对话里说的话"
-        hint="只认说得很明确的：“我习惯……”“我不喜欢……”“我每周……”。关掉后不再自动记，已经记下的还在下面"
         checked={assistant?.memory ?? true}
         onChange={(next) => void persist({ assistant: { memory: next } }, next ? "会记住你说到的事" : "不再从对话里记")}
       />
       <ToggleRow
         label="每天推荐今天的安排"
-        hint="每天第一次打开时，照着你没做完的事、惯常的节奏和说过的话，在“今天”页给一版建议；确认了才写进日程"
         checked={assistant?.dailyPlan ?? true}
         onChange={(next) => void persist({ assistant: { dailyPlan: next } }, next ? "已打开，今天就有一版" : "已关掉")}
       />
@@ -379,8 +569,8 @@ function AssistantSettings() {
       </div>
 
       {memories.isLoading ? null : list.length === 0 ? (
-        <p className="rounded-[14px] border border-dashed border-line px-4 py-3 text-[13px] leading-relaxed text-ink-soft" data-testid="memories-empty">
-          还没有记下什么。跟助手说“记住我不吃香菜”，或者在下面自己添加一条。
+        <p className="rounded-[14px] border border-dashed border-line px-4 py-3 text-[13px] text-ink-soft" data-testid="memories-empty">
+          还没有记下什么。
         </p>
       ) : (
         <ul className="divide-y divide-line/70 rounded-[14px] border border-line bg-paper/60 px-3" data-testid="memory-list">
@@ -432,8 +622,10 @@ function AssistantSettings() {
 
       {habitList.length > 0 && (
         <details className="rounded-[14px] border border-line px-4 py-3">
-          <summary className="cursor-pointer text-[13px] font-medium text-ink-soft">从记录里看出来的习惯（{habitList.length} 项）</summary>
-          <p className="mt-2 text-[12px] leading-relaxed text-ink-faint">这些不是记下来的话，是从你过去的安排和完成情况里算出来的，记录变了它也跟着变。</p>
+          <summary className="flex cursor-pointer list-none items-center gap-1.5 text-[13px] font-medium text-ink-soft">
+            从记录里看出来的习惯（{habitList.length} 项）
+            <Hint about="看出来的习惯" text="这些不是记下来的话，是从你过去的安排和完成情况里算出来的，记录变了它也跟着变。" />
+          </summary>
           <ul className="mt-2 flex flex-col gap-1.5 text-[13px]">
             {habitList.map((h) => (
               <li key={h.title} className="flex items-baseline gap-2">
@@ -451,7 +643,7 @@ function AssistantSettings() {
         </details>
       )}
 
-      <Note>{aiMode !== "live" ? "这些只存在本机，不会离开这台设备。" : "这些只存在本机；和助手对话时，会连同上下文一起发给你自己填的模型接口。"}</Note>
+      <HintText className="text-[12.5px] text-ink-soft" label="这些记在哪里" text={aiMode !== "live" ? "这些只存在本机，不会离开这台设备。" : "这些只存在本机；和助手对话时，会连同上下文一起发给你自己填的模型接口。"} />
     </SettingsCard>
   );
 }
@@ -533,7 +725,7 @@ function ProfileSettings() {
       <Field label="这段时间的目标">
         <TextArea value={goals} onChange={(e) => setGoals(e.target.value)} placeholder="例如：三个月后跑一次半马；年底前考过英语六级" maxLength={500} className="min-h-[64px]" />
       </Field>
-      <Field label="身体情况与习惯" hint="旧伤、忌口、喜欢早上还是晚上运动，都可以写在这里。">
+      <Field label="身体情况与习惯">
         <TextArea value={habits} onChange={(e) => setHabits(e.target.value)} placeholder="例如：膝盖有旧伤，跑步前一定要热身；喜欢傍晚跑步" maxLength={500} className="min-h-[64px]" />
       </Field>
       <div>
@@ -607,7 +799,6 @@ function AppearanceSettings() {
   return (
     <SettingsCard
       title="外观"
-      description="浅色是白底，深色是黑底。选“跟随系统”时，跟着手机的深浅设置切换。"
       dirty={choice !== saved}
       saving={saving}
       onSave={() => persist({ appearance: { theme: choice } })}
@@ -666,37 +857,40 @@ function ReminderSettings() {
 
   return (
     <SettingsCard title="提醒" dirty={JSON.stringify(current) !== JSON.stringify(original)} saving={saving} onSave={save}>
-      <ToggleRow label="到点提醒我" hint="每项开始前在通知栏提醒，默认提前 10 分钟" checked={enabled} onChange={setEnabled} />
+      <ToggleRow label="到点提醒我" checked={enabled} onChange={setEnabled} />
       <Field label="默认提前多少分钟">
         <TextInput type="number" inputMode="numeric" min={0} max={240} value={lead} onChange={(e) => setLead(e.target.value)} />
       </Field>
       {isNativeApp && !isIOS && (
         <SystemStateRow
           ok={battery.ignoring}
-          okText="电池优化已关闭，提醒不会被系统省电推迟"
-          badText="系统省电可能会推迟提醒。打开系统列表后，找到拾光，选“不限制”"
+          okText="电池优化已关闭"
+          badText="省电可能推迟提醒"
+          hint="打开系统列表后，找到拾光，选“不限制”。关掉后提醒不会被系统省电推迟。"
           action={battery.ignoring ? undefined : () => void openBatterySettings()}
         />
       )}
       <div className="flex flex-col gap-3 border-t border-line pt-4">
-        <ToggleRow label="早间简报" hint="早上提醒你看看今天的安排" checked={morningBrief} onChange={setMorningBrief} />
+        <ToggleRow label="早间简报" checked={morningBrief} onChange={setMorningBrief} />
         {morningBrief && (
           <Field label="早间简报时间">
             <TextInput type="time" value={morningBriefTime} onChange={(e) => setMorningBriefTime(e.target.value)} />
           </Field>
         )}
-        <ToggleRow label="晚间总结提醒" hint="晚上提醒你写当天的总结" checked={eveningReview} onChange={setEveningReview} />
+        <ToggleRow label="晚间总结提醒" checked={eveningReview} onChange={setEveningReview} />
         {eveningReview && (
           <Field label="晚间总结提醒时间">
             <TextInput type="time" value={eveningReviewTime} onChange={(e) => setEveningReviewTime(e.target.value)} />
           </Field>
         )}
       </div>
-      <Note>
-        {isNativeApp
-          ? "提醒由系统通知栏发出，不用打开应用，关屏也会准时响。如果到点没响：确认系统允许拾光发通知，并且上面的电池优化已关闭。"
+      <HintText
+        className="text-[12.5px] text-ink-soft"
+        label="到点没响怎么办"
+        text={isNativeApp
+          ? "提醒由系统通知栏发出，不用打开应用，关屏也会准时响。确认系统允许拾光发通知，并且电池优化已关闭。"
           : "在手机上安装成应用后，提醒由系统通知栏发出，不用打开应用、关屏也会准时响。在浏览器里打开时，只有页面开着才会提醒。"}
-      </Note>
+      />
     </SettingsCard>
   );
 }
@@ -735,24 +929,24 @@ function VoiceSettings() {
   const voiceInput: VoiceInput = device ? "offline" : assistant?.voiceInput ?? "auto";
   const ttsText =
     status?.tts === "ready"
-      ? "手机里有能读中文的语音引擎"
+      ? "能读出中文回答"
       : status?.tts === "loading"
         ? "语音引擎还在启动…"
         : status?.tts === "noChinese"
-          ? "手机里的语音引擎读不了中文，回答只显示文字"
+          ? "语音引擎读不了中文，回答只显示文字"
           : status?.tts === "unavailable"
             ? "这台手机的语音引擎用不了，回答只显示文字"
             : "还不知道语音引擎能不能用";
   const offlineBundled = status?.offline ?? hasVoice;
   const engineText = !offlineBundled
-    ? "这个安装包里没有带离线识别模型"
+    ? "这个安装包里没有带"
     : engine.state === "failed"
       ? `加载不了：${engine.message ?? "不知道为什么"}`
       : engine.state === "loading"
-        ? "正在加载…（第一次要先把模型解出来，慢一些）"
+        ? "正在加载…"
         : engine.state === "ready" || status?.offlineReady
           ? "已加载好，随时能用"
-          : "装在安装包里，不用 Key、不联网；点话筒时才加载";
+          : "点话筒时才加载";
   /** 这台手机上，现在选的听写方式能不能用、“试一下”该走哪条路 */
   const machine = { offline: offlineBundled, system: status?.recognizer === true, live };
   const chosen = resolveVoiceInput(voiceInput, machine);
@@ -815,33 +1009,35 @@ function VoiceSettings() {
 
   return (
     <Card className="p-5" testId="voice-settings">
-      <h2 className="font-display text-[18px] font-semibold">语音对话</h2>
-      <p className="mt-1 text-[13px] leading-relaxed text-ink-soft">
-        在 AI 助手点话筒进入全屏对话，不经过输入法。点「说完了」发送这一句，点「结束对话」退出并放弃还在录的内容。
-      </p>
+      <div className="flex items-center gap-1.5">
+        <h2 className="font-display text-[18px] font-semibold">语音对话</h2>
+        <Hint about="语音对话" text="在 AI 助手点话筒进入全屏对话，不经过输入法。点「说完了」发送这一句，点「结束对话」退出并放弃还在录的内容。" />
+      </div>
 
       {!hasVoice ? (
-        <Note>装成安卓应用之后才有：录音和朗读要用手机的麦克风和语音引擎。</Note>
+        <p className="mt-3 text-[13px] leading-relaxed text-ink-soft">装成安卓应用之后才有：录音和朗读要用手机的麦克风和语音引擎。</p>
       ) : (
         <div className="mt-4 flex flex-col gap-4">
           <div className="flex flex-col gap-2">
-            <SystemStateRow ok={mic === "granted"} okText="已允许使用麦克风" badText="还没有允许“麦克风”，点话筒时系统会先问一次" action={mic === "granted" ? undefined : () => void askMic()} />
+            <SystemStateRow ok={mic === "granted"} okText="已允许使用麦克风" badText="还没允许麦克风" action={mic === "granted" ? undefined : () => void askMic()} />
             <div className="rounded-[14px] bg-paper px-4 py-3 text-[13px] leading-snug">{ttsText}</div>
             <SystemStateRow
               ok={offlineBundled && engine.state !== "failed"}
-              okText={`内置的离线识别：${engineText}`}
-              badText={engineText}
-              action={offlineBundled && engine.state !== "loading" && engine.state !== "ready" ? () => void tryEngine() : undefined}
+              okText={`离线识别：${engineText}`}
+              badText={`离线识别：${engineText}`}
+              hint="内置在安装包里，不用 Key、不联网。第一次要先把模型解出来，慢一些。"
+              action={offlineBundled && engine.state !== "loading" && engine.state !== "ready" && !status?.offlineReady ? () => void tryEngine() : undefined}
               actionLabel="加载一下"
             />
             <SystemStateRow
               ok={status?.recognizer === true}
-              okText="这台手机有系统自带的语音识别（不用 Key，一般要联网）"
-              badText="这台手机没有系统自带的语音识别（国行手机多半没有），不用它也行"
+              okText="有系统自带的语音识别"
+              badText="没有系统自带的语音识别"
+              hint="系统识别不用 Key，一般要联网。国行手机多半没有，不用它也行。"
             />
           </div>
 
-          {device ? <Note>使用本机模型时，只用内置离线听写，回答只显示文字。原来的听写和朗读偏好会保留。</Note> : <>
+          {device ? <p className="text-[12.5px] leading-relaxed text-ink-soft">用本机模型时只用离线听写，回答只显示文字。原来的听写和朗读偏好会保留。</p> : <>
           <Field label="听写方式" hint="把说的话换成文字，用哪一边。“自动”会挑这台手机上最准的那个；没填 Key 时用内置的离线识别，不用任何设置。">
             <Select
               value={voiceInput}
@@ -858,28 +1054,25 @@ function VoiceSettings() {
 
           <ToggleRow
             label="读出回答"
-            hint="用语音说的话，助手的回答也读出来；打字的回答不读"
             checked={assistant?.voiceSpeak ?? true}
             onChange={(next) => void persist({ assistant: { voiceSpeak: next } }, next ? "会读出回答" : "回答只显示文字")}
           />
           </>}
           <ToggleRow
             label="说完停一下就发送"
-            hint="停顿约一秒半就发送。关闭后可点「说完了」发送，手机自带识别由系统判断停顿。"
             checked={assistant?.voiceAutoStop ?? true}
             onChange={(next) => void persist({ assistant: { voiceAutoStop: next } }, next ? "停顿一下就发送" : "可以点「说完了」发送")}
           />
           {!device && <>
           <ToggleRow
             label="连续对话"
-            hint="回答结束后自动接着听，朗读时点「打断并说话」可以直接说下一句"
             checked={assistant?.voiceContinuous ?? false}
             onChange={(next) => void persist({ assistant: { voiceContinuous: next } }, next ? "回答完会接着听" : "回答完就停")}
           />
 
           <Field label="听写模型" hint={`只有听写方式用到“模型接口”时才起作用。留空时按接口地址自动选：${fallbackModels.join("、")}。${live ? "" : "现在没有接入真实模型，这一项用不到。"}`}>
             <div className="flex gap-2">
-              <TextInput value={asrModel} onChange={(e) => setAsrModel(e.target.value)} placeholder={fallbackModels[0]} autoCapitalize="off" autoCorrect="off" spellCheck={false} />
+              <TextInput aria-label="听写模型" value={asrModel} onChange={(e) => setAsrModel(e.target.value)} placeholder={fallbackModels[0]} autoCapitalize="off" autoCorrect="off" spellCheck={false} />
               {asrModel.trim() !== saved ? (
                 <Button size="sm" variant="outline" loading={saving} onClick={() => void persist({ assistant: { asrModel: asrModel.trim() } })}>
                   保存
@@ -890,14 +1083,16 @@ function VoiceSettings() {
 
           </>}
           <div>
-            <Button variant="outline" onClick={() => void tryVoice()} loading={trying !== null}>
-              <Mic className="size-4" />
-              {trying === "listening" ? "正在听…说一句话" : trying === "transcribing" ? "正在听写…" : trying === "speaking" ? "正在读…" : "试一下：说一句话"}
-            </Button>
-            <p className="mt-2 text-[12px] leading-relaxed text-ink-faint">
-              {device ? "在手机上把录音转成文字。" : chosen === "offline" ? "用内置的离线识别试：会录一小段、在这台手机上认成文字，再把听到的读出来。" : chosen === "system" ? "用手机自带的识别试：会录一小段、交给手机的识别服务，再把听到的读出来。" : "会录一小段、听成文字，再把听到的读出来。"}
-              离线识别只认得清短句，听不出来时会把原因写在这儿。
-            </p>
+            <div className="flex items-center gap-2">
+              <Button variant="outline" onClick={() => void tryVoice()} loading={trying !== null}>
+                <Mic className="size-4" />
+                {trying === "listening" ? "正在听…说一句话" : trying === "transcribing" ? "正在听写…" : trying === "speaking" ? "正在读…" : "试一下：说一句话"}
+              </Button>
+              <Hint
+                about="试一下"
+                text={`${device ? "在手机上把录音转成文字。" : chosen === "offline" ? "用内置的离线识别试：会录一小段、在这台手机上认成文字，再把听到的读出来。" : chosen === "system" ? "用手机自带的识别试：会录一小段、交给手机的识别服务，再把听到的读出来。" : "会录一小段、听成文字，再把听到的读出来。"}离线识别只认得清短句，听不出来时会把原因写在这儿。`}
+              />
+            </div>
             {result && (
               <div className="mt-3">
                 <Note tone={result.ok ? "info" : "warn"}>
@@ -908,10 +1103,11 @@ function VoiceSettings() {
             )}
           </div>
 
-          <Note>
-            点话筒后才用麦克风，切到后台就会停止。录音不存盘，也不进备份。离线听写只在这台手机上处理。
-            {!device && "手机识别和朗读可能联网。使用模型接口听写时，录音会发给你填写的接口。"}
-          </Note>
+          <HintText
+            className="text-[12.5px] text-ink-soft"
+            label="录音怎么处理"
+            text={<>点话筒后才用麦克风，切到后台就会停止。录音不存盘，也不进备份。离线听写只在这台手机上处理。{!device && "手机识别和朗读可能联网。使用模型接口听写时，录音会发给你填写的接口。"}</>}
+          />
         </div>
       )}
     </Card>
@@ -976,19 +1172,90 @@ function BackupGroupChoices({
   );
 }
 
+/**
+ * 导入一份已经读好的备份：先给用户看里面有什么，再选合并还是覆盖。
+ * 从文件导入和从云端恢复共用这一套。
+ */
+function ImportSheet({ parsed, onClose, onDone }: { parsed: ParsedBackup | null; onClose: () => void; onDone: (groups: BackupGroup[]) => Promise<void> }) {
+  const [mode, setMode] = useState<"merge" | "replace">("merge");
+  const [importGroups, setImportGroups] = useState<BackupGroup[]>([]);
+  const [busy, setBusy] = useState(false);
+
+  // 每换一份备份都从“合并、全选”开始
+  useEffect(() => {
+    setMode("merge");
+    setImportGroups(parsed?.preview.groups ?? []);
+  }, [parsed]);
+
+  const selectedInvalid = importGroups.reduce((count, group) => count + (parsed?.preview.invalidByGroup[group] ?? 0), 0);
+
+  const submit = async () => {
+    if (!parsed) return;
+    setBusy(true);
+    try {
+      await api.importBackup(parsed, mode, importGroups);
+      await onDone(importGroups);
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "导入失败", "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Sheet open={parsed !== null} onClose={onClose} title="导入备份">
+      {parsed && (
+        <div className="space-y-4">
+          <p className="text-[13px] leading-relaxed text-ink-soft">
+            {parsed.preview.exportedAt ? `导出于 ${backupTime(parsed.preview.exportedAt)}` : "不知道是什么时候导出的"}
+            {parsed.preview.profileName ? `，来自 ${parsed.preview.profileName}` : ""}。
+          </p>
+          <BackupGroupChoices available={parsed.preview.groups} selected={importGroups} onChange={setImportGroups} preview={parsed.preview} />
+          {selectedInvalid > 0 && <Note tone="warn">所选分类中有 {selectedInvalid} 条损坏记录。可用合并导入跳过损坏项。</Note>}
+          {importGroups.includes("settings") && (parsed.preview.hasApiKey
+            ? <Note tone="warn">{mode === "replace" ? "覆盖设置会换成备份里的接口地址和 Key。" : "本机还没保存 Key 时，合并会导入备份里的 Key 和对应的地址。"}</Note>
+            : mode === "replace" && <Note>备份的接口地址和本机不同时，需要为新地址重新填写 AI Key。</Note>)}
+
+          <div className="flex flex-col gap-2">
+            {(
+              [
+                ["merge", "合并进来（推荐）", "保留这台设备上已有的内容，把备份里的并进来。同一条内容两边都有时，留下较新的那份。"],
+                ["replace", "覆盖所选分类", "所选分类中的本机记录会被备份里的内容替换。"],
+              ] as const
+            ).map(([value, title, detail]) => (
+              <button
+                key={value}
+                type="button"
+                onClick={() => setMode(value)}
+                aria-pressed={mode === value}
+                className={`rounded-[14px] border px-3.5 py-3 text-left transition ${mode === value ? "border-ink bg-paper" : "border-line"}`}
+              >
+                <div className="text-[14px] font-medium">{title}</div>
+                <div className="mt-0.5 text-[12px] leading-relaxed text-ink-soft">{detail}</div>
+              </button>
+            ))}
+          </div>
+
+          <Button variant={mode === "merge" ? "accent" : "danger"} block onClick={() => void submit()} disabled={!importGroups.length || (mode === "replace" && selectedInvalid > 0)} loading={busy}>
+            {mode === "merge" ? "合并导入" : "覆盖导入"}
+          </Button>
+        </div>
+      )}
+    </Sheet>
+  );
+}
+
 function DataTools() {
   const bootstrap = useBootstrap();
   const queryClient = useQueryClient();
   const confirm = useConfirm();
   const fileRef = useRef<HTMLInputElement>(null);
   const hasSample = bootstrap.data?.hasSampleData ?? false;
-  const [busy, setBusy] = useState<"seed" | "clear" | "export" | "import" | "wipe" | null>(null);
+  const [busy, setBusy] = useState<"seed" | "clear" | "export" | "wipe" | null>(null);
   const [exportOpen, setExportOpen] = useState(false);
   const [includeKey, setIncludeKey] = useState(false);
   const [exportGroups, setExportGroups] = useState<BackupGroup[]>([...BACKUP_GROUPS]);
   const [incoming, setIncoming] = useState<ParsedBackup | null>(null);
-  const [importGroups, setImportGroups] = useState<BackupGroup[]>([]);
-  const [mode, setMode] = useState<"merge" | "replace">("merge");
 
   const run = async (which: NonNullable<typeof busy>, fn: () => Promise<void>, done?: string) => {
     setBusy(which);
@@ -1033,35 +1300,24 @@ function DataTools() {
   const pickFile = async (file: File | undefined) => {
     if (!file) return;
     try {
-      const parsed = await api.readBackup(await file.text());
-      setMode("merge");
-      setIncoming(parsed);
-      setImportGroups(parsed.preview.groups);
+      setIncoming(await api.readBackup(await file.text()));
     } catch (err) {
       toast(err instanceof Error ? err.message : "读不出这个文件", "error");
     }
   };
 
-  const importBackup = () =>
-    run("import", async () => {
-      if (!incoming) return;
-      await api.importBackup(incoming, mode, importGroups);
-      setIncoming(null);
-      toast(`已导入 ${importGroups.length} 类数据`, "success");
-    });
-
   const wipeAll = async () => {
-    if (!(await confirm({ title: "清空这台设备上的全部数据？", message: "日记、习惯、行程、身体数据、账目、通知、总结、对话记录、助手记忆和设置都会被删除，无法恢复。下载的模型可以在 AI 接入里单独删除。换手机请先导出备份。", confirmText: "全部清空", danger: true }))) return;
+    if (!(await confirm({ title: "清空这台设备上的全部数据？", message: "日记、习惯、行程、身体数据、账目、通知、总结、对话记录、助手记忆和设置都会被删除，无法恢复。下载的模型可以在 AI 接入里单独删除。换手机请先导出备份；这台手机上的云端备份密钥也会一起删掉，请确认已经另行保存。", confirmText: "全部清空", danger: true }))) return;
     await run("wipe", () => api.wipeAll(), "已清空");
   };
-
-  const selectedInvalid = importGroups.reduce((count, group) => count + (incoming?.preview.invalidByGroup[group] ?? 0), 0);
 
   return (
     <>
       <Card className="p-5">
-        <h2 className="font-display text-[18px] font-semibold">数据与备份</h2>
-        <p className="mt-1 text-[13px] leading-relaxed text-ink-soft">记录存在这台设备上。启用云端模型时，相关内容会随请求发给你填写的接口。</p>
+        <div className="flex items-center gap-1.5">
+          <h2 className="font-display text-[18px] font-semibold">数据与备份</h2>
+          <Hint about="数据与备份" text="记录存在这台设备上。启用云端模型时，相关内容会随请求发给你填写的接口；用了云端备份时，加密后的备份会存到发行方的服务器。" />
+        </div>
         <div className="mt-4 grid grid-cols-2 gap-2">
           <Button variant="ink" block onClick={() => { setIncludeKey(false); setExportOpen(true); }}>
             <Download className="size-4" />
@@ -1083,15 +1339,12 @@ function DataTools() {
             void pickFile(file);
           }}
         />
-        <div className="mt-4">
-          <Note>
-            换手机：在旧手机上点“导出备份”，把那个 JSON 文件传到新手机（微信、网盘、数据线都可以），再在新手机的这里点“导入备份”。同一份内容两边都有时，保留较新的那一份。
-            卸载应用或清除应用数据会删掉本机的内容，请先导出。
-          </Note>
+        <div className="flex flex-wrap gap-x-4 gap-y-1 text-[12.5px] text-ink-soft">
+          <HintText label="换手机怎么办" text="在旧手机上点“导出备份”，把那个 JSON 文件传到新手机（微信、网盘、数据线都可以），再在新手机的这里点“导入备份”。同一份内容两边都有时，保留较新的那一份。也可以用「云端备份」：数据加密后存到云端，换手机时输入备份密钥就能找回。" />
+          <HintText label="卸载前注意" text="卸载应用或清除应用数据会删掉本机的内容，也会删掉这台手机上的备份密钥，请先导出，或者确认密钥已经另行保存。" />
         </div>
 
         <div className="mt-4 flex flex-col gap-2 border-t border-line pt-4">
-          <div className="mb-1 text-[13px] font-medium text-ink-soft">示例数据</div>
           <Button variant="outline" block onClick={() => run("seed", () => api.seedSample(), hasSample ? "示例数据已重置" : "示例数据已载入")} loading={busy === "seed"}>
             {hasSample ? "重置示例数据" : "载入示例数据"}
           </Button>
@@ -1103,7 +1356,6 @@ function DataTools() {
           )}
         </div>
         <div className="mt-5 border-t border-line pt-4">
-          <p className="mb-2 text-[13px] text-ink-soft">删除本机数据</p>
           <Button variant="danger" block onClick={wipeAll} loading={busy === "wipe"}>
             清空这台设备上的全部数据
           </Button>
@@ -1112,74 +1364,535 @@ function DataTools() {
 
       <Sheet open={exportOpen} onClose={() => setExportOpen(false)} title="导出备份">
         <div className="space-y-4">
-          <p className="text-[14px] leading-relaxed text-ink-soft">勾选要保存到 JSON 文件的数据。</p>
           <BackupGroupChoices available={BACKUP_GROUPS} selected={exportGroups} onChange={setExportGroups} />
           {exportGroups.includes("diary") && <Note tone="warn">备份中会包含日记全文，拿到文件的人可以直接阅读。</Note>}
-          {exportGroups.includes("settings") && <ToggleRow label="把 AI Key 也放进去" hint="任何拿到这个文件的人都能看到你的 Key。" checked={includeKey} onChange={setIncludeKey} />}
+          {exportGroups.includes("settings") && (
+            <div>
+              <ToggleRow label="把 AI Key 也放进去" checked={includeKey} onChange={setIncludeKey} />
+              {includeKey && <p className="mt-1.5 text-[12px] text-warn-ink">任何拿到这个文件的人都能看到你的 Key。</p>}
+            </div>
+          )}
           <Button variant="accent" block onClick={exportBackup} disabled={!exportGroups.length} loading={busy === "export"}>
             导出
           </Button>
         </div>
       </Sheet>
 
-      <Sheet open={incoming !== null} onClose={() => setIncoming(null)} title="导入备份">
-        {incoming && (
-          <div className="space-y-4">
-            <p className="text-[13px] leading-relaxed text-ink-soft">
-              {incoming.preview.exportedAt ? `导出于 ${backupTime(incoming.preview.exportedAt)}` : "不知道是什么时候导出的"}
-              {incoming.preview.profileName ? `，来自 ${incoming.preview.profileName}` : ""}。
-            </p>
-            <BackupGroupChoices available={incoming.preview.groups} selected={importGroups} onChange={setImportGroups} preview={incoming.preview} />
-            {selectedInvalid > 0 && <Note tone="warn">所选分类中有 {selectedInvalid} 条损坏记录。可用合并导入跳过损坏项。</Note>}
-            {importGroups.includes("settings") && (incoming.preview.hasApiKey
-              ? <Note tone="warn">{mode === "replace" ? "覆盖设置会换成备份里的接口地址和 Key。" : "本机还没保存 Key 时，合并会导入备份里的 Key 和对应的地址。"}</Note>
-              : mode === "replace" && <Note>备份的接口地址和本机不同时，需要为新地址重新填写 AI Key。</Note>)}
+      <ImportSheet
+        parsed={incoming}
+        onClose={() => setIncoming(null)}
+        onDone={async (groups) => {
+          setIncoming(null);
+          toast(`已导入 ${groups.length} 类数据`, "success");
+          await queryClient.invalidateQueries();
+        }}
+      />
+    </>
+  );
+}
 
-            <div className="flex flex-col gap-2">
-              {(
-                [
-                  ["merge", "合并进来（推荐）", "保留这台设备上已有的内容，把备份里的并进来。同一条内容两边都有时，留下较新的那份。"],
-                  ["replace", "覆盖所选分类", "所选分类中的本机记录会被备份里的内容替换。"],
-                ] as const
-              ).map(([value, title, detail]) => (
-                <button
-                  key={value}
-                  type="button"
-                  onClick={() => setMode(value)}
-                  aria-pressed={mode === value}
-                  className={`rounded-[14px] border px-3.5 py-3 text-left transition ${mode === value ? "border-ink bg-paper" : "border-line"}`}
-                >
-                  <div className="text-[14px] font-medium">{title}</div>
-                  <div className="mt-0.5 text-[12px] leading-relaxed text-ink-soft">{detail}</div>
-                </button>
-              ))}
+// ───────────── 云端备份 ─────────────
+
+/** 字节数写成给人看的大小 */
+function sizeText(bytes: number): string {
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/** 复制一段文字。剪贴板接口用不了时退回到选中文字再复制 */
+async function copyText(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // 退到下面的办法
+  }
+  const area = document.createElement("textarea");
+  area.value = text;
+  area.setAttribute("readonly", "");
+  area.style.position = "fixed";
+  area.style.opacity = "0";
+  document.body.append(area);
+  area.select();
+  const ok = document.execCommand("copy");
+  area.remove();
+  return ok;
+}
+
+/** 备份密钥的显示：四位一组、写在一行里，长按可以整段选中 */
+function KeyDisplay({ value, testId }: { value: string; testId?: string }) {
+  return (
+    <div data-testid={testId} className="select-all overflow-x-auto whitespace-nowrap rounded-[14px] bg-paper px-3 py-3 text-center font-num text-[19px] tracking-[0.04em] text-ink">
+      {formatBackupKey(value)}
+    </div>
+  );
+}
+
+/** 这台手机在备份列表里的名字 */
+const deviceName = isNativeApp ? (isIOS ? "iPhone" : "安卓") : "网页";
+
+/**
+ * 云端备份：数据在这台手机上打包、加密后上传，换手机时输入备份密钥取回。
+ * 服务器只看得到密文；密钥只存在本机，所以要提醒用户另行保存——丢了就找不回云端的备份。
+ *
+ * 服务没配地址时（shared/cloud.ts 里留空）显示“还没开通”的占位。
+ */
+function CloudBackupSettings() {
+  const bootstrap = useBootstrap();
+  const queryClient = useQueryClient();
+  const confirm = useConfirm();
+  const cloud = bootstrap.data?.cloud;
+  const [busy, setBusy] = useState<"create" | "adopt" | "bind" | "backup" | "download" | "forget" | null>(null);
+  const [progress, setProgress] = useState("");
+  /** 正在显示的密钥原文：刚生成的，或者用户点了“查看密钥” */
+  const [shownKey, setShownKey] = useState("");
+  const [adopting, setAdopting] = useState(false);
+  const [input, setInput] = useState("");
+  /** 上一次连上服务器时那边的情况 */
+  const [vault, setVault] = useState<CloudVault | null>(null);
+  const [list, setList] = useState<{ state: "loading" } | { state: "ready"; rows: CloudBackupEntry[] } | { state: "error"; message: string } | null>(null);
+  const [picked, setPicked] = useState("");
+  const [incoming, setIncoming] = useState<ParsedBackup | null>(null);
+  const [forgetOpen, setForgetOpen] = useState(false);
+  const [deleteRemote, setDeleteRemote] = useState(false);
+
+  const refresh = async () => {
+    await queryClient.invalidateQueries({ queryKey: keys.bootstrap });
+  };
+
+  const run = async (which: NonNullable<typeof busy>, fn: () => Promise<void>, done?: string) => {
+    setBusy(which);
+    try {
+      await fn();
+      if (done) toast(done, "success");
+      await refresh();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "操作失败", "error");
+    } finally {
+      setBusy(null);
+      setProgress("");
+    }
+  };
+
+  const saveOptions = async (patch: { auto?: boolean; includeKey?: boolean }) => {
+    try {
+      await api.setCloudBackupOptions(patch);
+      await refresh();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "保存失败", "error");
+    }
+  };
+
+  /** 现在备份一次。done 给不出提示语时用默认的 */
+  const backup = (done?: string) =>
+    run("backup", async () => {
+      const result = await api.runCloudBackup((p) =>
+        setProgress(p.stage === "upload" ? `正在上传 ${sizeText(p.done)} / ${sizeText(p.total)}` : p.stage === "commit" ? "正在保存到云端…" : "正在打包…"),
+      );
+      toast(done ?? (result.skipped ? result.reason : `已备份到云端 · ${sizeText(result.size)}`), result.skipped ? "info" : "success");
+    });
+
+  const create = () =>
+    run("create", async () => {
+      setShownKey(await api.createCloudBackupKey(deviceName));
+    });
+
+  const adopt = () =>
+    run("adopt", async () => {
+      const { vault: info } = await api.adoptCloudBackupKey(input, deviceName);
+      setInput("");
+      setAdopting(false);
+      setVault(info);
+      toast(info.backups > 0 ? `已绑定，云端有 ${info.backups} 份备份` : "已绑定，云端还没有备份", "success");
+    });
+
+  const bind = () =>
+    run("bind", async () => {
+      const { vault: info } = await api.bindCloudBackup();
+      setShownKey("");
+      setVault(info);
+      toast(info.backups > 0 ? `已连上，云端有 ${info.backups} 份备份` : "已开启云端备份", "success");
+    });
+
+  /** 复制密钥（带横线的写法，输入时不用管横线）。剪贴板接口用不了时退回到选中文字再复制 */
+  const copy = async (value: string) => {
+    const ok = await copyText(formatBackupKey(value));
+    toast(ok ? "已复制" : "复制失败，请长按密钥手动复制", ok ? "success" : "error");
+  };
+
+  const openList = async () => {
+    setPicked("");
+    setList({ state: "loading" });
+    try {
+      setList({ state: "ready", rows: await api.listCloudBackups() });
+    } catch (err) {
+      setList({ state: "error", message: err instanceof Error ? err.message : "读取失败" });
+    }
+  };
+
+  const restore = () =>
+    run("download", async () => {
+      const parsed = await api.downloadCloudBackup(picked);
+      setList(null);
+      setIncoming(parsed);
+    });
+
+  const forget = async () => {
+    if (deleteRemote && !(await confirm({ title: "连云端的备份一起删除？", message: "云端的备份会全部删除，没有办法恢复。", confirmText: "全部删除", danger: true }))) return;
+    await run("forget", async () => {
+      await api.forgetCloudBackup(deleteRemote);
+      setForgetOpen(false);
+      setDeleteRemote(false);
+      setVault(null);
+    }, "已在这台手机上解除绑定");
+  };
+
+  if (!cloud) return null;
+
+  // 云端备份是套餐专享：没有可用的套餐时不开通入口（已经存上去的备份不丢，套餐有效时随时取回）
+  if (!cloud.planReady) {
+    return (
+      <Card className="p-5" testId="cloud-settings">
+        <h2 className="font-display text-[18px] font-semibold">云端备份</h2>
+        <div className="mt-4 flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] text-ink-soft">
+          <span>需要拾光套餐，到「AI 接入」里开通。</span>
+          <Hint text="已经存在云端的备份不会丢，套餐有效时随时可以取回。本机的导出、导入照常可用。" />
+        </div>
+        {cloud.hasKey && (
+          <p className="mt-3 text-[12px] leading-relaxed text-ink-soft">
+            这台手机的备份密钥{cloud.keyHint ? ` ${cloud.keyHint}` : ""} 一直有效，换套餐不影响它。
+          </p>
+        )}
+      </Card>
+    );
+  }
+
+  if (!cloud.serviceReady) {
+    return (
+      <Card className="p-5" testId="cloud-settings">
+        <div className="flex items-center gap-1.5">
+          <h2 className="font-display text-[18px] font-semibold">云端备份</h2>
+          <Hint about="云端备份" text="开通后可以把数据加密存到云端，换手机时用备份密钥找回来。本机的导出、导入照常可用。" />
+        </div>
+        <div className="mt-4 rounded-2xl border border-dashed border-line bg-paper/40 px-3.5 py-3">
+          <p className="text-[13px] text-ink-soft">还没有开通。</p>
+        </div>
+      </Card>
+    );
+  }
+
+  // 还没有密钥：生成一把，或者输入以前保存过的
+  if (!cloud.hasKey) {
+    return (
+      <Card className="p-5" testId="cloud-settings">
+        <div className="flex items-center gap-1.5">
+          <h2 className="font-display text-[18px] font-semibold">云端备份</h2>
+          <Hint about="云端备份" text="把这台手机上的全部数据打成一个包、加密后存到云端，换手机或重装应用时用备份密钥找回来。数据先在这台手机上加密再上传，服务器看不到里面的内容。" />
+        </div>
+        <div className="mt-4 flex flex-col gap-2">
+          {adopting ? (
+            <>
+              <Field label="备份密钥" hint="16 位字母或数字。不用区分大小写，横线和空格可以不填。">
+                <TextInput
+                  value={input}
+                  onChange={(e) => setInput(e.target.value)}
+                  placeholder="XXXX-XXXX-XXXX-XXXX"
+                  aria-label="备份密钥"
+                  autoComplete="off"
+                  autoCapitalize="characters"
+                  spellCheck={false}
+                  className="font-num text-[16px] tracking-[0.08em]"
+                />
+              </Field>
+              <Button variant="accent" block onClick={() => void adopt()} disabled={!parseBackupKey(input)} loading={busy === "adopt"}>
+                验证并绑定
+              </Button>
+              <Button variant="ghost" block onClick={() => { setAdopting(false); setInput(""); }} disabled={busy !== null}>
+                取消
+              </Button>
+            </>
+          ) : (
+            <>
+              <Button variant="accent" block onClick={() => void create()} loading={busy === "create"} data-testid="cloud-create">
+                <KeyRound className="size-4" />
+                生成备份密钥并开启
+              </Button>
+              <Button variant="outline" block onClick={() => setAdopting(true)} data-testid="cloud-adopt">
+                我有备份密钥（换手机恢复）
+              </Button>
+            </>
+          )}
+        </div>
+      </Card>
+    );
+  }
+
+  const lastLine = cloud.lastAt ? `上次备份 ${backupTime(cloud.lastAt)} · ${sizeText(cloud.lastSize)}` : "还没有备份过";
+  const vaultLine = vault?.backups ? `云端现在有 ${vault.backups} 份备份，共 ${sizeText(vault.bytes)}。` : "";
+
+  return (
+    <>
+      <Card className="p-5" testId="cloud-settings">
+        <h2 className="font-display text-[18px] font-semibold">云端备份</h2>
+
+        {/* 刚生成、还没确认保存：先把密钥交到用户手里 */}
+        {!cloud.confirmed ? (
+          <div className="mt-4 flex flex-col gap-2">
+            <Note tone="warn">
+              这是这台手机的备份密钥。换手机、重装应用时靠它取回云端的备份；服务器没有办法替你找回，请现在就抄下来或者截图保存。
+            </Note>
+            {shownKey ? (
+              <KeyDisplay value={shownKey} testId="cloud-key" />
+            ) : (
+              <Button variant="outline" block onClick={() => void run("bind", async () => setShownKey(await api.revealCloudBackupKey()))}>
+                显示密钥
+              </Button>
+            )}
+            <div className="flex gap-2">
+              <Button variant="outline" onClick={() => void copy(shownKey)} disabled={!shownKey} data-testid="cloud-copy">
+                复制
+              </Button>
+              <Button variant="accent" className="flex-1" onClick={() => void bind()} loading={busy === "bind"} data-testid="cloud-confirm">
+                我已保存好
+              </Button>
             </div>
-
-            <Button variant={mode === "merge" ? "accent" : "danger"} block onClick={importBackup} disabled={!importGroups.length || (mode === "replace" && selectedInvalid > 0)} loading={busy === "import"}>
-              {mode === "merge" ? "合并导入" : "覆盖导入"}
+            <Button
+              variant="ghost"
+              size="sm"
+              block
+              onClick={async () => {
+                if (!(await confirm({ title: "不用这把密钥了？", message: "它还没有和云端绑定，删掉之后可以重新生成。", confirmText: "删掉", danger: true }))) return;
+                await run("forget", async () => {
+                  await api.forgetCloudBackup(false);
+                  setShownKey("");
+                }, "已删掉");
+              }}
+              disabled={busy !== null}
+            >
+              不用了，删掉这把密钥
             </Button>
           </div>
+        ) : (
+          <>
+            <div className="mt-4 flex items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-1.5 text-[14px] font-medium">
+                <CloudUpload className="size-4 shrink-0 text-accent" aria-hidden />
+                备份密钥
+                <Hint about="备份密钥" text={`数据先在这台手机上加密再上传，服务器只保存密文。${cloud.keep ? `每个密钥在云端保留最近 ${cloud.keep} 份。` : "云端按时间留底，太旧的会自动让位。"}`} />
+              </div>
+              <span className={`shrink-0 rounded-full px-2 py-0.5 text-[11.5px] ${cloud.bound ? "bg-accent-soft text-accent-deep" : "bg-line/60 text-ink-soft"}`}>
+                {cloud.bound ? cloud.keyHint : "还没连上服务器"}
+              </span>
+            </div>
+            <p className="mt-2 text-[13px]" data-testid="cloud-last">{lastLine}</p>
+            {vaultLine && <p className="mt-1 text-[12px] text-ink-soft">{vaultLine}</p>}
+            {cloud.lastError && <div className="mt-2"><Note tone="warn">上次自动备份没有成功：{cloud.lastError}</Note></div>}
+            {!cloud.bound && (
+              <div className="mt-2 flex items-center justify-between gap-2 rounded-[14px] bg-paper px-4 py-3">
+                <div className="min-w-0 text-[13px] leading-snug">还没连上服务器</div>
+                <Button size="sm" variant="outline" onClick={() => void bind()} loading={busy === "bind"} disabled={busy !== null}>重新连接</Button>
+              </div>
+            )}
+            {progress && (
+              <p className="mt-2 text-[12px] text-ink-soft" role="status" data-testid="cloud-progress">{progress}</p>
+            )}
+
+            <div className="mt-3 flex flex-col gap-2">
+              <Button variant="accent" block onClick={() => void backup()} disabled={!cloud.bound || busy !== null} loading={busy === "backup"} data-testid="cloud-backup">
+                <CloudUpload className="size-4" />
+                立即备份
+              </Button>
+              <div className="grid grid-cols-2 gap-2">
+                <Button variant="outline" onClick={() => void openList()} disabled={!cloud.bound || busy !== null} data-testid="cloud-restore">
+                  从云端恢复
+                </Button>
+                <Button
+                  variant="outline"
+                  onClick={async () => {
+                    if (!(await confirm({ title: "查看备份密钥？", message: "拿到这串密钥的人可以打开你云端的全部备份，不要给陌生人。", confirmText: "查看" }))) return;
+                    setShownKey(await api.revealCloudBackupKey());
+                  }}
+                  data-testid="cloud-reveal"
+                >
+                  查看密钥
+                </Button>
+              </div>
+            </div>
+
+            <div className="mt-3 flex flex-col gap-2 border-t border-line pt-4">
+              <ToggleRow label="每天自动备份一次" checked={cloud.auto} onChange={(next) => void saveOptions({ auto: next })} />
+              <ToggleRow label="连 AI Key 一起备份" hint="加密后才上传。不勾的话，换手机后要重新填写 Key。" checked={cloud.includeKey} onChange={(next) => void saveOptions({ includeKey: next })} />
+            </div>
+
+            <div className="mt-4 border-t border-line pt-4">
+              <Button variant="ghost" size="sm" block onClick={() => { setDeleteRemote(false); setForgetOpen(true); }} data-testid="cloud-forget">
+                在这台手机上解除绑定
+              </Button>
+            </div>
+          </>
         )}
+      </Card>
+
+      <Sheet open={shownKey !== "" && cloud.confirmed} onClose={() => setShownKey("")} title="备份密钥">
+        <div className="space-y-4">
+          <KeyDisplay value={shownKey} testId="cloud-key" />
+          <p className="text-[13px] leading-relaxed text-ink-soft">换手机时点「我有备份密钥」，输入它就能取回。不要发给别人。</p>
+          <Button variant="outline" block onClick={() => void copy(shownKey)}>
+            复制
+          </Button>
+        </div>
       </Sheet>
+
+      <Sheet open={list !== null} onClose={() => { setList(null); setPicked(""); }} title="从云端恢复">
+        {list?.state === "loading" && <p className="text-[13px] text-ink-soft">正在读取云端的备份…</p>}
+        {list?.state === "error" && (
+          <div className="space-y-3">
+            <Note tone="warn">{list.message}</Note>
+            <Button variant="outline" block onClick={() => void openList()}>重试</Button>
+          </div>
+        )}
+        {list?.state === "ready" &&
+          (list.rows.length === 0 ? (
+            <p className="text-[13px] leading-relaxed text-ink-soft">云端还没有备份。</p>
+          ) : (
+            <div className="space-y-4">
+              <p className="text-[13px] leading-relaxed text-ink-soft">下载之后会先给你看里面有什么，再决定合并还是覆盖。</p>
+              <div role="radiogroup" aria-label="云端的备份" className="flex flex-col gap-2">
+                {list.rows.map((row) => (
+                  <button
+                    key={row.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={picked === row.id}
+                    onClick={() => setPicked(row.id)}
+                    className={`rounded-[14px] border px-3.5 py-3 text-left transition ${picked === row.id ? "border-ink bg-paper" : "border-line"}`}
+                  >
+                    <div className="text-[14px] font-medium">{backupTime(row.createdAt)}</div>
+                    <div className="mt-0.5 text-[12px] text-ink-soft">
+                      {sizeText(row.size)}
+                      {row.device ? ` · 来自${row.device}` : ""}
+                    </div>
+                  </button>
+                ))}
+              </div>
+              <Button variant="accent" block disabled={!picked} loading={busy === "download"} onClick={() => void restore()}>
+                恢复这一份
+              </Button>
+            </div>
+          ))}
+      </Sheet>
+
+      <Sheet open={forgetOpen} onClose={() => setForgetOpen(false)} title="解除绑定">
+        <div className="space-y-4">
+          <p className="text-[13px] leading-relaxed text-ink-soft">这台手机会忘掉备份密钥，不再自动备份。云端的备份不会因此删除，只要你还留着密钥，以后可以重新绑定。</p>
+          {cloud.bound && <ToggleRow label="同时删除云端的全部备份" hint="删除后没有办法恢复。" checked={deleteRemote} onChange={setDeleteRemote} />}
+          <Button variant="danger" block onClick={() => void forget()} loading={busy === "forget"}>
+            解除绑定
+          </Button>
+        </div>
+      </Sheet>
+
+      <ImportSheet
+        parsed={incoming}
+        onClose={() => setIncoming(null)}
+        onDone={async (groups) => {
+          setIncoming(null);
+          toast(`已从云端恢复 ${groups.length} 类数据`, "success");
+          await queryClient.invalidateQueries();
+        }}
+      />
     </>
+  );
+}
+
+// ───────────── 对话主题 ─────────────
+
+/** AI 助手消息样式的四种选项。预览用固定的颜色，不跟着当前主题变（同外观那张卡的画法） */
+const CHAT_THEME_LABELS = { wechat: "仿微信", classic: "经典", qq: "QQ", plain: "纯文字" } as const;
+
+function ChatThemePreview({ theme }: { theme: ChatTheme }) {
+  if (theme === "plain") {
+    return (
+      <div className="flex h-[46px] flex-col justify-center gap-1 rounded-[8px] border border-ink/10 bg-white px-2.5 py-1.5">
+        <div className="text-[8px] leading-none text-zinc-400">我</div>
+        <div className="h-[4px] w-16 rounded-full bg-zinc-800" />
+        <div className="text-[8px] leading-none text-zinc-400">拾光</div>
+        <div className="h-[4px] w-12 rounded-full bg-zinc-400" />
+      </div>
+    );
+  }
+  const me =
+    theme === "wechat" ? "#95ec69" : theme === "qq" ? "#0b93ff" : "#f4f4f5";
+  return (
+    <div className="flex h-[46px] flex-col justify-center gap-1.5 rounded-[8px] border border-ink/10 bg-white px-2.5 py-1.5">
+      <div className="flex justify-end">
+        <div className={`h-[12px] w-[58%] ${theme === "qq" ? "rounded-[8px] rounded-ee-[3px]" : theme === "wechat" ? "rounded-[4px] rounded-ee-[2px]" : "rounded-[6px] border border-zinc-300"}`} style={{ background: me }} />
+      </div>
+      <div>
+        <div className={`h-[12px] w-[72%] ${theme === "qq" ? "rounded-[8px] rounded-ss-[3px]" : theme === "wechat" ? "rounded-[4px] rounded-ss-[2px]" : "rounded-[6px] border border-zinc-300"}`} style={{ background: theme === "classic" ? "#fafafa" : "#ffffff", boxShadow: "0 0 0 1px rgba(0,0,0,0.06)" }} />
+      </div>
+    </div>
+  );
+}
+
+/** AI 助手的消息样式。只换气泡、头像和尾巴；便签和待确认的卡片、提醒这些都不变 */
+function ChatThemeSettings() {
+  const bootstrap = useBootstrap();
+  const { persist, saving } = usePersist();
+  const saved = bootstrap.data?.settings.assistant.chatTheme ?? "wechat";
+  const [choice, setChoice] = useState<ChatTheme>(saved);
+
+  return (
+    <SettingsCard title="对话主题" dirty={choice !== saved} saving={saving} onSave={() => persist({ assistant: { chatTheme: choice } })}>
+      <div role="radiogroup" aria-label="对话主题" className="grid grid-cols-2 items-stretch gap-2">
+        {(Object.keys(CHAT_THEME_LABELS) as ChatTheme[]).map((theme) => {
+          const on = choice === theme;
+          return (
+            <button
+              key={theme}
+              type="button"
+              role="radio"
+              aria-checked={on}
+              onClick={() => setChoice(theme)}
+              className={`min-w-0 rounded-[16px] border p-2.5 text-left transition active:scale-[0.98] ${on ? "border-ink" : "border-line"}`}
+            >
+              <ChatThemePreview theme={theme} />
+              <div className={`mt-2 text-[14px] ${on ? "font-semibold" : "font-medium"}`}>{CHAT_THEME_LABELS[theme]}</div>
+              <div className="text-[12px] leading-snug text-ink-faint">
+                {theme === "wechat" ? "绿气泡带头像" : theme === "classic" ? "整块的圆角卡片" : theme === "qq" ? "蓝气泡、圆头像" : "只有说话的人和内容"}
+              </div>
+            </button>
+          );
+        })}
+      </div>
+      <HintText
+        className="text-[12.5px] text-ink-soft"
+        label="换的是哪些东西"
+        text="只换 AI 助手里消息的样子（气泡、头像、尾巴）。推荐和建议的便签、待确认的卡片、提醒设置都不变；换完回到助手页就能看到。"
+      />
+    </SettingsCard>
   );
 }
 
 const MODULES = {
   ai: { title: "AI 接入", icon: SlidersHorizontal, panel: AiSettings },
   persona: { title: "AI 角色卡", icon: MessagesSquare, panel: PersonaSettings },
+  chatTheme: { title: "对话主题", icon: Paintbrush, panel: ChatThemeSettings },
   memory: { title: "助手记忆", icon: Brain, panel: AssistantSettings },
   voice: { title: "语音对话", icon: Mic, panel: VoiceSettings },
   profile: { title: "个人画像", icon: CircleUserRound, panel: ProfileSettings },
   appearance: { title: "外观", icon: Moon, panel: AppearanceSettings },
   reminders: { title: "提醒", icon: Bell, panel: ReminderSettings },
   data: { title: "数据与备份", icon: Database, panel: DataTools },
+  cloud: { title: "云端备份", icon: CloudUpload, panel: CloudBackupSettings },
 };
 export type SettingsModule = keyof typeof MODULES;
 const CATEGORIES: { title: string; modules: SettingsModule[] }[] = [
   { title: "我的偏好", modules: ["profile", "appearance", "reminders"] },
-  { title: "AI 与对话", modules: ["ai", "persona", "memory", "voice"] },
-  { title: "数据管理", modules: ["data"] },
+  { title: "AI 与对话", modules: ["ai", "persona", "chatTheme", "memory", "voice"] },
+  { title: "数据管理", modules: ["data", "cloud"] },
 ];
 
 export function SettingsPage({ current, onSelect }: { current: SettingsModule | null; onSelect: (next: SettingsModule | null) => void }) {
@@ -1189,9 +1902,11 @@ export function SettingsPage({ current, onSelect }: { current: SettingsModule | 
     const Panel = MODULES[current].panel;
     return (
       <div className="flex flex-col gap-2" key={current}>
-        <button onClick={() => onSelect(null)} aria-label="返回设置" className="-ml-2 flex min-h-11 w-fit items-center gap-1.5 px-2 text-[15px] font-medium text-accent-deep">
-          <ArrowLeft size={18} />设置
-        </button>
+        <div className="page-head">
+          <button onClick={() => onSelect(null)} aria-label="返回设置" className="-ml-2 flex min-h-11 w-fit items-center gap-1.5 px-2 text-[15px] font-medium text-accent-deep">
+            <ArrowLeft size={18} />设置
+          </button>
+        </div>
         <Panel />
       </div>
     );
@@ -1201,15 +1916,21 @@ export function SettingsPage({ current, onSelect }: { current: SettingsModule | 
     profile: profile.name || "作息与目标",
     appearance: { light: "浅色", dark: "深色", system: "跟随系统" }[appearance.theme],
     reminders: reminders.enabled ? "已开启" : "已关闭",
-    ai: data.aiMode === "demo" ? "本机规则" : data.aiMode === "device" ? "本机模型" : data.aiModel,
+    // 套餐在用时先说套餐：这一栏显示的应该是此刻真正在用的那一个
+    ai: data.plan?.active ? `套餐 · 还剩 ${data.plan.daysLeft} 天` : data.aiMode === "demo" ? "本机规则" : data.aiMode === "device" ? "本机模型" : data.aiModel,
     persona: activePersona(assistant).name,
+    chatTheme: CHAT_THEME_LABELS[assistant.chatTheme ?? "wechat"],
     memory: assistant.memory ? "已开启" : "已关闭",
     voice: hasVoice ? "听写与朗读" : "使用说明",
     data: "导出与恢复",
+    // 云端备份这一栏说最近一次备份是什么时候；没开启、开启后还没备份过各有一句
+    cloud: !data.cloud?.hasKey ? "未开启" : data.cloud.lastAt ? `上次备份 ${data.cloud.lastAt.slice(5, 10).replace("-", "/")}` : "已开启",
   };
   return (
     <div className="flex flex-col gap-5" data-testid="settings-index">
-      <h1 className="font-display text-[26px] font-semibold leading-tight">设置</h1>
+      <div className="page-head">
+        <h1 className="font-display text-[26px] font-semibold leading-tight">设置</h1>
+      </div>
       {CATEGORIES.map(({ title, modules }) => (
         <section key={title} aria-label={title}>
           <h2 className="mb-2 px-2 text-[13px] font-medium text-ink-soft">{title}</h2>
@@ -1229,7 +1950,7 @@ export function SettingsPage({ current, onSelect }: { current: SettingsModule | 
           </div>
         </section>
       ))}
-      <p className="text-center text-xs text-ink-soft">拾光 1.4.1 · 数据保存在本机</p>
+      <p className="text-center text-xs text-ink-soft">拾光 1.6.0 · 数据默认保存在本机</p>
     </div>
   );
 }

@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- 桌面图标的底色，和应用里的纸色一致 -->
-    <color name="ic_launcher_background">#FFFFFF</color>
+    <!-- 与 scripts/make-icons.mjs 里的暖白底色保持一致 -->
+    <color name="ic_launcher_background">#FFFBF5</color>
 </resources>

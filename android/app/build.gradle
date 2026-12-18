@@ -23,8 +23,8 @@ android {
         applicationId "app.shiguang.assistant"
         minSdkVersion rootProject.ext.minSdkVersion
         // 和 package.json 里的 version 保持一致
-        versionCode 24
-        versionName "1.4.1"
+        versionCode 26
+        versionName "1.6.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.

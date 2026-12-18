@@ -6,7 +6,7 @@ import { periodOf } from "../../../core/report";
 import type { ReportKind } from "../shared";
 import { addDays, categoryLabel, parseDateKey, todayLocal } from "../shared";
 import { useReport } from "../hooks";
-import { Button, Card, Empty, ProgressRing, SectionTitle, Segmented } from "../components/ui";
+import { Button, Card, Empty, HintText, ProgressRing, SectionTitle, Segmented } from "../components/ui";
 
 /** 月翻一格：十五号在中间，往前往后翻都不会跳月 */
 const shiftMonth = (anchor: string, step: number) => {
@@ -208,7 +208,7 @@ export function ReportSection({ today }: { today: string }) {
         </Card>
       )}
 
-      <p className="px-1 text-[13px] leading-relaxed text-ink-soft">也可以直接问助手：「这周总结」「上个月表现怎么样」。</p>
+      <HintText className="px-1 text-[12.5px] text-ink-soft" label="也能直接问助手" text="对它说「这周总结」「上个月表现怎么样」，它会把这段时间的情况答出来。" />
     </div>
   );
 }

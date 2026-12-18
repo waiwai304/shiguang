@@ -14,6 +14,8 @@ const DENSITIES = { mdpi: 1, hdpi: 1.5, xhdpi: 2, xxhdpi: 3, xxxhdpi: 4 };
 
 /** 图形的最长边占图标可见区域的比例 */
 const MARK = 0.74;
+// 与 Android 自适应图标的 ic_launcher_background 保持一致。
+const PAPER = "#fffbf5";
 
 /** 先把插画在源图里的实际范围量出来：四周是透明留白，缩放时要按可见部分算，不能按整张画布 */
 async function measure(page) {
@@ -65,26 +67,29 @@ function page(bbox, size, fraction, { round = false, background = null } = {}) {
 const jobs = [];
 for (const [density, scale] of Object.entries(DENSITIES)) {
   const dir = path.join(res, `mipmap-${density}`);
-  // 自适应图标的前景：透明底，底色由 @color/ic_launcher_background（白色）提供。
+  // 自适应图标的前景：透明底，底色由 @color/ic_launcher_background（暖白色）提供。
   // 启动器只露出画布中间 72/108 的一块（各种形状的遮罩），所以按可见区域算比例，折算到画布是 MARK × 72/108。
   // 系统只保证中间直径 66/108 的安全区不被裁掉，别调大，否则圆形遮罩会切到图形
   jobs.push({ file: path.join(dir, "ic_launcher_foreground.png"), size: Math.round(108 * scale), fraction: (MARK * 72) / 108 });
-  // 旧式图标（安卓 7 以下和个别启动器才用得到）：整张都露出来，所以要自己垫白底
-  jobs.push({ file: path.join(dir, "ic_launcher.png"), size: Math.round(48 * scale), fraction: MARK, background: "#ffffff" });
-  jobs.push({ file: path.join(dir, "ic_launcher_round.png"), size: Math.round(48 * scale), fraction: MARK, round: true, background: "#ffffff" });
+  // 旧式图标（安卓 7 以下和个别启动器才用得到）：整张都露出来，所以要自己垫暖白底
+  jobs.push({ file: path.join(dir, "ic_launcher.png"), size: Math.round(48 * scale), fraction: MARK, background: PAPER });
+  jobs.push({ file: path.join(dir, "ic_launcher_round.png"), size: Math.round(48 * scale), fraction: MARK, round: true, background: PAPER });
 }
 
 // 网页和“添加到主屏幕”用的图标
 const publicDir = path.join(root, "web", "public");
-jobs.push({ file: path.join(publicDir, "icon-192.png"), size: 192, fraction: MARK, background: "#ffffff", round: false });
-jobs.push({ file: path.join(publicDir, "icon-512.png"), size: 512, fraction: MARK, background: "#ffffff", round: false });
-jobs.push({ file: path.join(publicDir, "apple-touch-icon.png"), size: 180, fraction: MARK, background: "#ffffff" });
+jobs.push({ file: path.join(publicDir, "icon-192.png"), size: 192, fraction: MARK, background: PAPER, round: false });
+jobs.push({ file: path.join(publicDir, "icon-512.png"), size: 512, fraction: MARK, background: PAPER, round: false });
+jobs.push({ file: path.join(publicDir, "apple-touch-icon.png"), size: 180, fraction: MARK, background: PAPER });
 
-// iOS：桌面图标必须是方的、不透明的一整张；启动图是居中的图形 + 白底
+// 宣传页与分享海报共用同一张图，避免应用换图后还在展示旧标志。
+jobs.push({ file: path.join(root, "promo", "images", "icon.png"), size: 512, fraction: MARK, background: PAPER });
+
+// iOS：桌面图标必须是方的、不透明的一整张；启动图是居中的图形 + 暖白底
 const iosAssets = path.join(root, "ios", "App", "App", "Assets.xcassets");
-jobs.push({ file: path.join(iosAssets, "AppIcon.appiconset", "AppIcon-512@2x.png"), size: 1024, fraction: MARK, background: "#ffffff" });
+jobs.push({ file: path.join(iosAssets, "AppIcon.appiconset", "AppIcon-512@2x.png"), size: 1024, fraction: MARK, background: PAPER });
 for (const name of ["splash-2732x2732.png", "splash-2732x2732-1.png", "splash-2732x2732-2.png"]) {
-  jobs.push({ file: path.join(iosAssets, "Splash.imageset", name), size: 2732, fraction: 0.24, background: "#ffffff" });
+  jobs.push({ file: path.join(iosAssets, "Splash.imageset", name), size: 2732, fraction: 0.24, background: PAPER });
 }
 
 const browser = await chromium.launch({ channel: "chrome", headless: true });

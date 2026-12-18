@@ -1,6 +1,6 @@
 // 离线缓存：装到主屏幕之后，没网也能打开；有网时优先拿最新的页面。
 // 只缓存本应用自己的静态文件，不碰模型接口的请求。
-const CACHE = "shiguang-shell-v1";
+const CACHE = "shiguang-shell-v2";
 const SHELL = ["./", "./index.html", "./manifest.webmanifest", "./icon-192.png", "./icon-512.png", "./apple-touch-icon.png"];
 
 self.addEventListener("install", (event) => {
@@ -16,7 +16,7 @@ self.addEventListener("activate", (event) => {
   event.waitUntil(
     caches
       .keys()
-      .then((keys) => Promise.all(keys.filter((key) => key !== CACHE).map((key) => caches.delete(key))))
+      .then((keys) => Promise.all(keys.filter((key) => key.startsWith("shiguang-shell-") && key !== CACHE).map((key) => caches.delete(key))))
       .then(() => self.clients.claim()),
   );
 });

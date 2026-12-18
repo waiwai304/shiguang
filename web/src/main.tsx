@@ -7,6 +7,20 @@ import { App } from "./App";
 import { setupNative } from "./native";
 import { Capacitor } from "@capacitor/core";
 import { paintStoredTheme } from "./theme";
+import { configurePlanService } from "../../shared/plan";
+import { configureCloudService } from "../../shared/cloud";
+
+// 套餐服务的三处地址：默认指向 api.ianit.top；.env.local 里给了值就覆盖（见 shared/plan.ts 的说明）
+configurePlanService({
+  ...(import.meta.env.VITE_PLAN_API_BASE ? { apiBase: import.meta.env.VITE_PLAN_API_BASE } : {}),
+  ...(import.meta.env.VITE_PLAN_BUY_URL ? { buyUrl: import.meta.env.VITE_PLAN_BUY_URL } : {}),
+  ...(import.meta.env.VITE_PLAN_MODEL_BASE ? { modelBase: import.meta.env.VITE_PLAN_MODEL_BASE } : {}),
+});
+
+// 云端备份服务的地址：同一个站点的 /api/backup（见 shared/cloud.ts 的说明）
+configureCloudService({
+  ...(import.meta.env.VITE_CLOUD_API_BASE ? { apiBase: import.meta.env.VITE_CLOUD_API_BASE } : {}),
+});
 
 // 越早越好：先把上次的主题涂上，页面出现时就已经是对的颜色
 paintStoredTheme();

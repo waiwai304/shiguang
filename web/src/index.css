@@ -35,10 +35,11 @@
   --color-backdrop: rgba(24, 24, 27, 0.4);
   --color-desk: #ebebee;
   /* 便利贴：两种主题下都是一张黄色的便签纸 */
-  --color-note: #fff6b8;
-  --color-note-line: #ecdf8f;
-  --color-note-ink: #4a3d12;
-  --color-note-soft: #857433;
+  /* 便签是三种浅色纸里的一种（浅黄 / 浅蓝 / 浅绿，见 .note-blue / .note-green），这里默认浅黄 */
+  --color-note: #fdf6d0;
+  --color-note-line: #efe2a4;
+  --color-note-ink: #55460f;
+  --color-note-soft: #8a7530;
   --glass-fill: rgba(255, 255, 255, 0.72);
   --glass-edge: rgba(255, 255, 255, 0.9);
   --glass-tint: rgba(200, 85, 61, 0.13);
@@ -53,6 +54,16 @@
   --voice-button: #324679;
   --voice-button-text: #fff;
   --voice-stop: #b34136;
+  /* 对话气泡照微信：自己说的在右边、是绿的；助手说的在左边、是白的 */
+  --color-chat-me: #95ec69;
+  --color-chat-me-ink: #0f1a0b;
+  /* QQ 主题里自己那一侧的气泡 */
+  --color-chat-qq: #0b93ff;
+  --color-chat-qq-ink: #ffffff;
+  --color-chat-other: #ffffff;
+  /* 开关打开时的颜色，照 iOS */
+  --color-switch: #34c759;
+  --color-switch-off: #e9e9eb;
 
   --font-sans: "PingFang SC", "HarmonyOS Sans SC", "MiSans", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif;
   --font-display: "Noto Serif SC", "Source Han Serif SC", "Songti SC", "STSong", "SimSun", Georgia, serif;
@@ -69,6 +80,12 @@
   --animate-pulse-dot: pulse-dot 1.6s ease-in-out infinite;
   /* 便利贴“啪”地一下贴上来 */
   --animate-note: note 0.42s cubic-bezier(0.2, 0.9, 0.3, 1.25) both;
+  /* 推荐卡片：便签纸贴上来时带一点回弹 */
+  --animate-note-in: note-in 0.52s cubic-bezier(0.2, 0.9, 0.3, 1.2) both;
+  /* 圆角卡片弹出来 */
+  --animate-card-in: card-in 0.46s cubic-bezier(0.2, 0.8, 0.3, 1.12) both;
+  /* 对话里“正在想”的三个点 */
+  --animate-typing: typing 1.2s ease-in-out infinite;
 
   @keyframes rise {
     from {
@@ -106,6 +123,42 @@
     }
     to {
       transform: none;
+    }
+  }
+  @keyframes note-in {
+    from {
+      opacity: 0;
+      transform: rotate(-6deg) scale(0.86) translateY(18px);
+    }
+    62% {
+      opacity: 1;
+      transform: rotate(0.7deg) scale(1.02) translateY(-2px);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+  @keyframes card-in {
+    from {
+      opacity: 0;
+      transform: translateY(14px) scale(0.96);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+  @keyframes typing {
+    0%,
+    60%,
+    100% {
+      transform: translateY(0);
+      opacity: 0.35;
+    }
+    30% {
+      transform: translateY(-4px);
+      opacity: 1;
     }
   }
   @keyframes pulse-dot {
@@ -152,10 +205,11 @@
   --color-danger-soft-deep: rgba(227, 105, 78, 0.32);
   --color-backdrop: rgba(0, 0, 0, 0.62);
   --color-desk: #000000;
-  --color-note: #ecdf96;
-  --color-note-line: #d3c474;
-  --color-note-ink: #3d3310;
-  --color-note-soft: #75651f;
+  /* 深色主题下便签还是浅色纸（像深色桌面上贴的一张便签），只是比浅色主题下深一档 */
+  --color-note: #f1e6b4;
+  --color-note-line: #d8cb8d;
+  --color-note-ink: #443910;
+  --color-note-soft: #7c6e2c;
   --glass-fill: rgba(30, 30, 37, 0.78);
   --glass-edge: rgba(255, 255, 255, 0.16);
   --glass-tint: rgba(227, 105, 78, 0.24);
@@ -170,6 +224,13 @@
   --voice-button: #c0d3ff;
   --voice-button-text: #102147;
   --voice-stop: #ffada1;
+  --color-chat-me: #3eb575;
+  --color-chat-me-ink: #ffffff;
+  --color-chat-other: #2c2c2c;
+  --color-chat-qq: #0a84ff;
+  --color-chat-qq-ink: #ffffff;
+  --color-switch: #30d158;
+  --color-switch-off: #39393d;
   --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.15);
   --shadow-lift: 0 18px 40px -20px rgba(0, 0, 0, 0.95);
   --shadow-shell: 0 0 0 1px var(--color-line), 0 40px 80px -40px rgba(0, 0, 0, 0.9);
@@ -180,8 +241,10 @@
    * 系统让出来的安全区：网页里是刘海和手机底部的手势条；装成应用后还包括状态栏和导航栏。
    * 新一点的安卓 WebView 会把高度写进 env()，旧一点的由原生层直接给页面垫边（此时这里是 0）。
    */
-  --safe-top: var(--safe-area-inset-top, env(safe-area-inset-top, 0px));
-  --safe-bottom: var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px));
+  /* 安卓侧会问原生拿真实的高度写进 --safe-area-inset-*；env() 是 WebView 自己报的，一部分机型是 0。
+     两个取大的：原生说有 24px 就让 24px，原生没说（网页版）就听 env() 的 */
+  --safe-top: max(var(--safe-area-inset-top, 0px), env(safe-area-inset-top, 0px));
+  --safe-bottom: max(var(--safe-area-inset-bottom, 0px), env(safe-area-inset-bottom, 0px));
   /* 浮动导航的 60px、上方留白和底部手势安全区。 */
   --tabbar-h: calc(66px + max(var(--safe-bottom), 12px));
 }
@@ -212,7 +275,9 @@ body {
 /* App 外面的"桌面"：比应用底色稍暗，衬托出中间这台"手机" */
 .app-shell {
   max-width: 460px;
-  min-height: 100dvh;
+  /* 应用占满一屏，页面自己在里面滚（见 .page-scroll）：这样吸顶的页头能一直停在顶上，
+     底部的导航栏也一直贴在底下，不会跟着页面一起滚 */
+  height: 100dvh;
   margin: 0 auto;
   background-color: var(--color-paper);
   background-image:
@@ -220,14 +285,44 @@ body {
     radial-gradient(ellipse 260px 250px at -20px 302px, var(--glass-cool-light), transparent 100%);
   background-repeat: no-repeat;
   position: relative;
-  /* 顶上让开状态栏 */
-  padding-top: var(--safe-top);
+  overflow: hidden;
   transition: background-color 0.25s ease;
 }
 @media (min-width: 520px) {
   .app-shell {
     box-shadow: var(--shadow-shell);
   }
+}
+
+/* 每一页的滚动区：只滚内容，页头在里面吸顶 */
+.page-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior-y: contain;
+}
+.page-scroll::-webkit-scrollbar {
+  width: 0;
+}
+
+/*
+ * 页头：吸在屏幕顶上，完全不透明的纸色底把滚上去的内容盖住（不许从页头里透出来）。
+ * 顶上留出状态栏的高度（--safe-top），页头自己不盖住通知栏；左右用负边距铺满整宽（页面本身有 px-5），
+ * 底边一条发丝线，和下面的内容分开。
+ */
+.page-head {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  margin-inline: -1.25rem;
+  padding: calc(var(--safe-top) + 10px) 1.25rem 10px;
+  background: var(--color-paper);
+  box-shadow: 0 1px 0 var(--color-line);
+}
+/* 页面根节点要按列排（.page-head 的负边距不会把页面撑宽） */
+.page-scroll > * {
+  min-width: 0;
 }
 
 .glass-surface {
@@ -289,18 +384,6 @@ body {
 
 .nav-assistant[aria-current="page"] {
   box-shadow: inset 0 0 0 1px var(--glass-edge);
-}
-
-.user-bubble {
-  background-color: var(--glass-tint);
-  border: 1px solid var(--glass-edge);
-}
-
-.reply-bubble {
-  margin-inline-end: 20px;
-  border-end-start-radius: 7px;
-  box-shadow: none;
-  overflow-wrap: anywhere;
 }
 
 .chat-input {
@@ -385,6 +468,344 @@ body {
   border-color: transparent transparent var(--color-card) transparent;
   border-bottom-right-radius: 18px;
   box-shadow: -3px -3px 6px rgba(0, 0, 0, 0.06);
+}
+
+/*
+ * 推荐用的卡片：一张贴上来的便签纸。和 .sticky-note 是同一张纸，只是不带横线（里面排的是清单和按钮），
+ * 上面的胶带和右下角翘起的一角用同样的画法。
+ */
+.note-card {
+  position: relative;
+  background-color: var(--color-note);
+  color: var(--color-note-ink);
+  border-radius: 6px 6px 22px 6px;
+  box-shadow:
+    0 1px 0 rgba(0, 0, 0, 0.06),
+    0 18px 36px -18px rgba(0, 0, 0, 0.45);
+}
+.note-card::before {
+  content: "";
+  position: absolute;
+  top: -10px;
+  left: 50%;
+  width: 84px;
+  height: 22px;
+  transform: translateX(-50%) rotate(-2deg);
+  background: rgba(255, 255, 255, 0.5);
+  border-left: 1px dashed rgba(0, 0, 0, 0.08);
+  border-right: 1px dashed rgba(0, 0, 0, 0.08);
+}
+:root[data-theme="dark"] .note-card::before {
+  background: rgba(255, 255, 255, 0.22);
+}
+.note-card::after {
+  content: "";
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  border-style: solid;
+  border-width: 0 0 18px 18px;
+  border-color: transparent transparent var(--color-card) transparent;
+  border-bottom-right-radius: 18px;
+  box-shadow: -3px -3px 6px rgba(0, 0, 0, 0.06);
+}
+
+/* 便签的另外两种浅色纸：浅蓝、浅绿。加在 .sticky-note / .note-card 上（noteVariant 按内容挑一种），
+   覆盖的是同名变量，里面的文字、分隔线用的工具类会跟着换。两种主题下都是浅色纸，胶带不用改 */
+.note-blue {
+  --color-note: #ddebfa;
+  --color-note-line: #c2d9ec;
+  --color-note-ink: #16334e;
+  --color-note-soft: #4d789f;
+}
+.note-green {
+  --color-note: #def0d7;
+  --color-note-line: #c3e1b7;
+  --color-note-ink: #1d4614;
+  --color-note-soft: #547f49;
+}
+
+/* ───────────── 问号提示 ───────────── */
+
+.hint-dot {
+  display: inline-grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border: 1.2px solid color-mix(in srgb, var(--color-ink-soft) 60%, transparent);
+  border-radius: 50%;
+  color: var(--color-ink-soft);
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  font-weight: 650;
+  line-height: 1;
+  vertical-align: middle;
+  transition:
+    background-color 0.15s ease,
+    transform 0.15s ease;
+}
+.hint-dot:active {
+  transform: scale(0.88);
+  background-color: var(--color-paper-deep);
+}
+.hint-dot-warn {
+  border-color: var(--color-warn);
+  color: var(--color-warn-ink);
+}
+
+.hint-bubble {
+  z-index: 100;
+  width: min(272px, calc(100vw - 20px));
+  padding: 10px 13px;
+  border: 1px solid var(--color-line);
+  border-radius: 14px;
+  background: var(--color-card);
+  color: var(--color-ink);
+  box-shadow: var(--shadow-lift);
+  font-size: 13px;
+  line-height: 1.65;
+}
+/* 正对问号的小尖角 */
+.hint-bubble::after {
+  content: "";
+  position: absolute;
+  left: var(--arrow-x);
+  margin-left: -5px;
+  width: 10px;
+  height: 10px;
+  background: inherit;
+  border: inherit;
+  transform: rotate(45deg);
+}
+.hint-bubble[data-side="bottom"]::after {
+  top: -6px;
+  border-right: 0;
+  border-bottom: 0;
+}
+.hint-bubble[data-side="top"]::after {
+  bottom: -6px;
+  border-left: 0;
+  border-top: 0;
+}
+
+/* ───────────── 对话：气泡照微信的样子 ───────────── */
+
+.chat-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+}
+.chat-row-me {
+  flex-direction: row-reverse;
+}
+.chat-body {
+  flex: 1;
+  min-width: 0;
+}
+.chat-avatar {
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  font-family: var(--font-sans);
+  font-size: 14px;
+  font-weight: 600;
+}
+.chat-avatar-me {
+  background: var(--color-paper-deep);
+  color: var(--color-ink-soft);
+}
+.chat-avatar-other {
+  background: var(--glass-tint);
+  color: var(--color-accent-deep);
+}
+.bubble {
+  position: relative;
+  min-width: 0;
+  padding: 10px 13px;
+  border-radius: 6px;
+  font-family: var(--font-sans);
+  font-size: 16px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.chat-row-other .bubble {
+  max-width: 84%;
+}
+.chat-row-me .bubble {
+  max-width: calc(100% - 100px);
+}
+/* 便签顶上的胶带伸在外面，离上一条消息远一点 */
+.chat-row .note-card {
+  margin-top: 5px;
+}
+.bubble-me {
+  background: var(--color-chat-me);
+  color: var(--color-chat-me-ink);
+}
+.bubble-other {
+  background: var(--color-chat-other);
+  color: var(--color-ink);
+}
+/* 靠头像那一侧的小尖角 */
+.bubble::before {
+  content: "";
+  position: absolute;
+  top: 13px;
+  border: 6px solid transparent;
+}
+.bubble-other::before {
+  left: -8px;
+  border-left: 0;
+  border-right: 8px solid var(--color-chat-other);
+}
+.bubble-me::before {
+  right: -8px;
+  border-right: 0;
+  border-left: 8px solid var(--color-chat-me);
+}
+/* 居中的时间 */
+.chat-time {
+  margin: 10px 0 2px;
+  color: var(--color-ink-faint);
+  font-size: 12px;
+  text-align: center;
+}
+/* 出错时居中的一行小字 */
+.chat-system {
+  width: fit-content;
+  max-width: 85%;
+  margin: 2px auto;
+  padding: 5px 12px;
+  border-radius: 8px;
+  background: var(--color-danger-soft);
+  color: var(--color-accent-deep);
+  font-size: 12.5px;
+  line-height: 1.5;
+  text-align: center;
+}
+/* “正在想”的三个点 */
+.typing {
+  display: inline-flex;
+  min-height: 24px;
+  align-items: center;
+  gap: 4px;
+}
+.typing i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--color-ink-faint);
+  animation: var(--animate-typing);
+}
+.typing i:nth-child(2) {
+  animation-delay: 0.15s;
+}
+.typing i:nth-child(3) {
+  animation-delay: 0.3s;
+}
+/* 想了一会儿还没好，再显示它在做什么；很快就答上就看不到这行 */
+.typing-status {
+  margin-left: 7px;
+  color: var(--color-ink-soft);
+  font-size: 12.5px;
+  animation: rise 0.3s ease 1.2s both;
+}
+
+/*
+ * 对话主题（设置 → 对话主题）：页面根节点带着 chat-wechat / chat-classic / chat-qq / chat-plain。
+ * 默认的 chat-wechat 就是上面的微信样式；这里的几个只覆盖气泡、头像和尾巴，卡片（便签、待确认）不变。
+ * 放在微信样式后面写，同权重的规则按顺序取这里的。
+ */
+
+/* 经典：改版前那种整块的圆角卡片，没有头像、没有尾巴 */
+.chat-classic .chat-avatar {
+  display: none;
+}
+.chat-classic .chat-row {
+  gap: 0;
+  padding-left: 0;
+}
+.chat-classic .bubble {
+  background: var(--color-card);
+  border: 1px solid var(--color-line);
+  border-radius: 16px;
+  max-width: 100%;
+  color: var(--color-ink);
+}
+.chat-classic .bubble-me {
+  background: var(--glass-tint);
+  border-color: var(--glass-edge);
+}
+.chat-classic .bubble::before {
+  display: none;
+}
+
+/* QQ：圆头像，自己的一侧蓝气泡，圆角更大，没有尾巴 */
+.chat-qq .chat-avatar {
+  border-radius: 50%;
+}
+.chat-qq .bubble {
+  border-radius: 18px;
+  max-width: 78%;
+}
+.chat-qq .bubble-me {
+  background: var(--color-chat-qq);
+  color: var(--color-chat-qq-ink);
+  border-end-end-radius: 6px;
+}
+.chat-qq .bubble-other {
+  border-end-start-radius: 6px;
+}
+.chat-qq .bubble::before {
+  display: none;
+}
+
+/* 纯文字：没有气泡和头像，说的人写在句子前面，像一份文字记录 */
+.chat-plain .chat-avatar {
+  display: none;
+}
+.chat-plain .chat-row {
+  gap: 4px;
+  padding-left: 0;
+}
+.chat-plain .bubble {
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  padding: 2px 0;
+  box-shadow: none;
+  max-width: 100%;
+  color: var(--color-ink);
+}
+.chat-plain .bubble-me {
+  color: var(--color-ink-soft);
+}
+.chat-plain .bubble::before {
+  display: none;
+}
+/* 上面的 display:none 是收起尾巴的；说话人的前缀要把位置和边框一起重置回来（尾巴用的是同一个伪元素） */
+.chat-plain .bubble-me::before {
+  content: "我：";
+  display: inline;
+  position: static;
+  border: none;
+  margin-right: 5px;
+  color: var(--color-ink-faint);
+  font-size: 12px;
+}
+.chat-plain .bubble-other::before {
+  content: "拾光：";
+  display: inline;
+  position: static;
+  border: none;
+  margin-right: 5px;
+  color: var(--color-ink-faint);
+  font-size: 12px;
 }
 
 /* 依次入场的延迟 */

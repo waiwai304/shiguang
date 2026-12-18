@@ -1,48 +1,84 @@
 // AI 助手里的结果卡片：一段回答、计划草案、待确认的账目与日程、截图识别结果、通知里提取的事项。
-import { useEffect, useState } from "react";
+// 对话里照聊天软件的样子：回答是气泡；推荐和建议写在一张便签纸上；其余是会弹出来的圆角卡片。
+// 标题说清楚功能的不加问号；说明只留在“怎么用不显然、有后果或者涉及隐私”的地方。
+import { useEffect, useState, type ReactNode } from "react";
 import { Check, RefreshCw, Sparkles, Wallet } from "lucide-react";
 import { api } from "../api";
 import { useCommitActions, useConfirmPlan, useSaveRecords } from "../hooks";
 import { LEDGER_COLORS, categoryLabel, categoryMeta, fmtDateCN, fmtMinutes, formatHealthRecord, relativeDateLabel, todayLocal, toMinutes, type AiMode, type EventItem, type InboxItem, type PlanDraft, type ProposedAction, type UploadRef, type VisionResult } from "../shared";
-import { toast, Button, Card, CategoryTag, CheckCircle, Note, ThinkingDots } from "./ui";
+import { toast, Button, Card, CategoryTag, CheckCircle, noteVariant } from "./ui";
 import { PendingItem } from "./InboxSheet";
 
-/** 这条结果是本地规则给的还是真实模型给的 */
-export function ModeTag({ mode }: { mode?: AiMode }) {
+/** 这条结果是本地规则给的还是真实模型给的。onNote：放在便签纸上时换成在黄纸上看得清的配色 */
+export function ModeTag({ mode, onNote = false }: { mode?: AiMode; onNote?: boolean }) {
   if (!mode) return null;
+  const tone = onNote ? "bg-white/70 text-note-soft" : mode === "demo" ? "bg-warn-soft text-warn-ink" : "bg-paper-deep text-ink-soft";
+  return <span className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium ${tone}`}>{mode === "demo" ? "本地规则" : mode === "device" ? "本机模型" : "真实模型"}</span>;
+}
+
+/** “正在想”的三个点；想了一会儿还没好，再显示它在做什么 */
+function Working({ label }: { label: string }) {
   return (
-    <span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${mode === "demo" ? "bg-warn-soft text-warn-ink" : "bg-paper-deep text-ink-soft"}`}>
-      {mode === "demo" ? "本地规则" : mode === "device" ? "本机模型" : "真实模型"}
-    </span>
+    <>
+      <span className="typing" role="status" aria-label={label}>
+        <i />
+        <i />
+        <i />
+      </span>
+      <span className="typing-status">{label}</span>
+    </>
   );
 }
 
-function Reasoning({ text }: { text?: string }) {
+/** 模型的思考过程：折在一行小字里，想看再点开 */
+function Reasoning({ text, onNote = false }: { text?: string; onNote?: boolean }) {
   if (!text) return null;
   return (
-    <details className="mt-3 rounded-[12px] bg-paper px-3.5 py-2.5 text-[12px] leading-relaxed text-ink-faint">
-      <summary className="cursor-pointer select-none text-ink-soft">模型的思考过程</summary>
-      <p className="mt-1.5 line-clamp-[8]">{text}</p>
+    <details className="shrink-0">
+      <summary className={`inline-flex cursor-pointer list-none rounded-full px-2.5 py-0.5 text-[12px] select-none transition active:bg-black/5 [&::-webkit-details-marker]:hidden ${onNote ? "text-note-soft" : "text-ink-soft"}`}>思考过程</summary>
+      <div className={`mt-1.5 rounded-[12px] px-3.5 py-2.5 text-[12px] leading-relaxed ${onNote ? "bg-white/60 text-note-soft" : "bg-paper text-ink-faint"}`}>
+        <p className="line-clamp-[8] whitespace-pre-wrap">{text}</p>
+      </div>
     </details>
+  );
+}
+
+/** 办完了：一行带对勾的结果 */
+function DoneLine({ children, warn }: { children: ReactNode; warn?: ReactNode }) {
+  return (
+    <div className="flex items-start gap-2.5">
+      <span className="mt-0.5 grid size-6 shrink-0 place-items-center rounded-full bg-good text-white">
+        <Check className="size-3.5" strokeWidth={3} />
+      </span>
+      <div className="min-w-0 flex-1 text-[14px] leading-relaxed">
+        <div>{children}</div>
+        {warn && <div className="mt-0.5 text-warn">{warn}</div>}
+      </div>
+    </div>
   );
 }
 
 // ───────────── 一段回答 ─────────────
 
-export function AnswerCard({ answer, mode, degraded, reasoning, context }: { answer: string; mode?: AiMode; degraded?: string; reasoning?: string; context?: string }) {
+/**
+ * 一段回答。current 是现在的回答方式：这一条当时用的和它不一样时才在下面标出来（换过设置、或翻回以前的对话）；
+ * 一样就不重复了，标题旁已经写着现在是谁在回答。
+ */
+export function AnswerCard({ answer, mode, current, degraded, reasoning, context }: { answer: string; mode?: AiMode; current?: AiMode; degraded?: string; reasoning?: string; context?: string }) {
   return (
-    <Card className="reply-bubble glass-surface px-4 py-3.5">
-      <p className="whitespace-pre-wrap text-[14px] leading-relaxed wrap-anywhere text-ink">{answer}</p>
-      {(degraded || mode || context) && (
-        <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1">
-          {degraded && <span className="text-[11px] leading-snug text-warn">模型没连上，这一条是本地规则回答的</span>}
-          <ModeTag mode={mode} />
-          {/* 回答之前读了本机的哪些数据，照实告诉用户 */}
-          {context && <span className="text-[11px] leading-snug text-ink-faint">参考了：{context}</span>}
+    <div>
+      <div className="bubble bubble-other animate-rise">{answer}</div>
+      {(degraded || mode || context || reasoning) && (
+        <div className="mt-1.5 flex flex-wrap items-center gap-1.5 pl-0.5">
+          {/* 没连上的原因照实写出来（接口的原话是写给用户看的，比如“今天的 200 次已经用完了”）：这是状态，不是说明，不收进问号 */}
+          {degraded && <span className="basis-full text-[12px] leading-snug text-warn-ink">模型没连上，这条是本机规则答的：{degraded}</span>}
+          {!degraded && mode && mode !== current && <ModeTag mode={mode} />}
+          {/* 回答之前读了本机的哪些数据，照实告诉用户；具体是哪些不展开，标签本身已经说明白了 */}
+          {context && <span className="rounded-full bg-paper-deep px-2.5 py-0.5 text-[11px] text-ink-soft">参考了本机记录</span>}
+          <Reasoning text={reasoning} />
         </div>
       )}
-      <Reasoning text={reasoning} />
-    </Card>
+    </div>
   );
 }
 
@@ -64,6 +100,7 @@ export interface PlanCardProps {
   onDiscard: () => void;
 }
 
+/** 推荐和建议写在一张便签纸上：顶上贴着胶带，右下角翘起，贴上来时带一点回弹 */
 export function PlanCard({ plan, reasoning, mode, degraded, working, status, title = "计划草案", source = "plan", onConfirmed, onRegenerate, onDiscard }: PlanCardProps) {
   // 默认全部保留，确认前可以把不想做的去掉。有时间块的序号排在前面，不限时间的待办接在后面
   const [kept, setKept] = useState<boolean[]>([]);
@@ -75,12 +112,9 @@ export function PlanCard({ plan, reasoning, mode, degraded, working, status, tit
 
   if (working || !plan) {
     return (
-      <Card className="flex items-center gap-3 px-4 py-4">
-        <span className="grid size-9 shrink-0 place-items-center rounded-full bg-accent/10 text-accent">
-          <Sparkles className="size-[18px]" />
-        </span>
-        <ThinkingDots label={status ?? "正在安排"} />
-      </Card>
+      <div className="bubble bubble-other animate-rise">
+        <Working label={status ?? "正在安排"} />
+      </div>
     );
   }
 
@@ -124,64 +158,64 @@ export function PlanCard({ plan, reasoning, mode, degraded, working, status, tit
     onDiscard();
   };
   const rescheduled = events.filter((e) => chosenBlocks.some((b) => b.eventId && b.eventId === e.id)).length;
+  /** 这张便签用哪种浅色纸：按内容挑（浅黄 / 浅蓝 / 浅绿），同一份建议每次都是同一种 */
+  const paper = noteVariant(`${plan.date}|${plan.blocks[0]?.title ?? ""}|${plan.todos[0]?.title ?? ""}`);
 
   if (phase === "confirmed") {
     return (
-      <Card className="px-4 py-4">
-        <Note tone={degraded ? "warn" : "info"} icon={<Check />}>
-          <div className="font-medium text-ink">
+      <div className={`note-card animate-note-in px-4 pt-4 pb-5 ${paper}`} data-testid="plan-done">
+        <DoneLine warn={dropped.length > 0 ? `「${dropped.join("」「")}」这一天放不下了，没有建出来。` : undefined}>
+          <span className="font-semibold">
             {events.length} 项已加入 {relativeDateLabel(plan.date, todayLocal())}
             {onlyTodos ? "的待办" : "的日程"}
-            {rescheduled > 0 && <span className="text-ink-soft">（其中 {rescheduled} 项是之前留下的，已经给它定上今天的时间）</span>}
-          </div>
-          <div className="mt-0.5">{events.map((e) => (e.untimed ? `${e.title}（不限时间）` : `${e.start} ${e.title}`)).join("；")}。</div>
-          {dropped.length > 0 && <div className="mt-1.5 text-warn">「{dropped.join("」「")}」这一天放不下了，没有建出来。</div>}
-        </Note>
-      </Card>
+          </span>
+          {rescheduled > 0 && <span className="text-note-soft">（其中 {rescheduled} 项是之前留下的，已经定上时间）</span>}
+          <span className="text-note-soft">：{events.map((e) => (e.untimed ? `${e.title}（不限时间）` : `${e.start} ${e.title}`)).join("；")}。</span>
+        </DoneLine>
+      </div>
     );
   }
 
+  const listClass = "divide-y divide-note-line/70 rounded-[14px] bg-white/55 px-3";
+
   return (
-    <Card className="px-4 py-4">
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="grid size-9 place-items-center rounded-full bg-accent/10 text-accent">
-          <Sparkles className="size-[18px]" />
-        </span>
+    <div className={`note-card animate-note-in px-4 pt-4 pb-5 ${paper}`} data-testid="plan-card">
+      <div className="flex items-start gap-2">
         <div className="min-w-0 flex-1">
-          <div className="font-display text-[16px] font-semibold">{title}</div>
-          <div className="text-[12px] text-ink-faint">{relativeDateLabel(plan.date, todayLocal())} · 确认后才会写入日程</div>
+          <div className="text-[17px] font-semibold leading-snug">{title}</div>
+          <div className="mt-0.5 text-[12px] text-note-soft" data-testid="plan-day">{relativeDateLabel(plan.date, todayLocal())}</div>
         </div>
-        <ModeTag mode={mode} />
+        <ModeTag mode={mode} onNote />
       </div>
 
-      {plan.analysis && <p className="mt-3.5 text-[14px] leading-relaxed text-ink">{plan.analysis}</p>}
+      {plan.analysis && <p className="mt-3 text-[14px] leading-relaxed">{plan.analysis}</p>}
       {plan.dayFocus && (
-        <div className="mt-2.5 flex items-baseline gap-2 text-[13px]">
-          <span className="shrink-0 font-medium text-accent">重点</span>
-          <span className="text-ink-soft">{plan.dayFocus}</span>
+        <div className="mt-2 flex items-baseline gap-2 text-[13px]">
+          <span className="shrink-0 font-semibold">重点</span>
+          <span className="text-note-soft">{plan.dayFocus}</span>
         </div>
       )}
 
       {plan.blocks.length > 0 && (
-        <div className="mt-3.5 divide-y divide-line/70 rounded-[14px] border border-line bg-paper/60 px-3">
+        <div className={`mt-3 ${listClass}`}>
           {plan.blocks.map((block, i) => {
             const meta = categoryMeta(block.category);
             const on = isKept(i);
             return (
-              <div key={`${block.start}-${i}`} className={`flex items-center gap-3 py-2.5 transition-opacity ${on ? "" : "opacity-40"}`}>
+              <div key={`${block.start}-${i}`} className={`flex items-stretch gap-2.5 py-2.5 transition-opacity ${on ? "" : "opacity-40"}`}>
                 <CheckCircle checked={on} size={22} onToggle={() => toggleKept(i)} />
-                <div className="w-[96px] shrink-0 whitespace-nowrap font-num text-[15px] leading-tight">
-                  {block.start}
-                  <span className="text-[12px] text-ink-faint"> – {block.end}</span>
-                </div>
-                <div className="w-[3px] self-stretch rounded-full" style={{ background: meta.color }} />
+                <div className="w-[3px] shrink-0 rounded-full" style={{ background: meta.color }} />
                 <div className="min-w-0 flex-1">
-                  <div className="truncate text-[15px]">{block.title}</div>
-                  <div className="text-[11px] text-ink-faint">
-                    {categoryLabel(block.category)} · {fmtMinutes(toMinutes(block.end) - toMinutes(block.start))} · {block.remindBeforeMin === 0 ? "开始时提醒" : `提前 ${block.remindBeforeMin} 分钟提醒`}
+                  <div className="font-num text-[13px] leading-tight text-note-soft">
+                    {block.start} – {block.end}
+                    <span className="font-sans text-[11px]"> · {fmtMinutes(toMinutes(block.end) - toMinutes(block.start))}</span>
+                  </div>
+                  <div className="mt-0.5 text-[15px] leading-snug">{block.title}</div>
+                  <div className="mt-0.5 text-[11px] leading-snug text-note-soft">
+                    {categoryLabel(block.category)} · {block.remindBeforeMin === 0 ? "开始时提醒" : `提前 ${block.remindBeforeMin} 分钟提醒`}
                     {block.eventId && <span className="text-warn-ink"> · 之前留下的</span>}
                   </div>
-                  {block.note && <div className="mt-0.5 line-clamp-2 text-[12px] leading-relaxed text-ink-soft">{block.note}</div>}
+                  {block.note && <div className="mt-0.5 line-clamp-2 text-[12px] leading-relaxed text-note-soft">{block.note}</div>}
                 </div>
               </div>
             );
@@ -190,22 +224,19 @@ export function PlanCard({ plan, reasoning, mode, degraded, working, status, tit
       )}
 
       {todos.length > 0 && (
-        <div className={`${plan.blocks.length > 0 ? "mt-2.5" : "mt-3.5"} divide-y divide-line/70 rounded-[14px] border border-line bg-paper/60 px-3`} data-testid="plan-todos">
+        <div className={`${plan.blocks.length > 0 ? "mt-2" : "mt-3"} ${listClass}`} data-testid="plan-todos">
           {todos.map((todo, j) => {
             const meta = categoryMeta(todo.category);
             const on = isKept(plan.blocks.length + j);
             return (
-              <div key={`${todo.title}-${j}`} className={`flex items-center gap-3 py-2.5 transition-opacity ${on ? "" : "opacity-40"}`}>
+              <div key={`${todo.title}-${j}`} className={`flex items-stretch gap-2.5 py-2.5 transition-opacity ${on ? "" : "opacity-40"}`}>
                 <CheckCircle checked={on} size={22} onToggle={() => toggleKept(plan.blocks.length + j)} />
-                <div className="w-[96px] shrink-0 whitespace-nowrap text-[13px] leading-tight text-ink-soft">
-                  待办
-                  <span className="text-[12px] text-ink-faint"> · 不限时间</span>
-                </div>
-                <div className="w-[3px] self-stretch rounded-full" style={{ background: meta.color }} />
+                <div className="w-[3px] shrink-0 rounded-full" style={{ background: meta.color }} />
                 <div className="min-w-0 flex-1">
-                  <div className="truncate text-[15px]">{todo.title}</div>
-                  <div className="text-[11px] text-ink-faint">{categoryLabel(todo.category)} · 不提醒，没做完会一直留着</div>
-                  {todo.note && <div className="mt-0.5 line-clamp-2 text-[12px] leading-relaxed text-ink-soft">{todo.note}</div>}
+                  <div className="text-[11px] leading-tight text-note-soft">待办 · 不提醒</div>
+                  <div className="mt-0.5 text-[15px] leading-snug">{todo.title}</div>
+                  <div className="mt-0.5 text-[11px] leading-snug text-note-soft">{categoryLabel(todo.category)}</div>
+                  {todo.note && <div className="mt-0.5 line-clamp-2 text-[12px] leading-relaxed text-note-soft">{todo.note}</div>}
                 </div>
               </div>
             );
@@ -214,41 +245,43 @@ export function PlanCard({ plan, reasoning, mode, degraded, working, status, tit
       )}
 
       {plan.blocks.length === 0 && todos.length === 0 && (
-        <p className="mt-3.5 rounded-[14px] border border-dashed border-line px-4 py-3 text-[13px] leading-relaxed text-ink-soft">这次没有排出具体的事情。换一种说法试试，比如写清楚要做什么；说了时间的会排进时间表，没说时间的记成待办。</p>
+        <p className="mt-3 rounded-[14px] border border-dashed border-note-line px-4 py-3 text-[13px] leading-relaxed text-note-soft">这次没排出具体的事。说了时间的会排进时间表，没说时间的记成待办，换个说法试试。</p>
       )}
 
       {plan.tips.length > 0 && (
-        <ul className="mt-3.5 space-y-1.5">
+        <ul className="mt-3 space-y-1.5">
           {plan.tips.map((tip) => (
-            <li key={tip} className="flex gap-2 text-[13px] leading-relaxed text-ink-soft">
+            <li key={tip} className="flex gap-2 text-[13px] leading-relaxed">
               <span className="mt-[9px] size-1 shrink-0 rounded-full bg-accent" />
               {tip}
             </li>
           ))}
         </ul>
       )}
-      {plan.adjustments && <p className="mt-2.5 text-[12px] leading-relaxed text-ink-faint">身体数据：{plan.adjustments}</p>}
+      {plan.adjustments && <p className="mt-2 text-[12px] leading-relaxed text-note-soft">身体数据：{plan.adjustments}</p>}
 
-      {degraded && (
-        <div className="mt-3">
-          <Note tone="warn">真实模型调用失败，这一份是本地规则排的：{degraded}</Note>
+      {degraded && <p className="mt-3 text-[12px] leading-snug text-warn-ink">模型没连上，这一份是本机规则排的：{degraded}</p>}
+
+      {reasoning && (
+        <div className="mt-2">
+          <Reasoning text={reasoning} onNote />
         </div>
       )}
 
-      <Reasoning text={reasoning} />
-
-      <div className="mt-4 flex flex-wrap gap-2 max-[360px]:[&>button]:px-2! max-[360px]:[&>button]:text-[13px]!">
-        <Button variant="accent" className="flex-1 whitespace-nowrap px-3" onClick={confirm} loading={phase === "saving"} disabled={!chosenCount}>
-          确认，加入 {chosenCount} 项
+      {/* 确认按钮单独一行；窄屏上才放得下，下面一行是两个次要操作 */}
+      <Button variant="accent" block onClick={confirm} loading={phase === "saving"} disabled={!chosenCount} className="mt-4">
+        确认，加入 {chosenCount} 项
+      </Button>
+      <div className="mt-1.5 flex items-center justify-center gap-1">
+        <Button variant="noteGhost" size="sm" onClick={regenerate} aria-label="重新生成">
+          <RefreshCw className="size-3.5" />
+          重新生成
         </Button>
-        <Button variant="outline" className="shrink-0 px-3.5" onClick={regenerate} aria-label="重新生成">
-          <RefreshCw className="size-4" />
-        </Button>
-        <Button variant="ghost" className="shrink-0 whitespace-nowrap px-3" onClick={discard}>
+        <button type="button" onClick={discard} className="rounded-full px-3 py-1.5 text-[13px] font-medium text-note-soft transition active:bg-black/5">
           不要了
-        </Button>
+        </button>
       </div>
-    </Card>
+    </div>
   );
 }
 
@@ -283,10 +316,10 @@ function describeAction(action: ProposedAction, today: string): ActionRow {
   const timed = !e.untimed;
   return {
     kind: "event",
-    when: timed ? `${e.start} – ${e.end}` : "不限时间",
+    when: timed ? `${e.start} – ${e.end}` : "待办 · 不提醒",
     timed,
     title: e.title,
-    sub: [relativeDateLabel(e.date, today), categoryLabel(e.category), timed ? "" : "待办，不提醒", e.note].filter(Boolean).join(" · "),
+    sub: [relativeDateLabel(e.date, today), categoryLabel(e.category), e.note].filter(Boolean).join(" · "),
     color: categoryMeta(e.category).color,
   };
 }
@@ -328,25 +361,22 @@ export function ActionsCard({ actions, mode, degraded, saved, onDiscard }: { act
 
   if (phase === "done") {
     return (
-      <Card className="px-4 py-4">
-        <Note tone={degraded ? "warn" : "info"} icon={<Check />}>
-          <span className="font-medium text-ink">已保存：</span>
+      <Card className="animate-card-in px-4 py-3.5">
+        <DoneLine>
+          <span className="font-semibold">已保存：</span>
           {[counts.entries ? `${counts.entries} 项生活记录已保存` : "", counts.transactions ? `${counts.transactions} 笔账已写入账本` : "", counts.events ? `${counts.events} 项日程已加入` : "", counts.events && counts.timed ? "提醒也设好了" : ""].filter(Boolean).join("，")}。
-        </Note>
+        </DoneLine>
       </Card>
     );
   }
 
   return (
-    <Card className="px-4 py-4">
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="grid size-9 place-items-center rounded-full bg-accent/10 text-accent">
-          <Check className="size-[18px]" />
+    <Card className="animate-card-in px-4 py-4" testId="actions-card">
+      <div className="flex items-center gap-2.5">
+        <span className="grid size-8 shrink-0 place-items-center rounded-[9px] bg-accent/10 text-accent">
+          <Check className="size-4" strokeWidth={2.4} />
         </span>
-        <div className="min-w-0 flex-1">
-          <div className="font-display text-[16px] font-semibold">{title}</div>
-          <div className="text-[12px] text-ink-faint">确认后才会保存，现在还没有写入</div>
-        </div>
+        <div className="min-w-0 flex-1 text-balance text-[16px] font-semibold leading-snug">{title}</div>
         <ModeTag mode={mode} />
       </div>
 
@@ -379,13 +409,12 @@ export function ActionsCard({ actions, mode, degraded, saved, onDiscard }: { act
                 </>
               ) : (
                 <>
-                  <div className="w-[96px] shrink-0 whitespace-nowrap font-num text-[15px] leading-tight">
-                    {row.when}
-                  </div>
+                  {/* 日程和便签上的排法一样：时间（或者“待办 · 不提醒”）在上一行小字里，标题占满一行，日子和类别在下一行 */}
                   <div className="w-[3px] self-stretch rounded-full" style={{ background: row.color }} />
                   <div className="min-w-0 flex-1">
-                    <div className="truncate text-[15px]">{row.title}</div>
-                    <div className="truncate text-[11px] text-ink-faint">{row.sub}</div>
+                    <div className={`leading-tight ${row.timed ? "font-num text-[13px] text-ink-soft" : "text-[11px] text-ink-faint"}`}>{row.when}</div>
+                    <div className="mt-0.5 line-clamp-2 break-words text-[15px] leading-snug">{row.title}</div>
+                    <div className="mt-0.5 line-clamp-2 break-words text-[11px] leading-snug text-ink-faint">{row.sub}</div>
                   </div>
                 </>
               )}
@@ -394,11 +423,7 @@ export function ActionsCard({ actions, mode, degraded, saved, onDiscard }: { act
         })}
       </div>
 
-      {degraded && (
-        <div className="mt-3">
-          <Note tone="warn">真实模型没连上，这些是本地规则理解出来的：{degraded}</Note>
-        </div>
-      )}
+      {degraded && <p className="mt-2.5 text-[12px] leading-snug text-warn-ink">模型没连上，这些是本机规则理解出来的：{degraded}</p>}
 
       <div className="mt-4 flex gap-2">
         <Button variant="accent" className="flex-1 whitespace-nowrap px-3" onClick={confirm} loading={phase === "saving"} disabled={!chosen.length}>
@@ -478,41 +503,36 @@ export function VisionCard({ uploads, result, mode, degraded, working, onDiscard
     }
   };
 
+  const titleText = working ? "正在读图" : isBill ? "账单截图里读到的账目" : "截图里读到的数据";
+
   return (
-    <Card className="px-4 py-4">
-      <div className="flex items-center gap-3">
-        <span className={`grid size-9 shrink-0 place-items-center rounded-full ${isBill ? "bg-accent/10 text-accent" : "bg-study/10 text-study"}`}>
-          {isBill ? <Wallet className="size-[18px]" /> : <Sparkles className="size-[18px]" />}
+    <Card className="animate-card-in px-4 py-4" testId="vision-card">
+      <div className="flex items-center gap-2.5">
+        <span className={`grid size-8 shrink-0 place-items-center rounded-[9px] ${isBill ? "bg-accent/10 text-accent" : "bg-study/10 text-study"}`}>
+          {isBill ? <Wallet className="size-4" /> : <Sparkles className="size-4" />}
         </span>
-        <div className="min-w-0 flex-1">
-          <div className="font-display text-[16px] font-semibold">{working ? "正在读图" : isBill ? "账单截图里读到的账目" : "截图里读到的数据"}</div>
-          <div className="text-[12px] text-ink-faint">{isBill ? "逐笔过目，确认后才写进账本" : relativeDateLabel(date, todayLocal())}</div>
-        </div>
+        <div className="min-w-0 flex-1 text-balance text-[16px] font-semibold leading-snug">{titleText}</div>
+        {/* 日期这一行字很短，可以和标题并排；账单卡不放说明，「记进账本（N 笔）」按钮自己说明 */}
+        {!working && !isBill && <span className="shrink-0 text-[13px] text-ink-faint">{relativeDateLabel(date, todayLocal())}</span>}
         <ModeTag mode={mode} />
       </div>
 
-      <div className="mt-3 flex gap-2 overflow-x-auto">
-        {uploads.map((u) => (
-          <img key={u.id} src={u.url} alt="上传的截图" className="h-28 shrink-0 rounded-[12px] border border-line object-cover" />
-        ))}
-      </div>
+      {uploads.length > 0 && (
+        <div className="mt-3 flex gap-2 overflow-x-auto">
+          {uploads.map((u) => (
+            <img key={u.id} src={u.url} alt="上传的截图" className="h-28 shrink-0 rounded-[12px] border border-line object-cover" />
+          ))}
+        </div>
+      )}
 
       {working || !result ? (
         <div className="mt-3">
-          <ThinkingDots label="正在读取截图里的数字" />
+          <Working label="正在读取截图里的数字" />
         </div>
       ) : (
         <>
-          {demo && (
-            <div className="mt-3">
-              <Note tone="warn">现在是本地规则模式，没有真的识别这张图，下面是示例数据。在设置里填入 AI Key 后，才会读取图片里的真实数字。</Note>
-            </div>
-          )}
-          {degraded && (
-            <div className="mt-2">
-              <Note tone="warn">真实模型调用失败：{degraded}</Note>
-            </div>
-          )}
+          {demo && <p className="mt-3 rounded-[12px] bg-warn-soft px-3 py-2 text-[12px] leading-relaxed text-warn-ink">现在是本机规则，没有真的读这张图，下面是示例数据。</p>}
+          {degraded && <p className="mt-2 rounded-[12px] bg-warn-soft px-3 py-2 text-[12px] leading-relaxed text-warn-ink">模型没连上：{degraded}</p>}
           {result.summary && <p className="mt-3 text-[14px] leading-relaxed">{result.summary}</p>}
 
           {bills.length > 0 && (
@@ -574,10 +594,10 @@ export function VisionCard({ uploads, result, mode, degraded, working, onDiscard
 
           {phase === "saved" ? (
             <div className="mt-3">
-              <Note tone="info" icon={<Check />}>
-                <span className="font-medium text-ink">{savedText}</span>
-                {demo && "（演示数据，可在设置页一键清除）"}
-              </Note>
+              <DoneLine>
+                <span className="font-semibold">{savedText}</span>
+                {demo && <span className="text-ink-soft">（示例数据，可在设置里一键清除）</span>}
+              </DoneLine>
             </div>
           ) : (
             <div className="mt-4 flex gap-2">

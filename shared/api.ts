@@ -18,6 +18,8 @@ import type {
 import type { Category, MemoryKind, HealthRecordInput } from "./schemas";
 import type { DiaryEntry } from "./diary";
 import type { HabitLog } from "./habits";
+import type { PlanPublic } from "./plan";
+import type { CloudPublic } from "./cloud";
 
 /** demo 本机规则，live 云端接口，device 本机文字模型 */
 export type AiMode = "demo" | "live" | "device";
@@ -110,6 +112,10 @@ export interface BootstrapResponse {
   aiMode: AiMode;
   aiModel: string;
   settings: PublicSettings;
+  /** 套餐状态：有没有开通、还能用几天 */
+  plan: PlanPublic;
+  /** 云端备份的状态：有没有密钥、上次什么时候备份 */
+  cloud: CloudPublic;
   inboxPending: number;
   hasSampleData: boolean;
 }

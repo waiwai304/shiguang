@@ -4,6 +4,8 @@
 //   · 备份用系统的分享面板导出
 import { Capacitor, registerPlugin, type PluginListenerHandle } from "@capacitor/core";
 import { AiHttpError, setNativeHttp } from "../../core/ai/client";
+import { setPlanPlatform } from "../../core/plan";
+import { setPlanSigner } from "../../core/plan/signer";
 import { listEvents } from "../../core/events";
 import { loadSettings } from "../../core/settings";
 import type { SpeechRequest, SpeechResponse } from "../../core/voice";
@@ -16,6 +18,9 @@ import type { LocalNotificationSchema } from "@capacitor/local-notifications";
 
 export const isNativeApp = Capacitor.isNativePlatform();
 export const isIOS = Capacitor.getPlatform() === "ios";
+
+// 套餐要拿系统密钥库里的私钥签名，所以只在安卓应用里提供：网页版和 iPhone 上不显示开通入口
+setPlanPlatform(isNativeApp && !isIOS);
 
 /** Capacitor 自带的系统栏插件：状态栏、导航栏的图标用深色还是浅色 */
 interface SystemBarsPlugin {
@@ -32,9 +37,24 @@ interface SystemInfoPlugin {
   power(): Promise<{ ignoring: boolean }>;
   /** 打开系统的“电池优化”列表，让用户自己设置 */
   openBatterySettings(): Promise<{ opened: boolean }>;
+  /** 状态栏和手势条的实际高度（CSS 像素）。页面是 edge-to-edge 的，env() 在一部分机型的 WebView 上是 0 */
+  safeInsets(): Promise<{ top: number; bottom: number }>;
 }
 
 const SystemInfo = registerPlugin<SystemInfoPlugin>("SystemInfo");
+
+/**
+ * 套餐用的设备密钥对。私钥在安卓的系统密钥库里，导不出来：把应用的数据整个拷走也拿不到，
+ * 所以服务端的套餐接口只认激活过的那台手机（见 core/plan/signer.ts、relay-site/app/relay.php）。
+ */
+interface PlanKeyPlugin {
+  /** 生成（或取回已有的）一对 P-256 密钥，回公钥：base64 的 DER */
+  publicKey(): Promise<{ publicKey: string }>;
+  /** 对一段文字签名，回 base64 的 DER 签名 */
+  sign(options: { data: string }): Promise<{ signature: string }>;
+}
+
+const PlanKey = registerPlugin<PlanKeyPlugin>("PlanKey");
 
 /** 系统通知要用一个整数编号：由一条稳定的文字算出来，同一条行程每次拿到的都是同一个编号 */
 function idFor(key: string): number {
@@ -68,11 +88,20 @@ async function setup(): Promise<void> {
   const { Share } = shareModule;
   const store = await openIdbStore();
 
+  // ───────────── 套餐的设备密钥 ─────────────
+
+  // 私钥生成在系统密钥库里，签名交给它；页面这一侧拿不到私钥，也导不出去
+  setPlanSigner({
+    publicKey: async () => (await PlanKey.publicKey()).publicKey,
+    sign: async (data) => (await PlanKey.sign({ data })).signature,
+  });
+
   // ───────────── 模型请求 ─────────────
 
   setNativeHttp(async (req) => {
     let status: number;
     let data: unknown;
+    let headers: Record<string, string> | undefined;
     try {
       const res = await CapacitorHttp.request({
         url: req.url,
@@ -86,13 +115,14 @@ async function setup(): Promise<void> {
       });
       status = res.status;
       data = res.data;
+      headers = res.headers ? Object.fromEntries(Object.entries(res.headers).map(([name, value]) => [name, String(value)])) : undefined;
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       throw new AiHttpError(/timeout|timed out/i.test(message) ? "连接模型接口超时" : `连接模型接口失败：${message.slice(0, 80)}`);
     }
     if (!(status >= 100)) throw new AiHttpError("连接模型接口失败：手机现在似乎没有网络");
     // 接口返回 JSON 时会被自动解析，这里统一还原成文字交给上层处理
-    return { status, text: typeof data === "string" ? data : JSON.stringify(data) };
+    return { status, text: typeof data === "string" ? data : JSON.stringify(data), headers };
   });
 
   // ───────────── 提醒 ─────────────
@@ -224,12 +254,42 @@ export async function openBatterySettings(): Promise<{ opened: boolean }> {
 }
 
 /**
+ * 打开一个 https 网址（买卡密的页面）。
+ * 网页版开新标签页。装成应用后把地址交给系统浏览器：Capacitor 对不属于应用自己的地址会用
+ * 系统的 ACTION_VIEW 打开，页面本身留在原地，不会把应用内的界面换掉。
+ */
+export function openExternal(url: string): boolean {
+  if (!/^https:\/\//.test(url)) return false;
+  if (!isNativeApp) return Boolean(window.open(url, "_blank", "noopener,noreferrer"));
+  window.location.href = url;
+  return true;
+}
+
+/**
  * 页面换了主题：让安卓状态栏、导航栏的图标跟着换成深色或浅色（仅应用内）。
  * LIGHT 是深色图标配浅色背景，DARK 是浅色图标配深色背景，DEFAULT 跟随系统。
  */
 export async function setSystemBarsStyle(style: "LIGHT" | "DARK" | "DEFAULT"): Promise<void> {
   if (!isNativeApp) return;
   await SystemBars.setStyle({ style }).catch(() => undefined);
+}
+
+/**
+ * 把状态栏和手势条的真实高度交给页面：应用是 edge-to-edge 的（页面画到状态栏底下），
+ * env(safe-area-inset-top) 在一部分机型的 WebView 上是 0，页面顶到状态栏里去了。
+ * 问过原生侧之后写进根节点的变量（index.css 里 --safe-top 优先用它），转屏幕、折叠展开时再问一遍。
+ */
+export async function watchSafeInsets(): Promise<void> {
+  if (!isNativeApp || isIOS) return;
+  const apply = async () => {
+    const insets = await SystemInfo.safeInsets().catch(() => null);
+    if (!insets) return;
+    const root = document.documentElement;
+    root.style.setProperty("--safe-area-inset-top", `${insets.top}px`);
+    root.style.setProperty("--safe-area-inset-bottom", `${insets.bottom}px`);
+  };
+  await apply();
+  window.addEventListener("resize", () => void apply(), { passive: true });
 }
 
 /** 退到后台而不是退出（仅应用内） */

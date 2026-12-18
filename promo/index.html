@@ -1,0 +1,409 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>拾光 · 个人生活助手 — 说一句话，把一天排好</title>
+  <meta name="description" content="日程、待办、记账、身体数据、日记和总结，都在一个对话框里。没有账号，数据默认只留在你的手机里。不填 API Key 也能用。">
+  <meta name="theme-color" content="#fbe3cf">
+  <meta property="og:type" content="website">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:site_name" content="拾光">
+  <meta property="og:title" content="拾光 · 个人生活助手">
+  <meta property="og:description" content="说一句话，把一天排好。没有账号，数据默认只留在你的手机里。">
+  <!-- 分享出去时的封面图。放到网上之后，这里要改成完整的网址（见 promo/README.md） -->
+  <meta property="og:image" content="images/og-1200x630.jpg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="images/icon.png?v=3" type="image/png" sizes="512x512">
+  <link rel="apple-touch-icon" href="images/icon.png?v=3">
+  <link rel="stylesheet" href="assets/style.css?v=2">
+  <!-- 有脚本时才把元素先藏起来等着入场；没有脚本就什么都直接显示 -->
+  <script>document.documentElement.classList.add("js");</script>
+</head>
+<body>
+  <a class="skip" href="#main">跳到正文</a>
+
+  <!-- 一天的光：底色随滚动从清晨走到夜晚 -->
+  <div class="sky" aria-hidden="true"></div>
+  <canvas class="stars" aria-hidden="true"></canvas>
+
+  <header class="nav" id="nav">
+    <a class="brand" href="#top">
+      <img class="mark" src="images/icon.png?v=3" width="40" height="40" alt="">
+      <span class="brand__name">拾光</span>
+    </a>
+    <nav class="nav__links" aria-label="页面导航">
+      <a href="#features">它能做什么</a>
+      <a href="#day">过一天</a>
+      <a href="#how">怎么工作</a>
+      <a href="#privacy">数据与隐私</a>
+      <a href="#updates">最近更新</a>
+    </nav>
+    <div class="nav__actions">
+      <a class="btn btn--ghost btn--sm" href="https://github.com/waiwai304/shiguang" rel="noopener">源码</a>
+      <a class="btn btn--primary btn--sm" href="#download">下载安装包</a>
+    </div>
+    <button class="nav__toggle" type="button" aria-expanded="false" aria-controls="menu">
+      <span class="sr-only">打开菜单</span><i></i><i></i>
+    </button>
+  </header>
+  <div class="menu" id="menu" hidden>
+    <a href="#features">它能做什么</a>
+    <a href="#day">过一天</a>
+    <a href="#how">怎么工作</a>
+    <a href="#privacy">数据与隐私</a>
+    <a href="#updates">最近更新</a>
+    <a href="https://github.com/waiwai304/shiguang" rel="noopener">源码</a>
+    <a class="btn btn--primary" href="#download">下载安装包</a>
+  </div>
+
+  <!-- 右边跟着滚动走的太阳：到哪一页了，现在是这一天里的什么时候 -->
+  <aside class="rail" aria-label="页面进度">
+    <div class="rail__line"></div>
+    <div class="rail__orb" aria-hidden="true">
+      <svg viewBox="0 0 40 40">
+        <path class="rail__sun" d="M9 25a11 11 0 0 1 22 0z"/>
+        <path class="rail__moon" d="M26.5 10.6a11 11 0 1 0 3 19.4A11 11 0 0 1 26.5 10.6z"/>
+        <rect class="rail__bar" x="6" y="29.5" width="28" height="3.4" rx="1.7"/>
+      </svg>
+    </div>
+    <a class="rail__dot" href="#top" data-section="top" aria-label="首页" title="首页"></a>
+    <a class="rail__dot" href="#features" data-section="features" aria-label="它能做什么" title="它能做什么"></a>
+    <a class="rail__dot" href="#day" data-section="day" aria-label="过一天" title="过一天"></a>
+    <a class="rail__dot" href="#how" data-section="how" aria-label="怎么工作" title="怎么工作"></a>
+    <a class="rail__dot" href="#privacy" data-section="privacy" aria-label="数据与隐私" title="数据与隐私"></a>
+    <a class="rail__dot" href="#updates" data-section="updates" aria-label="最近更新" title="最近更新"></a>
+    <a class="rail__dot" href="#download" data-section="download" aria-label="下载" title="下载"></a>
+  </aside>
+
+  <main id="main">
+
+    <!-- ───────── 清晨：首屏 ───────── -->
+    <section class="hero" id="top" data-sky="dawn" data-name="top">
+      <canvas class="sunlight" aria-hidden="true"></canvas>
+      <div class="hero__copy">
+        <p class="eyebrow" data-reveal><span class="pill">安卓 8.0 起</span>拾光 · 个人生活助手</p>
+        <h1 class="serif" data-reveal style="--i:1">说一句话，<br><em>把一天排好。</em></h1>
+        <p class="lede" data-reveal style="--i:2">日程、待办、记账、身体数据、日记和总结，都在同一个对话框里。没有账号，数据默认只留在你的手机里。</p>
+        <ul class="words" data-reveal style="--i:3" aria-label="主要功能">
+          <li>一句话排程</li><li>对话助手</li><li>一句话记生活</li><li>日记</li><li>周报和月报</li>
+        </ul>
+        <div class="hero__cta" data-reveal style="--i:4">
+          <a class="btn btn--primary btn--lg" href="https://github.com/waiwai304/shiguang/releases/latest" rel="noopener">下载安卓安装包<span class="btn__tag">不用注册</span></a>
+          <a class="btn btn--ghost btn--lg" href="#features">看看它能做什么</a>
+        </div>
+        <p class="fine" data-reveal style="--i:5">不填 API Key 也能用 · 源码公开，可以自己打包</p>
+      </div>
+
+      <div class="hero__stage" id="stage" aria-label="拾光的几个界面：今天、记账和周报">
+        <div class="sun" aria-hidden="true"></div>
+        <svg class="hills hills--far" viewBox="0 0 1440 320" preserveAspectRatio="none" aria-hidden="true">
+          <path d="M0 190C120 150 260 130 420 150C580 170 700 120 860 118C1020 116 1120 160 1260 150C1340 144 1400 150 1440 160L1440 320L0 320Z" fill="url(#hillFar)"/>
+          <defs><linearGradient id="hillFar" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#e6a887"/><stop offset="1" stop-color="#f4cdb6"/></linearGradient></defs>
+        </svg>
+        <svg class="hills hills--mid" viewBox="0 0 1440 320" preserveAspectRatio="none" aria-hidden="true">
+          <path d="M0 232C180 200 320 180 520 196C720 212 860 170 1040 176C1220 182 1320 216 1440 208L1440 320L0 320Z" fill="url(#hillMid)"/>
+          <defs><linearGradient id="hillMid" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#d6855f"/><stop offset="1" stop-color="#edb99a"/></linearGradient></defs>
+        </svg>
+
+        <div class="devices">
+          <div class="layer layer--left">
+            <div class="phone phone--side"><div class="phone__screen"><img src="images/app/ledger-390.webp" alt="记账页" loading="lazy" decoding="async"></div></div>
+          </div>
+          <div class="layer layer--right">
+            <div class="phone phone--side"><div class="phone__screen"><img src="images/app/report-390.webp" alt="周报页" loading="lazy" decoding="async"></div></div>
+          </div>
+          <div class="layer layer--main">
+            <div class="phone phone--main"><div class="phone__screen">
+              <img src="images/app/today-390.webp" srcset="images/app/today-390.webp 390w, images/app/today-780.webp 780w" sizes="(max-width: 860px) 72vw, 320px" alt="今天页：接下来要做的事、今天的建议和完成度" fetchpriority="high" decoding="async">
+            </div></div>
+          </div>
+
+          <!-- 从“今天”页里抬出来的那张卡片：就是截图里的那一张 -->
+          <div class="layer layer--pop">
+            <div class="crop crop--advice" style="--l:5.13;--t:38.68;--r:94.87;--b:75.22">
+              <div class="crop__frame"><img src="images/app/today-780.webp" alt="今天的建议卡片" loading="lazy" decoding="async"></div>
+            </div>
+          </div>
+
+          <div class="layer layer--chips">
+            <div class="chip chip--bell">
+              <span class="chip__icon"><svg viewBox="0 0 24 24"><path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15z M10 21h4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+              <span><b>15:00 去取快递</b><small>提前 10 分钟提醒</small></span>
+            </div>
+            <div class="chip chip--check">
+              <span class="chip__icon"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+              <span><b>睡前阅读</b><small>今天已打卡</small></span>
+            </div>
+            <div class="chip chip--ledger"><span><b>午饭</b><small>32 元 · 已记账</small></span></div>
+            <div class="note">
+              <p>给妈妈买生日礼物</p>
+              <p>礼盒包一下，别忘了带贺卡</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ───────── 上午：它能做什么 ───────── -->
+    <section class="features" id="features" data-sky="day" data-name="features">
+      <div class="wrap">
+        <header class="sec-head" data-reveal>
+          <p class="eyebrow"><span class="orn" aria-hidden="true"></span>它能做什么</p>
+          <h2 class="serif">一个对话框，接住生活里的大小事</h2>
+          <p class="lede">下面每一张都是应用里的真实界面，数据是示例数据。</p>
+        </header>
+        <div class="grid" id="tilt-grid">
+          <article class="fcard" data-tilt data-reveal style="--tint:var(--study-soft);--dot:var(--study);--i:0">
+            <div class="fcard__art"><img src="images/app/today-390.webp" alt="今天页的截图" loading="lazy" decoding="async"></div>
+            <div class="fcard__body"><p class="tag"><i></i>日程与待办</p><h3>一句话排程</h3><p>“明天上午写周报，下午跑步 5 公里，晚上学英语”，得到一份带时间块的草案。确认之后才写进日程。</p></div>
+          </article>
+          <article class="fcard" data-tilt data-reveal style="--tint:var(--accent-soft);--dot:var(--accent);--i:1">
+            <div class="fcard__art"><img src="images/app/assistant-390.webp" alt="AI 助手的截图" loading="lazy" decoding="async"></div>
+            <div class="fcard__body"><p class="tag"><i></i>本机规则就能用</p><h3>对话助手</h3><p>“记一笔午饭 32”“这个月吃饭花了多少”“明天有什么安排”，直接说就行。要写入的内容，先给你确认。</p></div>
+          </article>
+          <article class="fcard" data-tilt data-reveal style="--tint:var(--work-soft);--dot:var(--work);--i:2">
+            <div class="fcard__art"><img src="images/app/life-log-390.webp" alt="一句话记生活的截图" loading="lazy" decoding="async"></div>
+            <div class="fcard__body"><p class="tag"><i></i>睡眠 · 运动 · 打卡</p><h3>一句话记生活</h3><p>“昨晚睡了七个半小时，今天跑步三十分钟，打卡睡前阅读”，它按日期整理成待确认的记录。</p></div>
+          </article>
+          <article class="fcard" data-tilt data-reveal style="--tint:var(--other-soft);--dot:var(--other);--i:3">
+            <div class="fcard__art"><img src="images/app/habits-390.webp" alt="习惯打卡的截图" loading="lazy" decoding="async"></div>
+            <div class="fcard__body"><p class="tag"><i></i>连续天数 · 补记</p><h3>习惯打卡</h3><p>自己添加习惯，在今天页点一下就打卡。忘了的能按日期补上，点错的能撤销。</p></div>
+          </article>
+          <article class="fcard" data-tilt data-reveal style="--tint:var(--accent-soft);--dot:var(--accent);--i:4">
+            <div class="fcard__art"><img src="images/app/ledger-390.webp" alt="记账页的截图" loading="lazy" decoding="async"></div>
+            <div class="fcard__body"><p class="tag"><i></i>账单截图也能记</p><h3>记账</h3><p>支出、收入、分类和月度对比。上传账单截图，能逐笔读出来，勾选后一次记进账本。</p></div>
+          </article>
+          <article class="fcard" data-tilt data-reveal style="--tint:var(--other-soft);--dot:var(--other);--i:5">
+            <div class="fcard__art"><img src="images/app/diary-390.webp" alt="日记列表的截图" loading="lazy" decoding="async"></div>
+            <div class="fcard__body"><p class="tag"><i></i>默认不给助手看</p><h3>纯文本日记</h3><p>可以分组、补写和修改，能单独备份。想让它参考时，选出几篇给它，只对下一条提问有效。</p></div>
+          </article>
+          <article class="fcard" data-tilt data-reveal style="--tint:var(--study-soft);--dot:var(--study);--i:6">
+            <div class="fcard__art"><img src="images/app/recall-390.webp" alt="回忆页的搜索结果" loading="lazy" decoding="async"></div>
+            <div class="fcard__body"><p class="tag"><i></i>搜索和时间线</p><h3>回忆</h3><p>一个词搜过去的日程、待办、账目和总结，或者按日期翻某一天记下的东西。</p></div>
+          </article>
+          <article class="fcard" data-tilt data-reveal style="--tint:var(--work-soft);--dot:var(--work);--i:7">
+            <div class="fcard__art"><img src="images/app/report-390.webp" alt="周报的截图" loading="lazy" decoding="async"></div>
+            <div class="fcard__body"><p class="tag"><i></i>目标进展</p><h3>周报和月报</h3><p>按周、按月看完成了多少、习惯打卡、账目、身体数据，以及目标做到了哪一步。</p></div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ───────── 中午到夜里：跟着拾光过一天。手机停在一侧，随着滚动换屏 ───────── -->
+    <section class="day" id="day" data-sky="noon" data-name="day">
+      <div class="wrap">
+        <header class="sec-head" data-reveal>
+          <p class="eyebrow"><span class="orn" aria-hidden="true"></span>过一天</p>
+          <h2 class="serif">从早上睁眼，到睡前复盘</h2>
+          <p class="lede">往下滚，跟着拾光过一天。<span class="when-wide">左边手机上的画面会跟着换。</span><span class="when-narrow">每一步下面是那一刻的画面。</span></p>
+        </header>
+
+        <div class="day__wrap">
+          <div class="day__sticky">
+            <div class="day__phone" id="day-phone">
+              <div class="phone phone--day"><div class="phone__screen" id="day-screen">
+                <img class="shot" src="images/app/daily-plan-390.webp" srcset="images/app/daily-plan-390.webp 390w, images/app/daily-plan-780.webp 780w" sizes="(max-width: 860px) 100vw, 300px" alt="今天的建议：逐项过目，确认后才加入日程" decoding="async">
+                <img class="shot" src="images/app/today-390.webp" srcset="images/app/today-390.webp 390w, images/app/today-780.webp 780w" sizes="(max-width: 860px) 100vw, 300px" alt="今天页：到点的安排和完成环" loading="lazy" decoding="async">
+                <img class="shot" src="images/app/assistant-390.webp" srcset="images/app/assistant-390.webp 390w, images/app/assistant-780.webp 780w" sizes="(max-width: 860px) 100vw, 300px" alt="AI 助手：记一笔账、排一件事" loading="lazy" decoding="async">
+                <img class="shot" src="images/app/life-log-390.webp" srcset="images/app/life-log-390.webp 390w, images/app/life-log-780.webp 780w" sizes="(max-width: 860px) 100vw, 300px" alt="待确认的生活记录" loading="lazy" decoding="async">
+                <img class="shot" src="images/app/diary-write-390.webp" srcset="images/app/diary-write-390.webp 390w, images/app/diary-write-780.webp 780w" sizes="(max-width: 860px) 100vw, 300px" alt="写日记" loading="lazy" decoding="async">
+                <img class="shot" src="images/app/report-390.webp" srcset="images/app/report-390.webp 390w, images/app/report-780.webp 780w" sizes="(max-width: 860px) 100vw, 300px" alt="周报" loading="lazy" decoding="async">
+              </div></div>
+              <div class="day__clock" aria-hidden="true"><span class="serif day__time">07:10</span><span class="day__part">早上</span></div>
+            </div>
+          </div>
+
+          <ol class="steps">
+            <li class="step is-active" data-time="07:10" data-part="早上">
+              <p class="step__time">07:10</p><h3>今天的建议</h3>
+              <p>每天第一次打开“今天”页，它照着没做完的事、惯常的节奏和近期的身体记录，排一版当天的安排。逐项过目，确认了才写进日程。</p>
+              <img class="step__shot" src="images/app/daily-plan-390.webp" alt="" loading="lazy" decoding="async">
+            </li>
+            <li class="step" data-time="12:40" data-part="中午">
+              <p class="step__time">12:40</p><h3>到点提醒</h3>
+              <p>提醒交给手机系统，不用打开应用，关屏也会响。做完了点一下“做完了”，完成环就往前走一格。</p>
+              <img class="step__shot" src="images/app/today-390.webp" alt="" loading="lazy" decoding="async">
+            </li>
+            <li class="step" data-time="15:00" data-part="下午">
+              <p class="step__time">15:00</p><h3>说一句，就记下</h3>
+              <p>“记一笔午饭 32”“这个月吃饭花了多少”。本机规则就认得，要写入的内容先给你过目，确认了才进账本。</p>
+              <img class="step__shot" src="images/app/assistant-390.webp" alt="" loading="lazy" decoding="async">
+            </li>
+            <li class="step" data-time="19:30" data-part="傍晚">
+              <p class="step__time">19:30</p><h3>过完的一天也说给它听</h3>
+              <p>“昨晚睡了七个半小时，今天跑步三十分钟，走了八千步，打卡睡前阅读”，整理成睡眠、运动、步数和打卡记录。</p>
+              <img class="step__shot" src="images/app/life-log-390.webp" alt="" loading="lazy" decoding="async">
+            </li>
+            <li class="step" data-time="22:10" data-part="晚上">
+              <p class="step__time">22:10</p><h3>写几句日记</h3>
+              <p>纯文本，能分组，同一天可以写多篇。日记默认不给助手看，存放在本机，可以单独备份。</p>
+              <img class="step__shot" src="images/app/diary-write-390.webp" alt="" loading="lazy" decoding="async">
+            </li>
+            <li class="step" data-time="周日" data-part="一周的末尾">
+              <p class="step__time">周日</p><h3>回头看这一周</h3>
+              <p>周报和月报里是完成率、打卡、花销和目标进展；想找什么，去“回忆”里搜一个词。</p>
+              <img class="step__shot" src="images/app/report-390.webp" alt="" loading="lazy" decoding="async">
+            </li>
+          </ol>
+        </div>
+      </div>
+    </section>
+
+    <!-- ───────── 黄昏：它是怎么工作的 ───────── -->
+    <section class="how" id="how" data-sky="dusk" data-name="how">
+      <div class="wrap">
+        <header class="sec-head" data-reveal>
+          <p class="eyebrow"><span class="orn" aria-hidden="true"></span>怎么工作</p>
+          <h2 class="serif">先确认，再写入。不联网，也能用。</h2>
+          <p class="lede">下面这些，是它办事的方式。</p>
+        </header>
+        <div class="bento">
+          <article class="bcard bcard--confirm" data-reveal>
+            <div class="bcard__text"><h3 class="serif">先确认，再写入</h3><p>排程、记账、识图的结果都是待确认的草案。你点确认，或者在对话里说“确认”，才真正写进去。</p></div>
+            <div class="bcard__pop"><div class="crop" style="--l:17.18;--t:9.12;--r:94.87;--b:72.99"><div class="crop__frame"><img src="images/app/assistant-780.webp" alt="对话里的计划草案，底部是“确认，加入 1 项”按钮" loading="lazy" decoding="async"></div></div></div>
+          </article>
+          <article class="bcard bcard--modes" data-reveal style="--i:1">
+            <div class="bcard__text"><h3>不填 Key 也能用</h3><p>默认用本机规则。64 位安卓还能安装本机模型，断网也能对话；需要识图和更灵活的回答时，再填自己的模型接口。</p></div>
+            <ul class="modes" aria-label="三种方式">
+              <li><b>本机规则</b><span>不用 Key，不联网</span></li>
+              <li><b>本机模型</b><span>64 位安卓，离线对话</span></li>
+              <li><b>自己的接口</b><span>云端对话和识图</span></li>
+            </ul>
+          </article>
+          <article class="bcard bcard--memory" data-reveal style="--i:2">
+            <div class="bcard__text"><h3>按你的记录来</h3><p>每次对话前，它先读一遍这台手机上的数据：今天的安排、没做完的事、近 7 天身体数据、习惯打卡和本月账目。说过的偏好记在“助手记忆”里，可以逐条删掉。</p></div>
+            <div class="bcard__art"><img src="images/app/memory-390.webp" alt="设置里的助手记忆" loading="lazy" decoding="async"></div>
+          </article>
+          <article class="bcard bcard--voice" data-reveal>
+            <div class="bcard__text"><h3>语音对话<span class="only">安卓</span></h3><p>点话筒进入全屏对话，字幕按对话顺序排列。内置的离线识别不用 Key；录音只在点了话筒之后开始，不存盘。</p></div>
+            <div class="bcard__art"><img src="images/app/voice-390.webp" alt="语音对话的全屏页面" loading="lazy" decoding="async"></div>
+            <div class="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+          </article>
+          <!-- 卡片的顺序就是格子里的顺序：左边一张宽的配右边一张窄的，一行一行排满 -->
+          <article class="bcard bcard--goal" data-reveal style="--i:1">
+            <div class="bcard__text"><h3 class="serif">目标拆成几步</h3><p>“三个月内跑完十公里，帮我拆成几步”，每一步都是待确认的待办。做完打勾，周报里看得到做到了哪一步。</p></div>
+            <div class="bcard__pop"><div class="crop" style="--l:17.18;--t:8.71;--r:94.87;--b:72.9"><div class="crop__frame"><img src="images/app/goal-780.webp" alt="拆成五步的目标，排成待确认的待办" loading="lazy" decoding="async"></div></div></div>
+          </article>
+          <article class="bcard bcard--share" data-reveal style="--i:1">
+            <div class="bcard__text"><h3>分享到拾光<span class="only">安卓</span></h3><p>在别的应用里选中一段文字，分享给拾光：挑出事项和时间，或者原样存成日记。直接关掉就什么都不留。</p></div>
+            <div class="bcard__art"><img src="images/app/share-390.webp" alt="分享到拾光的卡片" loading="lazy" decoding="async"></div>
+          </article>
+          <article class="bcard bcard--note" data-reveal style="--i:2">
+            <div class="bcard__text"><h3>便利贴</h3><p>点一下任何一件待办，贴出一张黄色便签，随手写几句要带的东西、步骤或注意事项。</p></div>
+            <div class="bcard__art"><img src="images/app/sticky-note-390.webp" alt="便利贴" loading="lazy" decoding="async"></div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ───────── 夜里：数据与隐私 ───────── -->
+    <section class="privacy" id="privacy" data-sky="night" data-name="privacy">
+      <div class="wrap privacy__wrap">
+        <div class="privacy__copy">
+          <header class="sec-head sec-head--left" data-reveal>
+            <p class="eyebrow"><span class="orn" aria-hidden="true"></span>数据与隐私</p>
+            <h2 class="serif"><span class="l">没有账号。</span><span class="l">数据默认只留在你的手机里。</span></h2>
+            <p class="lede">这不是一句口号，是它的工作方式。</p>
+          </header>
+          <ul class="facts">
+            <li data-reveal><b>不读别的应用</b><span>不读取其它应用的通知，不悬浮在别的应用上面，不截屏。它只处理你亲手粘贴的文字、你主动分享过来的文字，和你主动选择的截图。</span></li>
+            <li data-reveal style="--i:1"><b>没有账号，没有统计</b><span>行程、账目、身体数据、日记、总结、对话和记忆，都存在应用自己的本地存储里，没有统计和埋点。云端备份要你自己打开，打开后也是先在手机上加密再上传。</span></li>
+            <li data-reveal style="--i:2"><b>备份由你保管</b><span>在“设置 → 数据管理 → 数据与备份”里导出 JSON，自己保管，换手机时导入。也可以打开云端备份：在手机上加密后存到云端，换手机时输入备份密钥取回。备份默认不带 API Key。</span></li>
+            <li data-reveal style="--i:3"><b>什么时候会联网</b><span>三种时候：你主动下载本机模型；你填了自己的模型接口，用云端对话和识图；你开通了拾光套餐，用套餐的接口。</span></li>
+          </ul>
+          <a class="link" href="https://github.com/waiwai304/shiguang/blob/main/docs/privacy.md" rel="noopener">详细说明见「数据与隐私」<span aria-hidden="true">→</span></a>
+        </div>
+        <div class="privacy__art" data-reveal>
+          <div class="phone phone--night"><div class="phone__screen"><img src="images/app/dark-390.webp" srcset="images/app/dark-390.webp 390w, images/app/dark-780.webp 780w" sizes="(max-width: 860px) 60vw, 280px" alt="深色主题下的今天页" loading="lazy" decoding="async"></div></div>
+          <div class="halo" aria-hidden="true"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ───────── 夜里：最近更新 ───────── -->
+    <section class="updates" id="updates" data-sky="night" data-name="updates">
+      <div class="wrap">
+        <header class="sec-head sec-head--left" data-reveal>
+          <p class="eyebrow"><span class="orn" aria-hidden="true"></span>最近更新</p>
+          <h2 class="serif">1.5.0 里新添的东西</h2>
+          <p class="lede">和 1.3 相比，主要多了这些。</p>
+        </header>
+        <div class="updates__wrap">
+          <ul class="news">
+            <li data-reveal><b>日记</b><span>纯文本，能分组、补写和修改，可以单独备份。助手默认不读日记。</span></li>
+            <li data-reveal style="--i:1"><b>设置分类</b><span>设置首页按「我的偏好」「AI 与对话」「数据管理」三类进入。</span></li>
+            <li data-reveal style="--i:2"><b>回忆</b><span>搜过去的记录，或者按日期翻某一天。</span></li>
+            <li data-reveal style="--i:3"><b>周报和月报</b><span>完成率、打卡、花销、身体数据和目标进展。</span></li>
+            <li data-reveal style="--i:4"><b>分享到拾光</b><span>把别的应用里选中的文字交给拾光。</span></li>
+            <li data-reveal style="--i:5"><b>目标拆成几步</b><span>说出目标和期限，拆成几条待确认的待办。</span></li>
+            <li data-reveal style="--i:6"><b>拾光套餐</b><span>不想自己申请 API Key 的话，买一张卡密在这台手机上激活。</span></li>
+            <li data-reveal style="--i:7"><b>云端备份</b><span>要自己打开。数据在手机上加密后上传，换手机用备份密钥取回。</span></li>
+            <li data-reveal style="--i:8"><b>安装包</b><span>按处理器分为 64 位和 32 位两个版本。</span></li>
+          </ul>
+          <div class="settings" data-reveal>
+            <div class="settings__phone">
+              <div class="phone phone--settings"><div class="phone__screen"><img src="images/app/settings-780.webp" alt="设置首页：我的偏好、AI 与对话、数据管理三个类别" loading="lazy" decoding="async"></div></div>
+              <div class="spot" aria-hidden="true"></div>
+            </div>
+            <p class="callout callout--a">我的偏好</p>
+            <p class="callout callout--b">AI 与对话</p>
+            <p class="callout callout--c">数据管理</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ───────── 第二天清晨：下载 ───────── -->
+    <section class="download" id="download" data-sky="dawn" data-name="download">
+      <div class="wrap">
+        <header class="sec-head" data-reveal>
+          <p class="eyebrow"><span class="orn" aria-hidden="true"></span>开始用</p>
+          <h2 class="serif">今天就开始。</h2>
+          <p class="lede">安卓 8.0 或更新。安装包放在 GitHub Releases，新版本可以直接覆盖安装。</p>
+        </header>
+        <div class="dl" data-reveal>
+          <a class="dl__card" href="https://github.com/waiwai304/shiguang/releases/latest" rel="noopener">
+            <b>64 位安装包</b><span>75 MB 左右，现在的手机都用它</span>
+          </a>
+          <a class="dl__card" href="https://github.com/waiwai304/shiguang/releases/latest" rel="noopener">
+            <b>32 位安装包</b><span>52 MB 左右，给很老的 32 位手机</span>
+          </a>
+          <a class="dl__card" href="https://github.com/waiwai304/shiguang" rel="noopener">
+            <b>源码与文档</b><span>在 GitHub 上，可以自己打包</span>
+          </a>
+        </div>
+        <ul class="notes" data-reveal>
+          <li>不填 API Key 也能用。云端对话和识图需要填自己的 Key；64 位安卓可以安装本机模型，离线对话。</li>
+          <li>iPhone 版需要一台 Mac，用 Xcode 编译并用自己的苹果账号签名。</li>
+          <li>安装时被安全软件提示“风险”，或者提醒没有响，见<a href="https://github.com/waiwai304/shiguang/blob/main/docs/faq.md" rel="noopener">常见问题</a>。</li>
+        </ul>
+      </div>
+      <div class="sunrise" aria-hidden="true"><div class="sunrise__disc"></div><div class="sunrise__line"></div></div>
+    </section>
+  </main>
+
+  <footer class="foot">
+    <div class="wrap foot__wrap">
+      <div class="foot__brand">
+        <img class="mark" src="images/icon.png?v=3" width="40" height="40" alt="">
+        <span class="serif">拾光</span>
+      </div>
+      <p class="foot__line">没有账号，数据默认只留在你的手机里。</p>
+      <nav class="foot__links" aria-label="文档">
+        <a href="https://github.com/waiwai304/shiguang#readme" rel="noopener">自述文件</a>
+        <a href="https://github.com/waiwai304/shiguang/blob/main/docs/guide.md" rel="noopener">使用指南</a>
+        <a href="https://github.com/waiwai304/shiguang/blob/main/docs/privacy.md" rel="noopener">数据与隐私</a>
+        <a href="https://github.com/waiwai304/shiguang/blob/main/docs/faq.md" rel="noopener">常见问题</a>
+        <a href="https://github.com/waiwai304/shiguang/releases" rel="noopener">下载</a>
+      </nav>
+      <p class="foot__fine">页面里的截图都是应用的真实界面，数据是示例数据。当前版本 1.5.0。</p>
+      <p class="foot__fine">© 2026 拾光 · 个人生活助手</p>
+    </div>
+  </footer>
+
+  <script src="assets/main.js?v=2" defer></script>
+</body>
+</html>

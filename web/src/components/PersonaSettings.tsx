@@ -3,7 +3,7 @@ import { newId } from "../../../core/ids";
 import { activePersona, PERSONAS } from "../../../shared/personas";
 import { MAX_PERSONAS, personaSchema, type CustomPersona, type SettingsUpdate } from "../shared";
 import { useBootstrap, useSaveSettings } from "../hooks";
-import { Button, Card, Field, Select, Sheet, TextArea, TextInput, toast, useConfirm } from "./ui";
+import { Button, Card, Field, Hint, Select, Sheet, TextArea, TextInput, toast, useConfirm } from "./ui";
 
 export function PersonaSettings() {
   const bootstrap = useBootstrap();
@@ -45,8 +45,10 @@ export function PersonaSettings() {
 
   return (
     <Card className="p-5">
-      <h2 className="font-display text-[18px] font-semibold">AI 角色卡</h2>
-      <p className="mt-1 text-[13px] leading-relaxed text-ink-soft">选择助手回复的语气和长短。使用本机规则时，回答沿用固定文案。</p>
+      <div className="flex items-center gap-1.5">
+        <h2 className="font-display text-[18px] font-semibold">AI 角色卡</h2>
+        <Hint about="AI 角色卡" text="选择助手回复的语气和长短。使用本机规则时，回答沿用固定文案。" />
+      </div>
       <div className="mt-4 space-y-3">
         <Field label="使用中的角色">
           <Select

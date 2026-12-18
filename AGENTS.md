@@ -1,6 +1,6 @@
 # 拾光（life-assistant）· 项目记忆
 
-个人生活助手 Android APK：说几句话排一天的安排、到点提醒、记账、看手表截图、写每日总结，全部通过一个 AI 对话入口。**没有服务器，所有数据只存在手机本机。**
+个人生活助手 Android APK：说几句话排一天的安排、到点提醒、记账、看手表截图、写每日总结，全部通过一个 AI 对话入口。**没有账号，数据默认只存在手机本机。** 云端备份和拾光套餐是用户自己打开的可选功能（第二十五、二十六节），备份在手机上加密后才上传。
 
 这份文件是给以后接手的人（或 AI）看的：项目的约定、怎么验证、踩过的坑。改代码之前先读一遍。
 
@@ -8,7 +8,7 @@
 
 ## 一、不能破坏的前提
 
-- **不引入后端、不引入云存储。** 数据存在手机本机的 IndexedDB（`core/store.idb.ts`）；导出/导入 JSON 是唯一的迁移方式。
+- **默认不联网存数据。** 数据存在手机本机的 IndexedDB（`core/store.idb.ts`）；导出/导入 JSON 是迁移方式。没有账号系统：云端备份（第二十六节）要用户自己打开，内容先在手机上加密再上传，服务器只有密文；拾光套餐（第二十五节）只是模型请求的中转。两者默认都关着，关掉之后应用不依赖任何服务器。
 - **不要把任何 API Key、密码、签名口令写进仓库、文档或提交记录。** Key 只由用户在应用的“设置 → AI 接入”里填，存在本机。AI 编码工具自带的 Key 不能用于应用的模型接口。
 - 不要把任何第三方服务的 Key/secret 接进项目，也不要抄进文档或提交记录。
 - 没有用户的明确要求，不要 `git commit/push`。签名密钥（`android/keystore/`）、离线模型、`build-local.json`、`AGENTS.local.md` 和各处生成物都在 `.gitignore` 里，别把它们加回来。
@@ -50,15 +50,17 @@
 ## 四、常用命令与验收标准
 
 ```bash
-npm run check               # tsc --noEmit + 回归测试（1.4.1 通过 805 项）
+npm run check               # tsc --noEmit + 回归测试（现在 952 项）
 npm run build               # 构建 dist/
 npm run preview             # 另开终端，127.0.0.1:5180
-npm run walkthrough         # Chrome 无头走查（1.4.1 通过 208 项），截图 demo-shots/
-npm run walkthrough:native  # 假原生桥走查（1.4.1 通过 165 项），截图 demo-shots/native/
+npm run walkthrough         # Chrome 无头走查（正式构建 235 项），截图 demo-shots/
+npm run walkthrough:native  # 假原生桥走查（正式构建 181 项），截图 demo-shots/native/
 npm run apk                 # check → build → cap sync → 复制到构建目录 → gradlew assembleRelease → 核对 → 复制到 release/（64 位、32 位各一个）
 npm run icons               # 改了 assets/icon.png 后重新生成图标
 npm run model               # 下载离线识别的模型（不进仓库）。克隆下来之后、要打带离线识别的包之前跑一次
 npm run shots               # 重新生成 README 的截图（docs/images/），要先 build
+npm run promo:shots         # 重新生成推广页用的界面（promo/images/app/），要先 build、shots
+npm run promo:posters       # 重新生成推广图和分享封面（promo/images/），要先 promo:shots
 ```
 
 离线也能跑（`test-core.ts` 用内存版存储；走查用本机 Chrome）。
@@ -68,7 +70,7 @@ npm run shots               # 重新生成 README 的截图（docs/images/），
 ### 打包与核对 APK
 
 - 工具链的位置先看环境变量 `JAVA_HOME` / `ANDROID_HOME` / `SHIGUANG_BUILD`，再看项目根目录的 `build-local.json`（不进仓库，写法见 `docs/build.md`）。`npm run apk` 只在 Windows 上跑，国内镜像要在 `build-local.json` 里写 `"mirrors": true` 才走。
-- 签名：`android/keystore/shiguang-release.jks` + `keystore.properties`，都不进仓库。**用同一张证书签名才能覆盖安装保数据**（这张证书的指纹记在 `AGENTS.local.md`）。这个目录要单独备份。
+- 签名：`android/keystore/` + `keystore.properties`，都不进仓库。**1.5.0 起发布用的是新证书**（指纹以 `32:9a:71:7d` 开头，2026-12-18 换的，原因见第十八节）；旧证书（指纹以 `ad02815a` 开头）留着只签 1.4.1 及更早的包。指纹都记在 `AGENTS.local.md`。这个目录要单独备份。
 - 打完之后核对（`aapt2`、`apksigner` 在 Android SDK 的 `build-tools/<版本>/` 里）：
   1. `aapt2 dump badging release/shiguang-X.Y.Z.apk`：核对版本、`launchable-activity`、`native-code` 和权限。确认保留本地提醒权限，且没有 `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`、`SYSTEM_ALERT_WINDOW`、`FOREGROUND_SERVICE_MEDIA_PROJECTION` 或 `provides-component:'notification-listener'`。
   2. 用 `unzip -p <apk> assets/public/assets/<index-*.js> | sha256sum` 对照 `dist/assets/` 的同名脚本校验值。再搜索 APK 内的前端脚本，`NotificationWatch`、`FloatingBall`、`手机通知监听`、`屏幕助手` 都应是 0 次。
@@ -87,11 +89,17 @@ npm run shots               # 重新生成 README 的截图（docs/images/），
 - 走查里找元素：弹层用 `getByRole("dialog", { name })`；表单用 `getByRole("textbox", { name, exact: true })`（`getByLabel("备注")` 会子串匹配到“清除备注”这类按钮，出 strict mode 错误）；`<textarea>` 的内容不在 `innerText` 里，要读 `inputValue()`。
 - 助手页一直挂在文档里（切走只是藏起来），找“当前页面”的元素用 `main:visible` 限定；隐藏的助手页会被 `getByRole` 默认排除，但 `getByText` 不会。
 - **别把常量/辅助函数用在声明之前**：走查脚本是顺序执行的脚本，`const` 有 TDZ，`Cannot access 'planCards' before initialization` 会让后面一串步骤连环失败。
-- 主题相关的断言要等过渡完（`background-color` 有 0.25s transition）：先 `waitForFunction(() => document.documentElement.dataset.theme === ...)`，再等 ~400ms 读计算样式。
+- 主题相关的断言要等过渡完（`background-color` 有 0.25s transition）：先 `waitForFunction(() => document.documentElement.dataset.theme === ...)`，再等计算样式真的换过来（`pickTheme` 里读 `.app-shell` 的底色等到为止）。只数着 400ms 等不够：页面忙的时候那一下过渡会晚一点才开始，底色还是旧的。
 - “已删除”“已保存”这类提示比列表重绘早一拍：删除后的断言要等那一行 `waitFor({ state: "detached" })`，别在提示一出来就数个数（偶发 97/1）。
 - 示例数据里“昨天”已经有一篇总结；给“前一天”补写总结的走查要再往前翻一天。
 - 同一毫秒创建的两件不限时间待办按 `createdAt` 再按 id 排，顺序不保证；测试里比集合，别比数组顺序。
-- **找卡片标题要加 `{ exact: true }`**（`getByText("计划草案", { exact: true })`、“待确认的账目”同理）：卡片出来之后、这一轮回答结束之前，回答区会短暂显示一行状态（“计划草案已生成，确认后会设置提醒”）。不带 exact 时 `getByText` 会把这行也匹配进去，strict mode 报错——偶发，0.8.1 那次查了半天才找到。
+- 按文字找标题要加 `{ exact: true }`：同一个词会出现在别处（提示条、气泡里的话、按钮上），不带 exact 会匹配进去，strict mode 报错。
+- **说明收在问号里，不点开就不在页面文字里**（见第六节）。要断言这些话，用两套走查里都有的 `hintTexts(scope)`：把一块里看得见的问号逐个点开、收齐说明、按 Esc 关掉。提示条、便签、弹层里的说明都可以这样取。
+- **找卡片用 testid，别再“找标题再往上找 `rounded-[20px]`”**（便签不是圆角 20，找不到）：计划草案 `plan-card`（确认后换成 `plan-done`，排的是哪一天 `plan-day`，待办那一组 `plan-todos`）、待确认的账目/日程/生活记录 `actions-card`、截图识别 `vision-card`、今天页的建议 `daily-plan`、语音设置 `voice-settings`、本机模型 `device-model`。
+- `getByRole("button", { name: "AI 助手" })` 会撞上助手页标题旁的问号（它的名字是「说明：AI 助手现在怎么回答」），在助手页上就是两个，出 strict mode 错误。底部导航那一个要写成 `page.locator('nav[aria-label="主导航"]').getByRole(...)`。
+- 助手页的回答下面只在“这一条用的方式和现在不一样”时才标「本地规则 / 本机模型 / 真实模型」，平时只有标题旁那一个状态；别去数回答下面有没有这个词。
+- `<Field>` 的标签和输入框靠 `useId()` + `for` 连着，**问号是按钮，不能放进 label 里**（放进去 label 会连到按钮上，输入框就没有名字了）。输入框外面又包了一层 `div` 的（API Key、听写模型、日程的“提前提醒”），`Field` 给不到它 id，要在输入框上自己写 `aria-label`。
+- 走查出错时会打印 Playwright 调用记录的前 12 行（没显示、还在动、被别的元素挡住，里面都写着）。一步里换了页面的（「今天的建议」那一步），记得在 `finally` 里换回去，否则后面所有步骤都跑在临时那一页上。
 - 两套走查可以任意顺序跑：网页走查开头只清 `demo-shots/` 自己那一层，不动 `demo-shots/native/`（以前是整个目录删掉，后跑的那套会把先跑的截图清掉）。
 - 应用内走查验证设置页没有跨应用监听和悬浮窗入口，并确认手动粘贴通知仍可以生成待确认项。账单识图测试沿用用户主动选图的入口。
 - 每日建议要等原生桥初始化后再发模型请求。假桥走查等 `LocalNotifications.schedule`，避免请求先走浏览器而被跨域拦下。
@@ -101,6 +109,19 @@ npm run shots               # 重新生成 README 的截图（docs/images/），
 - 浅色主题：白底（`#f6f6f7` 页面、`#ffffff` 卡片）、朱砂色强调 `#c8553d`；深色：黑底（`#0e0e10`）、强调 `#e3694e`。标题用宋体（`font-display`），数字用衬线（`font-num`），便利贴用楷体（`font-hand`）。
 - **不要写死颜色**（`#xxxxxx`、`bg-[#...]`），用主题变量：`bg-paper/card/paper-deep`、`text-ink/ink-soft/ink-faint`、`text-accent`、`text-good`、`text-warn-ink`、`bg-warn-soft` 等。新颜色先加进 `index.css` 的两套变量。
 - 文案：中文、平和、具体，避免“赋能”“智能体”这类词；错误信息说清怎么解决。涉及“概数”不猜（“三十多块”不写成 30）。
+- **页面上少放字**（1.5.0 之前改的）：一个功能是干什么的、怎么用，不写在页面上，收进标题旁的问号 `<Hint text="…" about="标题" />`（`web/src/components/Hint.tsx`，从 `ui.tsx` 导出），点一下才显示。页面上只留标题、当前的状态、和要用户马上做决定有关的话。几处自动变成问号：`SettingsCard` 的 `description`、`ToggleRow` 的 `hint`、`Field` 的 `hint`、`SectionTitle` 的 `hint`；要“几个字 + 问号”用 `<HintText label="会发给模型什么" text="…" />`。
+  - **标题已经把功能说明白的，不加问号**（“今天的建议”“待确认的账目”“计划草案”“记住对话里说的话”“到点提醒我”这类；按钮和界面本身已经把流程说清了）。加问号的条件：怎么用不显然、有后果（会丢数据、要重填 Key）、或者涉及隐私（发了什么、存在哪）。1.5.0 之前那轮先收了一版，用户嫌问号太多又删了一批——新加界面时先问“标题自己说明白了吗”。
+  - **照常显示、不收进问号的**：状态和原因（次数用完了、模型没连上的原话、上次备份失败）、危险操作前的说明（覆盖导入、解除绑定、清空）、空状态下的一句话。`Field` 的 `note` 就是给这种话用的（比如“接口地址已修改，保存时会清除原来的 Key”）。
+  - 每页的副标题、每个区块自己的小标题尽量去掉；分组的名字（“我的偏好”“每天的目标”）可以留。
+  - 问号是个按钮，**不能放进 `<label>` 里**（见第五节）。卡片标题旁的小字别太长——标题是 `flex-1`（`flex-basis: 0`），旁边放长句子会把标题挤成一列竖排字（账单卡片出过一次）。
+- **对话页照聊天软件**：用户的话在右边绿色气泡（`.bubble.bubble-me`，`--color-chat-me` / `--color-chat-me-ink`），助手在左边白色气泡带尾巴和头像（`.bubble.bubble-other`、`.chat-avatar`），隔了 5 分钟以上插一条时间（`.chat-time`），助手连着说的几句只在第一句旁放头像。助手页的标题和气泡用无衬线（`font-sans`），别的页标题仍是宋体。回答下面一行是“参考了本机记录”和“思考过程”。
+- **推荐和建议写在便签上**：`PlanCard` 和今天页的“今天的建议”用 `.note-card`，事件备注弹层用 `.sticky-note`（顶上一截胶带、右下角折起，入场是 `animate-note-in` 的回弹）。便签有三种浅色纸：浅黄（默认）、浅蓝（`.note-blue`）、浅绿（`.note-green`），`ui.tsx` 的 `noteVariant(seed)` 按内容挑一种，同一张便签每次都是同一种；三种在浅色和深色主题下都是浅色纸（深色主题下像贴在深色桌面上），`.note-blue`/`.note-green` 覆盖的是 `--color-note` 那组变量，里面文字用的 `text-note-ink/-soft`、`divide-note-line/70` 会跟着换。会弹出来的卡片（待确认的账目、截图识别、示例）用 `Card` + `animate-card-in`。便签上的字用便签自己的颜色，别用 `text-ink`。
+- **对话主题可以换**（设置 → 对话主题，`settings.assistant.chatTheme`）：页面根节点带 `chat-wechat`（默认，上面的微信样式）/ `chat-classic`（整块圆角卡片，无头像无尾巴）/ `chat-qq`（`--color-chat-qq` 蓝气泡、圆头像）/ `chat-plain`（无气泡，说话的人用行内前缀“我：”“拾光：”写在句前）。主题的 CSS 盖在微信样式后面；**纯文字的说话人前缀用的也是 `.bubble::before`（尾巴那个伪元素）**，要把尾巴的 `position/border` 一起重置回来， blanket 的 `display:none` 会把前缀一起藏掉。卡片和便签不受主题影响。
+- **悬浮按钮要 portal 到 body**：`.stagger` 子元素的入场动画让 Chromium 把里面的 `position: fixed` 退化成按页面定位（记账页“记一笔”出过：拖出来的位置对不上屏幕）。`LedgerPage` 的记一笔按钮用 `createPortal(…, document.body)`；拖动用 pointer 事件 + `touch-none`，挪过 6px 才算拖（松手后的 click 用 ref 拦下），位置存 `localStorage`（键 `shiguang-ledger-fab`）。
+- 小按钮不换行：`Button` 基类带 `whitespace-nowrap`（窄屏、大字号的机器上“去设置”“加载一下”这类按钮以前会折成两行）。页面内容要给悬浮按钮让位：记账页根节点 `pb-24`。
+- **状态栏和手势条的高度问原生**：应用是 edge-to-edge 的（`MainActivity` 里 `EdgeToEdge.enable`），`env(safe-area-inset-top)` 在一部分机型的 WebView 上是 0，页面顶到状态栏里去了。`SystemInfoPlugin.safeInsets()` 返回真实的上/下高度（dp），`native.ts` 的 `watchSafeInsets()` 在启动和窗口尺寸变化时写进 `--safe-area-inset-*`；CSS 里 `--safe-top/-bottom` 取 `max(原生值, env())`，网页版不受影响。假桥里 `SystemInfo.safeInsets` 桩返回 24/12。
+- 开关照 iOS（`Toggle`：`bg-switch` / `bg-switch-off`）。示例卡片、状态行、按钮都用大的圆角。
+- 问号的说明开在弹层里时，Esc 和安卓返回键先收起说明，弹层不跟着关：`Hint` 在 `window` 的捕获阶段把 Esc `preventDefault()`，`Sheet` 和便利贴看 `defaultPrevented`；应用的返回键（`App.tsx` 的 `onBack`）往 `document.body` 派发一个可取消的 Escape，有说明开着就先收起它。
 
 ## 七、数据与识别的约定（既有）
 
@@ -118,11 +139,12 @@ npm run shots               # 重新生成 README 的截图（docs/images/），
 - `android/app/build.gradle` 的 `signingConfigs.release` 启用 v1、v2 和 v3 签名。核对 v1 时运行 `apksigner verify -v --min-sdk-version 23 <apk>`，因为按应用的 minSdk 26 验证时工具默认跳过 v1。
 - `RECORD_AUDIO` 用于安卓语音对话，只有使用话筒时才申请。离线识别、本地提醒的精确闹钟和重启后恢复提醒有各自的用途，见第十节和第十六节。
 
-## 九、应用图标（0.4.3 起；1.4 换成了「日出」）
+## 九、应用图标（0.4.3 起；1.4 换成「日出」；之后换成「时钟与对勾」）
 
-- **应用图标**：源文件是 `assets/icon.png`（1024×1024，透明底，四周留白）。1.4 起图形是“半个朱红的太阳升在一道墨线上”，和通知栏的小图标（`res/drawable/ic_stat_shiguang.xml`）是同一个图形；原来那张通用的 3D 插画（日历、铃铛、AI 气泡）已经不用了。`scripts/make-icons.mjs` 用无头 Chrome 按图形的实际可见范围缩放，生成安卓五种密度的 `ic_launcher_foreground`/`ic_launcher`/`ic_launcher_round`，以及 `web/public/icon-192.png`、`icon-512.png`、`apple-touch-icon.png`、iOS 的 `AppIcon-512@2x.png` 和三张启动图。换了图就跑 `npm run icons`，再跑 `npm run shots` 更新 README 的门面图（它用的是 `icon-512.png`）。
-- **比例**：脚本顶部的 `MARK`（0.74）是图形最长边占图标可见区域的比例。自适应图标的前景画在 108dp 的画布上，启动器只露出中间 72dp，所以前景按 `MARK × 72 / 108` 缩放。系统只保证直径 66dp 的安全区不被裁；现在这个图形把 `MARK` 调到 0.8 就顶到安全区的边了，再大圆形遮罩会切到图形。旧式图标（`ic_launcher.png`、`ic_launcher_round.png`）是整张露出来的，所以脚本给它们垫了白底。
-- 桌面图标底色是 `@color/ic_launcher_background`（白色），和 `values-night` 无关。
+- **应用图标**：源文件是 `assets/icon.png`（1254×1254，透明底，四周留白）。现在是“墨色圆环做成表盘，朱红的对勾当指针，右上角一颗朱红的太阳”。**和通知栏小图标（`res/drawable/ic_stat_shiguang.xml`）是同一个图形**：`ic_stat_shiguang.xml` 是手画的 24dp 单色版，省掉了三段刻度（小尺寸下看不清），保留表盘缺口的圆弧、对勾指针和日光圆点。原来那两张（“半个朱红的太阳升在一道墨线上”、更早的 3D 插画）都不用了。
+- `scripts/make-icons.mjs` 用无头 Chrome 按图形的实际可见范围缩放，生成安卓五种密度的 `ic_launcher_foreground`/`ic_launcher`/`ic_launcher_round`，以及 `web/public/icon-192.png`、`icon-512.png`、`apple-touch-icon.png`、iOS 的 `AppIcon-512@2x.png` 和三张启动图，顺手也出推广页用的 `promo/images/icon.png`。换了图就跑 `npm run icons`，再跑 `npm run shots` 更新 README 的门面图，最后跑 `npm run promo:posters` 重出推广图（海报里嵌了图标）。`web/public/sw.js` 的缓存名要跟着加一版（现在是 `shiguang-shell-v2`），不然装到主屏幕的旧页面还在用旧图标。
+- **比例**：脚本顶部的 `MARK`（0.74）是图形最长边占图标可见区域的比例。自适应图标的前景画在 108dp 的画布上，启动器只露出中间 72dp，所以前景按 `MARK × 72 / 108` 缩放。系统只保证直径 66dp 的安全区不被裁；现在这个图形把 `MARK` 调到 0.8 就顶到安全区的边了，再大圆形遮罩会切到图形。旧式图标（`ic_launcher.png`、`ic_launcher_round.png`）是整张露出来的，所以脚本给它们垫了暖白底（`#fffbf5`）。
+- 桌面图标底色是 `@color/ic_launcher_background`（暖白 `#fffbf5`，和 `scripts/make-icons.mjs` 里的 `PAPER` 保持一致），和 `values-night` 无关。
 
 ## 十、小米 / 红米的本地提醒
 
@@ -185,7 +207,7 @@ npm run shots               # 重新生成 README 的截图（docs/images/），
 - 生成方式：`npm install @capacitor/ios@^9.1.0`，`npx cap add ios`。`ios/` 用 **Swift Package Manager**（`ios/App/CapApp-SPM/Package.swift`），不需要 CocoaPods；Windows 上 `cap add/sync` 都能跑。
 - 工程设置：Bundle ID `app.shiguang.assistant`，显示名“拾光”，只支持 iPhone（`TARGETED_DEVICE_FAMILY = "1"`），竖屏，最低 iOS 16.0。`MARKETING_VERSION = 0.7.0`、`CURRENT_PROJECT_VERSION = 13`（0.7.0 当时的值；之后每次发版和 `package.json`、安卓的 versionCode 一起改，见第四节“版本号”）。
 - Info.plist：`NSPhotoLibraryUsageDescription` / `NSCameraUsageDescription`（识图要从相册选图或拍照）、`ITSAppUsesNonExemptEncryption=false`、`UIRequiredDeviceCapabilities=arm64`、iPhone 只留竖屏。改完 plist 后不需要重新 `cap sync`，Xcode 直接读。
-- 图标和启动图：`npm run icons` 会写 `ios/App/App/Assets.xcassets/AppIcon.appiconset/AppIcon-512@2x.png`（1024，白底不透明）和 `Splash.imageset/` 三张 2732 白底图；模板本身就是单张 1024 的 AppIcon，不用改 Contents.json。
+- 图标和启动图：`npm run icons` 会写 `ios/App/App/Assets.xcassets/AppIcon.appiconset/AppIcon-512@2x.png`（1024，暖白底不透明）和 `Splash.imageset/` 三张 2732 暖白底图；模板本身就是单张 1024 的 AppIcon，不用改 Contents.json。
 - 平台差异（`web/src/native.ts` 的 `isIOS`）：
   - 语音对话的录音、识别和朗读原生代码只在 Android 工程中实现，iOS 的设置页显示说明。
   - `ReminderSettings` 的电池优化行、今天页提醒面板的“去开启”按钮在 iOS 上隐藏；`openNotificationSettings` 在 iOS 上是空操作（没有对应的原生接口）。
@@ -302,7 +324,7 @@ npm run shots               # 重新生成 README 的截图（docs/images/），
 - 检测名出自腾讯引擎（国产手机自带手机管家多用它），属“风险应用”提示。Cromite、ReVanced、Unciv、AdAway 等正规开源应用都被同一名字报过，同包在 VirusTotal 其它引擎不报。按厂商机制，**包名+证书+权限组合会进观察名单，进了名单改代码不一定消得掉**，要靠申诉（`m.qq.com/complaint`，要开发者本人提交）或换包名/证书。材料清单和代价写进了 `docs/faq.md`（“手机仍然提示时”和“换了证书或包名”两节）。
 - **对照包**（在 `release/`，名字带 test，用 1.4.1 的代码，仅用于定位）：`test-换包名` 是 `app.shiguang.assistant.test` + 原证书；`test-换证书` 是原包名 + 临时测试证书（60 天有效期，信息规范 CN=Shiguang Assistant…；不能发布用）。装法写在汇报里：C1 与现有应用并存；C2 同包名不同证书，要先卸载现有的才能装。
 - **对照包的构建流程**（在一个一次性的隔离目录里做，做完即删，含密钥副本；位置记在 `AGENTS.local.md`）：robocopy 复制项目（**要带上 `node_modules/@capacitor/{android,app,filesystem,local-notifications,share}` 五个目录**——`capacitor.settings.gradle` 引用它们，漏了会在配置阶段报 "Configuring project ':capacitor-app' without an existing directory"）；改 `applicationId`、`strings.xml`、`assets/capacitor.config.json` 三处包名；`gradle-wrapper.properties` 的发行包地址要换成国内镜像（项目里写的是官方地址，这台机器连不上）；seed 共享 `gradle/wrapper` + `caches/modules-2`；`GRADLE_USER_HOME` 指向隔离目录；测试证书用 keytool 生成、密码随机写进隔离目录的文件，不进对话不进仓库。打完核对 badging 的包名和 apksigner 的指纹，复制到 `release/` 后删整个隔离目录（先 `gradlew --stop`，守护进程占着的文件 `rm -rf` 会报 busy，稍等片刻重删）。
-- **没验证的**：两个对照包在用户手机上是否还报（要用户装）；正式包 1.4.1 在装过旧版的手机上报不报、和哪一版开始变。对照结果出来前的路线：C1 不报→换包名发布（数据不迁移）；C2 不报→换证书发布（同样不迁移，顺带修证书信息里 L=City/ST=State 占位词这个特征）；都不报→权限/特征问题，下一个对照是去掉 RECORD_AUDIO 或 litertlm。
+- **对照结果（2026-12-18，用户装机验证）**：两个对照包**都不再报毒**——`test-换包名`（新包名 + 旧证书）和 `test-换证书`（原包名 + 新证书）都干净。结论：这套引擎认的是**包名 + 证书的组合身份**，不是代码；改代码消不掉，换掉身份的任一边就换了新身份。按事先定的路线走了 C2：**1.5.0 起换证书发布，包名不动**（网站、分享到拾光、文档都不用改）。新证书 `shiguang-release-2.jks`（有效期 30 年，信息规范 CN=Shiguang Assistant…，修掉了旧证书 L=City/ST=State 占位词这个特征），`keystore.properties` 指向它，旧密钥留着只签旧版本。1.4.1 及更早的安装没有覆盖升级到 1.5.0 的路，要先卸载（先导出备份）。用户已确认新的 1.5.0 包（新证书）在原来报毒的手机上是否干净——这是要在装机时最后核对的一步。申诉的路线（`m.qq.com/complaint`，开发者本人提交）仍然可走，作为备选。
 
 ## 十九、仓库、文档和 README 的截图（0.8.4 之后）
 
@@ -312,14 +334,16 @@ npm run shots               # 重新生成 README 的截图（docs/images/），
 - **提交身份**：git 的全局配置里是个人邮箱。这个仓库在 `.git/config` 里单独设了 `user.name`（GitHub 账号名）和 `user.email`（GitHub 的 noreply 地址），提交记录里不带个人邮箱。别在这个仓库里用全局身份提交；`--amend` 的时候带上 `--reset-author`，免得又用回全局的身份。
 - **推送前先查一遍**：`git status` 看有没有多出来的文件；`git ls-files | grep -i keystore` 必须为空；再对待提交的内容搜一遍 key、密码、个人路径和邮箱（`git grep -nIiE` 配 `sk-[A-Za-z0-9]{12,}`、`password`、`secret`、`token`、`api[_-]?key`、`Users`、`@` 这些），命中了逐个看是不是误报（`vosk-model` 会被 `sk-` 匹配到，`AppIcon-512@2x.png` 会被邮箱的规则匹配到）。文档里也不要出现某台机器的盘符路径、用户的手机型号、以前对话里贴过的东西。
 - **模型下载**（`scripts/fetch-model.mjs`，`npm run model`）：地址、长度、SHA-256 写在脚本里。那台服务器单连接只有十几 KB/s，所以分 12 段并行下载，每段最多试 4 次，停住 60 秒才算这一段超时；整包核对 SHA-256 之后才解压，逐个文件核对 CRC，先解到 `.part` 目录再换到正式位置。包里多出来一个 README，脚本跳过它，解出来正好 13 个文件，和以前手工放进去的那份逐字节相同。实测一次约 6 分钟。
-- **文档的分工**：`README.md` 只做门面（简介、截图、功能一览、安装入口、隐私的一句话、文档索引）；`docs/guide.md` 是使用指南，`docs/privacy.md` 讲数据与隐私，`docs/faq.md` 是常见问题，`docs/build.md` 讲构建与发布（脚本、工具链、签名、项目结构）。功能怎么用的细节写在 guide 里，别再往 README 堆。
+- **文档的分工**：`README.md` 只做门面（简介、截图、功能一览、它是怎么工作的、最近更新、安装入口、隐私的一句话、文档索引）；`docs/guide.md` 是使用指南，`docs/privacy.md` 讲数据与隐私，`docs/faq.md` 是常见问题，`docs/build.md` 讲构建与发布（脚本、工具链、签名、项目结构）。功能怎么用的细节写在 guide 里，别再往 README 堆。「最近更新」写着当前版本和上一个公开版本之间的变化，每项一句话，发版时跟着改（1.4.1 之后加的）；设置首页分「我的偏好 / AI 与对话 / 数据管理」三类，README 里写了两处：功能一览的「设置分类」和安装一节的路径提示。
 - **README 的截图**（`scripts/readme-shots.mjs`，`npm run shots`）：先 `npm run build`；预览服务没开时脚本自己起一个，截完关掉。时间定在 2026-12-12 09:41（`page.clock.setFixedTime`），示例数据照着“今天”生成，所以每次截出来一样。截图里只能是示例数据。几个踩过的点：
   - 提示条 3.2 秒才消失。截图前用 `quiet()` 等 `.z-[90]` 那个容器没了再截。找“已保存”要限定在提示条的容器里，否则会匹配到助手页里藏着的“已保存：”，等不到它出现。
   - 示例数据里没有“给妈妈买生日礼物”这件待办。要先在助手里说“记一个待办：给妈妈买生日礼物”并确认，后面才点得开便利贴。
   - 语音那张要在建页面**之前**给 context 装假桥（`addInitScript(installFakeBridge)`），再把 `__native.flags` 设成没有系统识别、离线引擎已加载，点话筒，推 `recordingPartial`。
   - 1.3 加了两张。`life-log.png` 是在助手里说一句“昨晚睡了七个半小时，今天跑步三十分钟，走了八千步，打卡睡前阅读”之后那张待确认的卡片：拍完不确认，后面的截图就不受它影响；对话不会自己滚到这张卡片，要用 `shootCard` 把它滚上来。`habits.png` 要先在“习惯打卡”里建两个习惯、昨天和今天各打一次卡，才拍得出连续天数；建过习惯之后“今天”页会多出一排打卡按钮，所以 `dark.png` 排在它后面截。
-  - 门面图 `hero.jpg` 是一段 HTML（左边的图标和三行字，右边三台“手机”）用 Chrome 截出来的；`how-it-works.svg` 是手画的，脚本不动它。
+  - 门面图 `hero.jpg` 是一段 HTML（左边的图标和三行字，右边三台“手机”）用 Chrome 截出来的；`how-it-works.svg` 是手画的，脚本不动它。**标题“拾光”的字体候选顺序不要改**：`'Songti SC','STSong'` 要在思源宋体前面。这台机器装着一份只有 Heavy 字重的思源宋体子集，顺序反了标题会变成很粗的一版（2026-12-16 核对过：按现在这个顺序重画，和仓库里那张逐字节一致；顺序换掉就粗一档）。最后一行红字是隐私的那句话（现在“没有账号，数据默认只留在你的手机里”），改文案时只动这一行，别动版面。
+  - `how-it-works.svg` 里的文字是手动排的：改完用浏览器量一下每行文字的右沿，别超出所在卡片的边框（`你的记录` 卡片只有 248 宽，原来的“账目、身体数据、习惯打卡、每日总结”一行放不下、右沿越过了边框，1.4.1 之后拆成了两行）。卡片里说“记录默认只存在本机”，右下角那个框是云端模型接口：“自己填的接口，或拾光套餐”。
   - 出错时在系统临时目录里留一张 `readme-shots-fail.png` 和页面文字。
+  - 1.5.0 之前界面改版（见第二十七节）之后，这几张截图会放进推广图的手机框里，框很小，**上沿压着半行字、导航栏后面压着半行，看上去都像坏了**。所以对话那几张（`assistant`、`life-log`）用 `hideCutRows` 把被上沿切到的行藏掉（那里留成空白）；`today`、`ledger`、`assistant` 用 `clearBehindNav` 把底部导航那一段里的“行”藏掉（导航是浮在内容上的）；`ledger` 先用 `alignAboveNav` 让一个完整的行停在导航栏上面。对话短的时候页面滚不动，所以是藏，不是滚。门面图和推广图的手机框还会把导航栏下面那一条（12 像素）裁掉。
 - **按“全新克隆”验证过再说“能构建”**：在另一个目录 `git clone` 一份，照 README 的步骤走一遍（`npm ci` → `npm run check` → `npm run build` → `npm run model` → `npm run apk`），再把打出来的包和原来的对比 `classes.dex` 和网页脚本的校验值。验证用的那份克隆放在本机的临时目录里（位置见 `AGENTS.local.md`），用完删掉。0.8.4 整理完之后这样验证过一次：克隆里 `npm ci` → `check`（566 项）→ `build` → `model`（13 个文件）→ `apk` 全部通过，打出来的包和原来的 `release/shiguang-0.8.4.apk` 解开后逐个相同。**在 Windows 上解 APK 会丢文件**：资源名被压缩后，`res/` 里有 12 对文件名只差大小写，`unzip` 会拿一个覆盖另一个，475 个条目只剩 463 个（之前记的“463 个逐个相同”和那次扫描，就是这么漏了 12 个）。解包、对比、扫描都要用碰到大小写冲突就另存名字的方式，并核对“解出的文件数 = 中央目录里的条目数”（1.0 发版时按 475 个重查过，0.8.4 和 1.0 都是干净的）。注意那次能签出名，是因为共享的构建副本里留着 `android/keystore/`；在全新的构建目录里打（比如发版时的隔离目录），克隆里没有密钥就会停在 `validateSigningRelease`，提示 `Keystore file not set for signing config release`，要先把另行备份的 `android/keystore/` 复制进克隆（1.0 发版时踩到）。换一台机器要先自己生成密钥。
 
 ## 二十、1.1 到 1.3：本机模型、全屏语音对话、生活记录和习惯打卡
@@ -366,3 +390,114 @@ npm run shots               # 重新生成 README 的截图（docs/images/），
 - **走查**：网页走查加了三步（搜“风筝”：日记开关、按类别筛选、点开日记、时间线、窄屏不溢出、助手找记录不碰日记；周报按周、按月来回翻；规则模式下拆目标）。应用内走查加了分享的两步（应用开着时 `shareText`、返回键关卡片；另开一个浏览器环境，先装假桥再往 `flags.sharedText` 塞文字，模拟冷启动）。README 多了 `report.png`、`recall.png`（`readme-shots.mjs` 里搜的是“英语”）。
 - **验证**（2026-12-14）：`check` 805 项、`walkthrough` 208 项、`walkthrough:native` 165 项，全部通过。`release/` 里 1.4.1 的两个包是 2026-12-13 21:01 打的，核对过：`ShareInPlugin` 在 DEX 里、`ShareInPlugin` 这个插件名登记给了 Capacitor、清单里 `MainActivity` 有 `SEND` / `DEFAULT` / `text/plain`、权限还是原来 8 个、`native-code` 各只有自己那一种、v1/v2/v3 有效、和 1.4.0 是同一张证书、478 / 477 个条目都能解出。**这两个包不含 2026-12-14 的两处改动**（月报上一期为空时的完成率、回忆日期栏的宽度），要发布得重新打包。
 - **还没验证过的**：分享入口和 `ShareInPlugin` 在真机上的行为（冷启动、应用在后台时 `onNewIntent`、各家系统的分享面板会不会列出拾光），只验证到 Java 能编译、清单和 DEX 里都在、页面这一侧的时序（假桥）。本机模型拆目标的质量完全没试过（0.6B 的小模型很可能拆不好），只用固定的假回复测了核对和兜底；云端 `plan_goal` 也只用 mock 测过协议。
+
+## 二十四、推广页和推广图（promo/）
+
+`promo/` 是拾光的介绍页“一天的光”：跟着往下滚，底色从清晨走到夜里，右边轨道上的太阳一路升到落。纯 HTML / CSS / JavaScript，没有构建步骤，双击 `promo/index.html` 就能看；`file://` 上字体也走内嵌的那份，不联网。部署是把整个文件夹传上静态托管，只有 `og:image` 要改成完整网址。给改它的人看的说明在 `promo/README.md`。
+
+- **谁生成什么**：`scripts/promo-shots.mjs`（`npm run promo:shots`）把应用界面转成 `promo/images/app/` 的 780 / 390 两种 WebP；`scripts/promo-posters.mjs`（`npm run promo:posters`）出 `promo/images/posters/` 的 11 张推广图和分享封面 `og-1200x630.jpg`；`promo/tools/build-font.mjs` 裁字体。顺序：`build` → `shots` → `promo:shots` → `promo:posters`。
+- **没有绘图模型**：推广图不是生成的插画，是设计好的版面用本机 Chrome 渲染、里面放应用的真实截图。对外别写成“AI 生成”。
+- **字体**：完整的 `SourceHanSerifCN-Heavy.otf`（上游 `release/SubsetOTF/CN/`，OFL）裁成子集，改名叫 “Shiguang Serif SC”（OFL 的保留字体名要求）。页面那份以 data 地址嵌在 `assets/fonts/face.css`（`file://` 下页面不能加载本地字体文件），推广图那份由 `promo-posters.mjs` 自己嵌。`subset-font` 用 `npm install --no-save` 装，不进依赖。
+  - **别用网上裁剪过的“思源宋体”**：本机装的那份连 `，。、` 都没有，页面上的标点会凭空消失。要从上游下完整 OTF，`build-font.mjs` 会用 cmap 逐字核对，缺字直接报错。
+  - 页面子集是**用浏览器算出来的**（遍历文本节点，看计算后的字体是不是标题字体，再加上每步的 `data-time`），不是手抄的字符表；推广图子集是脚本里所有非 ASCII 字符加数字字母。
+- **昼夜**：底色、太阳、星星都按滚动位置算（`main.js` 的 `paintSky`）；夜里的两段字色和底色由根上的 `is-night` 一起换，顶栏字色在过半时硬切（慢慢换会有一段灰底灰字）。`is-night` 进 0.5、出 0.15 两道门槛，防止在两段交界处来回闪。
+- **顶栏入口不能断档**：链接在 ≤1120 收起，菜单按钮也从 ≤1120 开始出现。曾经按钮到 ≤860 才出现，861–1120 之间（比如 1024 的窗口）既没链接也没按钮，太阳轨道那时也藏着，等于没有去各段的入口。改这两档的宽度时两边要接上；861 以上的菜单面板收成右上角 300px 的一块，不铺满一行。
+- **没有脚本时的约定**：靠脚本才成立的“先藏起来再入场”都写成 `.js …`（页面头部先给 `<html>` 加 `js`）；反过来，平时由脚本维持的状态要用 `html:not(.js) …` 兜住：顶栏底色（不然滚下去字压在图上）、步骤亮度、下载段升起的日头、菜单按钮（点了没反应不如不显示）。夜里的浅色字只在 `html.is-night` 下生效，没有脚本就一直是白天的深色字。
+- **截图的取景**：`--l/--t/--r/--b` 是 780×1688 截图里的百分比，写作 `style="--l:5.51;--t:20.85;--r:94.36;--b:66.2"` 这样。当前几处：建议卡 5.51/40.76/94.36/75.65，计划卡 5.51/17.54/94.36/72.45，计划卡上半 5.51/17.54/94.36/47.6，拆目标 5.51/20.85/94.36/66.2，日记正文 5.51/50.24/94.36/76。截图内容换了两边都要重量；推广图里同样的取景写在 `promo-posters.mjs` 的 `CARDS`。**1.5.0 之前的界面改版之后这几组数没有重量**（建议卡和计划卡现在是便签，位置和高度都变了）：2026-12-18 用看图的审阅把 11 张推广图过了三轮，只按审阅的意见修了手机框里的截图取景，没有改这几个百分比；再动这几张截图时要重新量。
+- **卡片里文字不压图**：桌面上右侧有图的卡片按 `padding-right` 留位置（语音 262、分享 242、记忆/便利贴 242，目标卡文字限 56%），不是按百分比乱挤；≤1320 时记忆、目标、便利贴改成“文字在上，底部留 300px 给图”；≤900 全部这样；≤560 图再矮一点。图贴着底边往上长、有高度上限，不然会顶进文字。DOM 顺序就是网格顺序（目标卡排在语音后面，是为了不带出右边的空）。
+- **布局不跳**：`.step__shot` 必须带 `aspect-ratio: 390 / 844`。没有它，图一张张加载时“过一天”那段一段段被顶开（手机上整页从 16735 长到 18289），截图脚本停的位置全飘。
+- **截图脚本里的 `cleanTop`**：`scrollIntoView({block:"center"})` 之后把上沿挪到两行字中间（最多 240 像素，先求 8 像素空白，退到 5、3）；往回挪之前要算“还能挪多少”，输入框是浮在页面上的，挪多了卡片会滑到“参考日记”那条底下。找滚动容器要挨个试 `scrollTop` 能不能变，光看样式不为准。「目标拆步骤」那张（`goal`）不一样：1.5.0 之前对话改成了气泡，居中时上面那段话比留白长，上沿会把它拦腰截断，所以这张改成让待确认的卡片顶到最上沿，再跑 `cleanTop`。
+- **验收怎么做的**（脚本是临时的，不进仓库）：360–1920 之间十几个宽度页面高度稳定、没有横向溢出；每张卡片的文字和图不重叠（126 组）；每个宽度下看得见的图都加载了（`display:none` 的不用管）；减少动态效果时 0 个隐藏元素、0 个动画；禁用脚本时整页可读、夜里两段不出现浅字压浅底；跳到夜里两段时字色和底色一起换（对比度最低 13.5）；控制台无报错。推广图另用视觉验收过了三轮，11 张全过。
+- **打包**：`promo/`（约 4 MB）在工程根下，`npm run apk` 的镜像会把它一起复制，但不会打进 APK（包里的网页只有 `dist/`）。嫌复制慢可以在 `build-apk.mjs` 的 `/XD` 里加一个 `promo`。
+
+## 二十五、拾光套餐：卡密 + 设备绑定（不用自己填 Key）
+
+“设置 → AI 接入 → 拾光套餐”：9.9 元从激活起用 30 天，买一张卡密在这台手机上激活，之后所有走云端的地方都改用套餐的模型接口，用户不填 Key、不注册账号。换手机要另外开通。默认地址指向发行方自己的服务（`https://api.ianit.top`）：购买页 `plan.html`、开通接口 `/api/plan/{activate,validate}.php`、模型转发 `/api/llm/chat/completions.php`。**公共入口都是 `.php` 文件**（原因见下面）。卡密寄放在发卡平台上卖（现在选的是爱发电，见下面的「发卡平台」），本站不接支付。
+
+- **文件**：`shared/plan.ts`（类型、套餐目录、默认地址、`planBuyLink`、`yuan`、协议和签名头的说明）、`core/plan.ts`（激活、换新凭证、暂停、移除、`withPlan`、`ensurePlan`、`planHeaderProvider`、用量和时钟校正）、`core/plan/signer.ts`（签名抽象：默认用 WebCrypto，安卓应用换成系统密钥库）、`core/ai/client.ts` 的 `postJson`、`chatCompletionsUrl`、`setChatHeaderProvider`、`setChatHooks`（签名头、每日用量、429 limit 的处理）、`web/src/pages/SettingsPage.tsx` 的 `PlanSettings`、`web/src/native.ts` 的 `openExternal` 和 `PlanKey` 插件包装、`android/.../PlanKeyPlugin.java`。测试在 `scripts/test-core.ts` 的套餐四步（`planServer()` 冒充服务端，真的验签）。
+- **默认地址与覆盖**：默认值写在 `shared/plan.ts` 的 `PLAN_SERVICE`。要换环境，在项目根目录建 `.env.local`（`.env.*` 已 gitignore）填 `VITE_PLAN_API_BASE` / `VITE_PLAN_BUY_URL` / `VITE_PLAN_MODEL_BASE`（云端备份是 `VITE_CLOUD_API_BASE`），`web/src/main.tsx` 只在有值时覆盖。`vite.config.ts` 里设了 `envDir: here(".")`——root 是 `web/`，不设的话根目录的 `.env.local` 读不到（踩过）。**验完删掉 `.env.local` 再重新构建**，并在构建出来的脚本里搜一下，确认没有本机地址。
+- **只有激活过的那台手机能用**（2026-12-16 加）。`POST {apiBase}/activate.php` 收 `{code, deviceId, publicKey}`；之后 `validate.php` 和模型接口的每个请求除了 `Authorization: Bearer`，还要带 `X-Plan-Device`、`X-Plan-Timestamp`、`X-Plan-Nonce`、`X-Plan-Signature`：用设备私钥对 `POST\n<路径>\n<时间戳>\n<随机数>\n<请求体的 SHA-256>` 签名（ECDSA P-256，DER 的 base64）。服务端用激活时登记的公钥验，时间戳允许 ±300 秒，随机数 15 分钟内不许重复（`bucket_*`）。私钥在安卓的系统密钥库里（`PlanKeyPlugin`，优先 StrongBox，没有就退回普通密钥库），导不出来——把应用数据整个拷走也拿不到。**默认用 WebCrypto 签名**（测试和浏览器），`web/src/native.ts` 里换成插件；`setPlanPlatform(isNativeApp && !isIOS)` 让网页版和 iPhone 只看到“仅安卓应用”的说明。**注意 DER 和 WebCrypto 的原始签名格式不一样**（`core/plan/signer.ts` 的 `rawToDer` / `derToRaw`）。
+- **两种凭证**：`token`（访问凭证，1 小时，只用来调模型）和 `refresh`（刷新凭证，只用来换新的一对，服务器上每换一次就挪进 `plan_retired` 作废）。`ensurePlan(store)` 在每次用套餐之前调一次：访问凭证快过期（剩不到 20 分钟）就用刷新凭证换；换新被 401 就用卡密在这台设备上重新激活（用户无感）；网络不通或服务器 5xx 就沿用旧记录，用到过期为止；服务器明确拒绝（卡密到期、停用、绑在别的设备上）就记进 `lastError`，之后不再去调。几个请求同时要换新时只发一次（模块级的 `renewing`）。
+- **每日上限**：每张卡每天 200 次（后台「AI 中转」页的「每张卡每天最多调用」，0 表示不限；单张卡还能单独设），按北京时间的自然日算，只有上游真正回了结果才计数。应答头 `X-Plan-Limit` / `X-Plan-Used` / `X-Plan-Remaining` 带回额度，`core/ai/client.ts` 的 `notePlan` 交给 `setChatHooks` 记进本机；用完了服务器回 429 `{code:"limit", retryAfter}`，应用记下 `exhaustedUntil`，这之前 `withPlan` 不用套餐（回到本机规则），界面如实说“今天用完了，北京时间 0 点恢复”。**429 的 `code` 是 `limit` 时不重试**（`chat()` 里的 `planLimited`）。
+- **错误文案**：套餐接口自己的错误码（`limit`、`device`、`token-expired`、`replayed`、`invalid`、`wrong-kind`、`disabled`、`expired`、`signature`、`clock`、`nokey`）的 `message` 是写给用户看的，`describe()` 原样显示；别的 429 才说“调用频率或额度超限”。踩过：不这样做，用户只会看到“429”，不知道是今天的次数用完了。
+- **转发只带白名单**：`RELAY_FIELDS`（`messages`、`temperature`、`top_p`、`max_tokens`、`response_format`、`tools`、`tool_choice`）；`model` 由本站定，`stream` 关掉，`max_tokens` 不超过后台设的上限（没设按 6000）。套餐的三个入口**不放跨域**（网页调不了）；云端备份的入口照旧放开。
+- **手机时间不准**：服务器回 401 `{code:"clock", serverTime}`，`core/plan.ts` 记下和服务器差多少（`clockSkew`）再签一次；模型请求这条路由 `ChatHooks.onPlanClock` 记，下次就对了。
+- **站点那一侧**（`api.ianit.top`，和企微机器人的授权服务同一个站点；仓库里的副本在 `relay-site/`，部署和后台的说明在 `relay-site/README.md`）：新增 `app/relay.php`（套餐和中转的逻辑）、`app/backup.php`（云端备份）、`relay-api.php`（后台接口）、`assets/relay.js`（后台里新加的两页）、`plan.html`（购买页）、`api/plan/{activate,validate}.php`、`api/llm/chat/completions.php`、`api/backup/*.php`（公共入口）。对原有代码只做了一处追加：`app/page.php` 末尾多引一个 `relay.js`。**不动** `app/core.php`、`app/check.php`、`secret.php`、`storage/app.db`——企微的授权校验、后台登录、审计完全照旧（回归过：`/api/check.php` 仍返回有效凭证）。
+  - 新表 `plan_cards`、`plan_devices`、`plan_tokens`、`plan_retired`、`plan_usage` 由 `relay_migrate()` 在第一次请求时建；第一版建的老表缺的列（`daily_limit`、`conflicts`、`pubkey`、`kind`、`family`）由 `plan_ensure_column()` 补上（`PRAGMA table_info` + `ALTER TABLE`，PHP 7.4 也能跑）。上游地址、Key（加密）、模型名、每日上限存在 `settings` 表里，**Key 不下发给客户端**。
+  - 上游请求由服务器用 curl 发出（一次拿回完整结果），客户端要流式时由服务器包成 SSE 再回。识图请求（content 里带 `image_url`）自动换成识图模型。
+  - **nginx 对不带斜杠的目录地址会 301**（跳到 http，客户端的 POST 跟不过去），所以公共入口一律是 `.php` 文件。第一版的目录式入口（`api/plan/activate/index.php` 等）已经从服务器和仓库里删掉。客户端 `chatCompletionsUrl()` 对以 `.php` 结尾的地址原样使用，别的地址才在后面拼 `/chat/completions`；`PLAN_SERVICE.modelBase` 的默认值也是完整的 `.php` 地址。服务器里如果还存着第一版的 `https://api.ianit.top/api/llm`，`relay_public_base()` 会换成新地址再下发给客户端。单元测试里的假服务器按地址里有没有 `plan.example/api` 分流，模型的假地址别也放在这个前缀下面，否则对话请求会被送到套餐的假服务器（踩过）。
+- **套餐记录**存在 kv 的 `plan` 键（`PlanRecord`），**不进备份、不进设置**：卸载就没了，换手机要重新开通。界面上只显示卡密尾号（`••••1234`），不显示凭证。
+- **怎么接管云端**：`withPlan(settings, record)` 在套餐可用时把 `baseUrl/apiKey/textModel/visionModel` 换成套餐的，**只在 `provider === "auto"` 时换**——用户明确选了“只用本机规则”或“本机模型”时套餐不改这个选择。`core/api.ts` 里的 `aiSettings(store)` 就是“喂给模型的那份设置”（先 `ensurePlan` 再 `withPlan`），对话、识图、每日建议、生成总结、压缩对话、听写、测试连接都走它。界面和备份里显示、保存的仍然是用户自己填的那份（`loadSettings`）。
+- **到期、暂停、用完不用联网就能判断**：`planUsable` 只看本机存的 `expiresAt`、`paused`、`lastError`，`planExhausted` 只看 `exhaustedUntil`。到期或暂停后自动回到本机规则或用户自己填的接口，不会把人卡住，也不会静默继续用套餐。快到期（≤1 天）或者上次被拒过时，进设置页会顺手 `refreshPlan` 一次，失败就算了。
+- **购买页**（`relay-site/plan.html`）带 `?device=<deviceId>&plan=<planId>`；`openExternal` 在网页里开新标签页，在应用里交给系统浏览器（Capacitor 对非应用自身的地址用 `ACTION_VIEW`，界面留在原地）。页面脚本顶部有一个 `BUY` 配置：`url` 留空时显示人工发卡的办法；填了就显示「去购买」按钮，跳到发卡平台。平台名字、付款方式、卡密怎么到手（`platform` / `pay` / `how`）也写在那里，换平台只改这一处。**跳到平台时不带设备编号**：链接加了 `rel="noopener noreferrer"`，平台连来源页的地址都看不到。应用里「去购买卡密」下面那句只说“购买在浏览器里完成，拿到卡密回来激活”，不写平台的细节。
+- **卡密怎么到期**（2026-12-17 加）：`plan_cards.valid_days`——0 是到期时间在生成时定死（「快速发卡」用）；大于 0 是「激活后 N 天有效」，生成时填的到期时间是**最晚激活时间**，第一次激活时（`plan_cards.activated_at` 从 0 变成那一刻）才把到期时间定下来 = 激活时刻 + N 天。之后解绑、换机、重新激活都走不到这一步，不会顺延；过了最晚激活时间还没激活的卡不能激活（403「卡密过了最晚激活的时间」）。编辑卡密时改天数，已激活的卡也不顺延。**做寄售时才发现的问题**：第一版所有卡的到期时间都是生成时定死的，放到平台上慢慢卖，卖得越晚剩的天数越少。
+- **后台的寄售发卡**（`relay-site/assets/relay.js`）：`plan_create_many` 不带 `names`、带 `count`（1–500，`PLAN_BATCH_MOST`）时按数量生成，名称是「前缀-序号」（前缀默认「寄售」），返回 `validDays`。生成后弹层 `#plan-code` 有两种复制：「复制卡密（一行一个）」只要卡密；「复制成完整的话」每行是 `拾光套餐卡密：SG-…，从激活那天起 N 天有效。打开安卓版的拾光，到「设置 → AI 接入 → 拾光套餐」粘贴后点激活。`（买家在平台私信里看到的就是这一行）。卡密列表的状态多了「未激活」（`activated_at = 0`，可筛选 `status=unused`），按天数有效的卡在激活前显示「激活后 N 天（最晚 … 前激活）」；概览多了「未激活」一格（`cards.unused`）。弹层里放临时文本框复制时要放进开着的 `<dialog>` 里，页面其余部分是 inert 的。
+- **发卡平台**（2026-12-17 核实，都是当天从官方页面上读到的，细节和给站点所有者的步骤写在 `relay-site/README.md`「在线购买」一节）：选了**爱发电**。首页写「爱发电服务费 + 支付平台手续费仅 6%」；官方买家常见问题写「爱发电目前的支付方式是微信支付和支付宝支付」；官方创作者指南《如何设置自动回复与自动分发》写明赞助方案的「自动随机回复」是一行一个地发不同的文本（原文就拿「激活码」举例），发完不重复，剩余为 0 时私信提醒创作者。**面包多（mianbaoduo.com）没有选**：域名在注册商处是 client hold、不解析（几家公共 DNS 都查不到），网站打不开。网页搜索工具当天配额用尽，别的平台没有逐一核实；搜出来的第三方发卡网多是二清的聚合平台，没有用。
+- **假原生桥**：`scripts/fake-native-bridge.mjs` 的 `CapacitorHttp` 原来只放行 `/chat/completions`；套餐的 `activate.php` / `validate.php` 和云端备份里的 JSON 请求（`api/backup/{bind,list,commit,delete}.php`）现在直接转发给真网络，**请求头一起带过去**（`X-Backup-Id`、`Authorization`）。备份的密文分段由页面自己 `fetch`，不经原生桥。走查里用 `flags.planFake` 让假桥自己应答套餐的三个入口，**签名是真的签、真的验**（WebCrypto + `PlanKey` 桩），`flags.planCalls` 记下每次调模型的凭证、设备号、随机数和验签结果。
+- **本机调试的口子**：`core/ai/endpoint.ts` 和 `core/plan.ts` 的地址检查仍然只认 https，只有 `127.0.0.1` / `localhost` 的 http 例外——本地用 PHP 内置服务器联调时要用，上线地址不受影响。
+- **部署到线上时踩的**（这台机器是宝塔 + nginx + PHP 7.4，套在 Cloudflare 后面）：
+  - **线上只跑过冒烟，别拿线上当测试环境。** 上一版部署后紧接着发了一轮密集请求，之后站点经 Cloudflare 回 502 → 530、FTP 的密码验证也不回话，几个小时后自己恢复；同一台机器上的默认站点一直正常。原因没查明，怀疑是主机的防护或 PHP-FPM 被短时间的大量连接卡住。之后改成一次 FTP 会话 + 十几个隔开 2.5 秒的请求，没再出现。
+  - **`/assets/*.js` 被 Cloudflare 缓存 12 小时**（`max-age=43200`，地址就是缓存键）。只换文件内容，后台半天之内还在跑旧脚本。`app/page.php` 里引 `relay.js` 的地址现在带着 `filemtime`：`'/assets/relay.js' . $v . '-' . (int)@filemtime(__DIR__ . '/assets/relay.js')`。
+  - **FTP 的坑**：basic-ftp 的 `ensureDir` 在这台 Pure-FTPd 上不行（先查目录、回 550），要自己一级一级 `CWD` / `MKD`，路径写完整的绝对路径。它的 `removeDir` 是**递归**的——当时的部署脚本（临时的，不进仓库）把 `api/llm/chat/` 整个删掉重建，把刚传上去的 `completions.php` 也删了。删旧文件只删具体的文件，不删还放着新文件的目录。
+  - **`storage/` 目录对外可读**（部署前就是这样）：`/storage/app.db` 谁都能下载，那是授权数据库。nginx 的配置 FTP 改不到，要在宝塔面板里加 `location ^~ /storage/ { deny all; }`，已经告诉站点所有者。新加的备份密文不靠这一条（加密 + `.php` 文件头），但数据库需要。
+  - 线上是 PHP 7.4，本机沙箱是 8.3：改了服务端的 PHP，先过一遍 7.x 的 `php -l`，别用 8.x 才有的函数和写法。
+- **验收**（2026-12-16 晚）：`check` 952 项全过；正式构建下 `walkthrough` 215 项、`walkthrough:native` 179 项全过（云端备份那一步在正式构建里跳过，应用内的套餐步骤照跑）。站点这一侧在本地 PHP 8.3 沙箱上跑了 62 项：激活、换设备（409）、换密钥（409）、签名/设备/时间戳/重放/请求体改动全被拒、上游出错不扣次数、每日上限（含单卡上限、0 不限）、并发换新凭证、旧刷新凭证作废、后台解绑、后台列表用量，以及“绑定云备份要套餐、取回和删除不要”。（当时线上还是第一版协议，只要 token；2026-12-17 线上已经换成第二版，见下面「线上现在的状态」。两边本来就要一起换：旧应用连新站点会缺刷新凭证、新应用连旧站点激活会失败。）
+- **验收**（2026-12-17，寄售卡密）：`check` 952 项全过；正式构建下 `walkthrough` 215 项、`walkthrough:native` 179 项全过。站点这一侧重写了一套本地 PHP 8.3 沙箱，61 项全过：按上一版的建表语句建库，第一次请求自动补上 `valid_days` / `activated_at`；按数量生成 100 张和 500 张（名称、卡密格式、互不相同），501 张和各种不合法的输入被拒；寄售卡激活后到期 = 激活时刻 + 30 天，同一台设备再激活、解绑后换设备激活、后台改天数都不顺延；过了最晚激活时间不能激活；上一版的固定到期卡密照常激活；带签名的换新凭证、旧刷新凭证的冲突处理照旧；「未激活」筛选和导出；后台页面在浏览器里走了一遍（生成 3 张 → 弹层里两种复制得到的文本逐行核对 → 激活一张后列表变「有效」→ 编辑改天数 → 导出的表格）。购买页的两种状态（没配地址 / 配了地址）在手机宽度下渲染核对过，跳到平台的链接不带设备编号。沙箱脚本和替身留在这台机器的工具目录里（记在本机的 `AGENTS.local.md`），没有进仓库。
+- **线上现在的状态**（2026-12-17 晚）：第二版服务端已经传上去，一共 14 个文件（含 `plan.html`），一次 FTP 会话，大小逐个核对一致。线上冒烟 12 项全过：企微校验照旧；`activate.php`、`validate.php` 和模型转发入口直达，并按第二版应答（假凭证 401 `invalid`——这一步同时说明 PHP 7.4 上 `relay_migrate()` 建新表、补新列没有出错）；套餐入口不放跨域；后台接口没登录 401；备份的 `bind.php` 没有套餐凭证时 403 `need-plan`；后台登录页、新版后台脚本、新版购买页都取得到。**现在可以装新版应用了。** 购买页的 `BUY.url` 填的是 `https://ifdian.net/a/ianiit/plan`（爱发电上的方案页；`ifdian.net` 是爱发电自己的域名）。**后台还没配置上游地址和 Key，也还没发卡；爱发电的方案里也还没贴卡密**——这两步做完之前别对外说购买链接，不然有人付了款拿不到卡密。部署当天看到爱发电的主页顶部显示「未认证创作者」，认证要站点所有者自己在爱发电上完成。
+- **还没验证的**：真实上游模型的额度、限流和长文本流式体验没在线上试过（没有可用的上游 Key，只用假的 OpenAI 兼容服务测过协议）。真实的安卓手机上，系统密钥库那对密钥（`PlanKey`）还没有实际跑过：Java 能编译、假桥走查和单元测试都用 WebCrypto 模拟了同样的算法，但真机的 StrongBox / Keystore 行为、以及 CapacitorHttp 把字符串按原样发出这一点，要在手机上确认。后台两个新页签在线上的实际显示没看过（`/page.php` 未登录回 404，只能确认文件都在、脚本能取到）。线上的激活、带签名的对话、备份的上传和取回都还没在线上跑过（冒烟只走到 401 / 403，没有真卡密）。寄售这条链路也没有核实到底：依据是爱发电官方 2019 年的指南，它现在的后台里「自动随机回复」还在不在（要登录，看不到）、个人实名认证和提现的具体要求、退款怎么操作、买家从付款到收到私信要多久，都不知道；整条流程（爱发电下单 → 私信里拿卡密 → 拾光里激活）要等站点所有者建好方案后自己买一张走通。
+
+## 二十六、云端备份：打包、加密后上传，换手机用密钥找回
+
+“设置 → 云端备份”（在“数据管理”分类里）：用户自己打开。生成一把 16 位的备份密钥（`XXXX-XXXX-XXXX-XXXX`），拾光把这台手机上的全部数据打成一个压缩包、在手机上加密后上传到发行方的服务（`https://api.ianit.top/api/backup`），服务器按用户和时间存着；换手机时在同一页输入这把密钥，列出云端的备份，选一份导入。没有账号：**身份和凭证都从密钥派生**，服务器只存凭证的哈希，后台也看不到内容。不开的话应用不为它发任何请求。
+
+- **文件**：`shared/cloud.ts`（服务地址、常量、类型、密钥的编解码，协议写在文件头）、`core/archive.ts`（打包、加密、指纹、身份派生）、`core/cloud.ts`（绑定、备份、取回、删除、自动备份）、`core/api.ts` 的 `LocalApi`（`createCloudBackupKey` … `forgetCloudBackup`）、`web/src/pages/SettingsPage.tsx` 的 `CloudBackupSettings` 和 `ImportSheet`（文件导入和云端恢复共用同一个弹层）、`web/src/App.tsx`（自动备份的触发）。压缩用 `fflate`。单元测试在 `scripts/test-core.ts` 末尾两步，走查在两套走查的最后一步。
+- **密钥**：10 个随机字节编成 16 个字符，字符表 `23456789ABCDEFGHJKMNOPQRSTUVWXYZ`（32 个：去掉 0、1 和 I、L，每个字符 5 个比特；文件里有一条长度断言——第一版少了 `O`，只有 31 个，派生时冒出了 `undefined`）。`parseBackupKey` 不分大小写、忽略空格和横线。安全性全靠密钥是随机的：`parseBackupKey` 只查格式，`AAAAAAAAAAAAAAAA` 这种也过得去，所以界面只给“生成”和“输入已有的密钥”两条路，不引导用户自己编。
+- **派生**（`core/archive.ts`）：编号和凭证 = HKDF-SHA256(密钥, info `shiguang-cloud-id` / `shiguang-cloud-auth`)，各 43 位 base64url；每份备份的数据密钥 = HKDF(密钥, 这份备份自己的 16 字节盐, `shiguang-cloud-data`)。
+- **包的格式**：zip 里两个文件——`manifest.json`（格式、版本、设备、时间、大小）和 `data.json`（就是现有的 `shiguang-backup`，所以取回之后走 `readBackup` / `importBackup`，和文件导入是同一个弹层、同样的“合并 / 覆盖”）。外面再套一层容器 SGBK1：46 字节的头（magic、版本、盐、nonce 基值、分段大小、明文长度）+ 每段 `[4 字节长度][AES-256-GCM 密文 + 16 字节 tag]`，1 MiB 一段；nonce = 基值的前 8 字节 + 段号，AAD = 头 + 段号。密钥不对、被改动、截断、追加、调换段的顺序都解不开，报同一句话（用户不需要分清是哪种）。
+  - **类型**：WebCrypto 和 fflate 都只认 `Uint8Array<ArrayBuffer>`，`Uint8Array<ArrayBufferLike>`（`Buffer` 就是）TS 会拒；切片和拷贝走 `core/archive.ts` 的 `take()`。
+- **上传**：压缩包按 2 MiB 切段，`upload.php` 一次一段，全传完再 `commit.php`，服务器核对总长度和 SHA-256 之后才合并成一份；压缩后超过 256 MB 不上传。**分段由页面 `fetch` 发**（请求体是原始字节，走浏览器的 CORS），JSON 请求走 `postJson`，在应用里是 CapacitorHttp 的原生通道。取回也是页面 `fetch`，拿到后核对 `X-Backup-Sha256`。
+- **不重复上传**：指纹 = 去掉 `exportedAt` 之后 `data.json` 的 SHA-256，和 24 小时内上一次的一样就不传（“内容和上一次备份时一样”）；服务器那一边也按指纹去重。
+- **记录**存在 kv 的 `cloudBackup`，不进备份、不进设置。`wipeAll` 清的是整个 kv，所以“清空这台设备上的全部数据”会连密钥和绑定一起清掉（确认框里说了）。`includeKey`（“连 AI Key 一起备份”）默认关：用户自己填的模型 Key 默认不进云端备份。
+- **自动备份**：打开后 `App.tsx` 在启动 8 秒后、页面重新可见时各调一次 `api.autoCloudBackup()`；`maybeAutoBackup` 只在“开着、已绑定、距上次成功 ≥ 24 小时、距上次尝试 ≥ 30 分钟”时才真的传。失败原因写进 `lastError` 给设置页看；手动点“立即备份”的失败直接弹出来。
+- **解除绑定**（“在这台手机上解除绑定”）只清本机记录，可以勾上“同时删除云端的全部备份”。密钥还在手里的话，再输入一次就重新绑定，云端的备份都还在。
+- **云端备份要拾光套餐**（2026-12-16 加）：`bind.php` 和 `commit.php` 额外要 `X-Plan-Token` + 设备号 + 签名（复用 `relay.php` 的 `plan_check`，`backup_plan()` 负责取头），没有有效套餐回 403 `{code:"need-plan"}`；`list/download/delete` 只认备份密钥，到期也能拿回自己的数据。服务端把保险箱和那张卡记在 `backup_vaults.card_id`（续费换了卡就更新）。应用这一侧：`core/cloud.ts` 在 `bind`/`commit` 前调 `planProofHeaders`，没有套餐直接抛“云端备份需要拾光套餐”；`CloudPublic.planReady` 给界面用，没套餐时云端备份页只显示说明，没有生成密钥和恢复入口。
+- **服务端**（`relay-site/app/backup.php`，协议、目录、限制写在 `relay-site/README.md`）：密文放 `storage/backup/v/<编号>/<UTC 时间>-<随机>.php`，文件开头一行 `<?php exit; ?>`；每次提交后按保留份数（默认 10）和空间（每个密钥 200 MB、全站 2048 MB）删最旧的，最新的一份总是留着；没传完的分段在 `storage/backup/tmp/`，超过一天自动清。后台多了「云端备份」页签：看占用、删备份、调保留份数、暂停上传，看不到内容。
+- **默认地址与覆盖**：`shared/cloud.ts` 的 `CLOUD_SERVICE.apiBase`。本机联调时 `.env.local` 里写 `VITE_CLOUD_API_BASE=http://127.0.0.1:8199/api/backup` 再构建。走查里的云端步骤认的是“构建出来的脚本里有没有这个地址”（`scripts/fake-backup-server.mjs`），没有就跳过，不碰正式服务器。
+- **踩过的坑**：
+  - 服务端原来读 JSON 的 `text()` 只收字符串，数字会被丢掉，而 `commit.php` 的 `size`、`parts` 是数字——备份接口自己读请求体（`backup_body()` / `backup_field()`）。上传入口不能再走读 JSON 的那条（请求体是二进制），否则 400。
+  - 单元测试里几个想当然的假设都错过：备忘为空时改数据，指纹不变（空数组压缩前后一样）；十六进制的字符串压缩率太高，压不到 1 MiB 以上，分段解密那条路径根本没走到；“另一个密钥的保险箱”和“已有备份”要同时成立，数据得单独造。
+  - 假服务器一开始把 CORS 预检（OPTIONS）也算成一次上传。Playwright 的 `context.newPage()` 要 `await`；Windows 上动态 `import()` 一个绝对路径要先过 `pathToFileURL`。
+  - 假原生桥转发真请求时**请求头要一起转发**，不然 `X-Backup-Id` 到不了服务器；应用内走查专门断言了这一点。
+- **验收**（2026-12-16）：`check` 920 项全过。构建指向本机假服务时 `walkthrough` 226 项、`walkthrough:native` 172 项全过；按正式地址构建 212 项、166 项全过（云端那一步跳过），构建出来的脚本里只有 `api.ianit.top` 的四个地址、没有本机地址。站点在本地 PHP 8.3 沙箱上跑了 73 项检查：绑定、上传、去重、取回并导入，401/405/410/413/400/404，CORS 预检，`.php` 文件头，保留份数，暂停上传，后台两个新页签和原有四个页签，未登录 401/403；应用整条链路（生成密钥 → 上传 → 另开一个浏览器环境输入密钥取回 → 解除绑定 → 自动备份开关 → 查看密钥）通过，控制台无报错。线上（PHP 7.4）冒烟：预检、绑定、2 MiB 分段上传、提交、列表、取回且 SHA-256 一致、401、删除，全通过；12 个服务端文件过了 PHP 7.2 的语法检查。
+- **还没验证的**：真机和手机网络上的整条流程（只在桌面 Chrome 和假桥上跑过，安卓和 iOS 设备上都没试过）；几十 MB 的备份要传多久、手机上内存够不够；线上 PHP 7.4 只跑了公共接口的冒烟，后台「云端备份」页在线上没登录看过。线上数据库里留着一行冒烟测试建的空保险箱（密文已删），不影响使用。
+
+## 二十七、界面改版：说明收进问号、微信式对话、便签卡片（1.5.0 之前）
+
+按“少放字、仿 iOS”的方向把界面过了一遍。约定都写在第六节，这里记做法和验证。
+
+- **问号提示**（`web/src/components/Hint.tsx`）：按钮 `.hint-dot` + portal 到 body 的气泡 `.hint-bubble`（固定定位、自动翻转、`data-testid="hint" / "hint-bubble"`）。同时只开一个；点外面、滚动、Esc 都会关。Esc 用了会 `preventDefault()`（挂在 window 捕获阶段），弹层和便利贴看 `defaultPrevented`，安卓返回键（`App.tsx` 的 `onBack`）往 body 派发可取消的 Escape——所以**说明开在弹层里时，按返回/Esc 只收起说明，弹层不跟着关**。`Field` 的标签靠 `useId()` 连输入框，问号是按钮不能放进 label（见第五节）。
+- **对话页**（`AssistantPage.tsx` + `AssistantCards.tsx`）：消息按微信的样子排（`.chat-row/-me/-other`、`.bubble/-me/-other` 带尾巴、`.chat-avatar`、`.chat-time`、`.chat-system`、`.typing`）；用户右绿左白，助手连说几句只在第一句旁放头像。推荐和建议是 `.note-card` 便签（胶带、折角、`animate-note-in` 回弹）；待确认、识图是 `Card` + `animate-card-in`。回答下面只在“这一条用的方式和现在不一样”时标「本地规则 / 本机模型 / 真实模型」（`AnswerCard` 的 `current`）；没连上的原因照实显示，不收进问号。卡片都带 testid（第五节列了）。
+- **设置和各页**：`SettingsCard`/`ToggleRow`/`Field`/`SectionTitle` 的说明参数自动变成问号（`ToggleRow` 的 `hint` 后来改成可选——标题说明白的就不传）；状态行 `SystemStateRow` 加了 `hint`。去掉了各页副标题和数据/记账页标题下的小字、待确认弹层的“不限时间”小字、事件编辑器的同款、便签上的长说明等。空着的一天不再重复“让 AI 安排”的卡片（上面已有），只留两个手动添加按钮。便签上的按钮用 `variant="note"/"noteGhost"`（深色主题下 `text-ink` 在浅色便签上看不清）。
+- **推广图跟着重做**：截图取景的百分比按新界面重新量过（量法见第十九、二十四节）；手机框里的截图把“被上沿切掉的半行”和“压在浮着的导航栏后面的半行”藏掉（`readme-shots.mjs` 的 `hideCutRows` / `clearBehindNav` / `alignAboveNav`），框内再裁掉导航栏下面那一条（`promo-posters.mjs` 的 `phone()` 用 101.5% 的高度）。
+- **第二轮微调**（同日，用户看了截图之后）：便签从一种较深的黄换成三种浅色纸（浅黄/浅蓝/浅绿，`noteVariant` 按内容挑，见第六节）；问号再删一批（标题说明白的都不留，见第六节的新规则）。顺带修了两个改动引出的问题：账单卡片标题旁的小字太长，把 `flex-1` 的标题挤成一列竖排字（小字删掉，按钮自己说明）；`ToggleRow` 的 `hint` 改可选。
+- **验证**（2026-12-18，两轮改动各验了一遍，数字是最后一轮的）：`check` 952 项全过；`walkthrough` 221 项、`walkthrough:native` 180 项全过（界面改动期间前后跑了六轮）。浅色/深色、320 窄屏、弹层、应用内各状态的截图逐张看过。APK 重打并核对：1.5.0 双包（字节数见 `release/`），v1/v2/v3 签名有效，证书指纹和之前一致，DEX 和 12 个网页脚本里没有已移除的跨应用功能标记。README 截图（15 张 + hero）、推广图（11 张）全部重新生成；推广页（promo/index.html）里三处按百分比裁的取景也按新截图重新量过。推广图用看图的审阅过了四轮：前三轮分别 2 张、1 张不通过（手机框里的截图裁到半行字）和全过，第四轮（换浅色纸、减问号之后）11 张全过（低级备注：示例数据里同一项的时间在两张图里差半小时、支出金额一处带负号——都是截图里真实的样子）。**没有验证的**：新界面和动画在真机上的手感（低端机上的回弹动画、问号气泡在窄屏的翻转），走查只到无头 Chrome 为止。
+
+## 二十八、分辨率兼容、可拖动的记一笔、状态栏让位、对话主题（1.5.0 之前）
+
+用户在新证书的 1.5.0 包上反馈了四件事，一次改完：
+
+- **按钮文字折行**：窄屏（或系统字号调大）时小按钮折成两行（“去设置”“加载一下”），截图为证。根因是按钮能被挤窄；`Button` 基类加 `whitespace-nowrap`，`SystemStateRow` 的按钮再包一层 `shrink-0`。记账页空状态的话压在悬浮按钮下面，页面根节点加了 `pb-24`。
+- **记一笔改成可拖动的悬浮按钮**：见第六节“悬浮按钮要 portal 到 body”。位置存 localStorage；走查里拖一次、刷新核对位置还在、清掉键回右下角。
+- **页面顶到状态栏里**：edge-to-edge + 一部分机型的 WebView 里 `env()` 是 0。原生问真实高度、页面写变量，见第六节最后一条。走查（假桥）断言 `.app-shell` 的 padding-top ≥ 24px。
+- **对话主题**：四种样式（仿微信 / 经典 / QQ / 纯文字），设置里新增「对话主题」模块（AI 与对话分类第三项），存 `settings.assistant.chatTheme`，旧备份没这个字段时默认仿微信。实现和坑见第六节；QQ 的蓝色是新变量 `--color-chat-qq`（两套主题都有）。
+- **验证**（2026-12-18）：`check` 952 项全过；`walkthrough` 235 项（加了拖动、主题切换的断言）、`walkthrough:native` 181 项（加了状态栏让位的断言）全过。四种主题、设置预览和悬浮按钮拖动的前后都截图看过。没有真机：edge-to-edge 的让位只验到假桥，几台“其他分辨率”的手机上按钮是否还折行要装机确认。
+
+## 二十九、1.6.0：页头吸顶、状态栏让位、对话主题、可拖动的记一笔
+
+- **每页的页头吸顶**：`App.tsx` 的两个 `main` 都加了 `page-scroll`（flex 列里的滚动区，`overflow-y: auto`），`app-shell` 改成 `height: 100dvh; overflow: hidden`；每页把自己的头部包进 `.page-head`（`position: sticky; top: 0`，不透明的纸色底 + 一条发丝线，`padding-top: calc(var(--safe-top) + 10px)`）。要点：底色必须**完全不透明**（试过渐隐，滚上去的卡片会从页头下半截透出来）；负边距 `margin-inline: -1.25rem` 让页头铺满整宽（页面本身有 `px-5`）；底部导航是 flex 列里的吸底项，不再压内容，助手输入区的 sticky 偏移从 `--tabbar-h` 改成了 `bottom-2`；助手页的「滚到底」改成滚 `.page-scroll` 的 `scrollHeight`（`scrollIntoView(endRef)` 会让最后一张卡片被输入区盖住）。
+- **状态栏让位**：见第六节最后一条（原生 `SystemInfo.safeInsets` → `--safe-area-inset-*` → `.page-head` 的 padding）。走查（假桥）断言可见页头的 `padding-top ≥ 24px`。
+- **截图/走查工具跟着改**：`shotFull` 量 `main.page-scroll` 的 `scrollHeight`（文档本身不再变高）；`noOverflow` 同时量文档和滚动区的 `scrollWidth`；`promo-shots` 的 `cleanTop` 找滚动容器时会自然找到 `main`。
+- **对话主题**：见第六节（`chat-wechat/classic/qq/plain`）。注意纯文字主题的「我：/拾光：」前缀和尾巴共用 `.bubble::before`，要重置 `position/border/display`。
+- **记一笔悬浮按钮**：见第六节（portal 到 body）。
+- **README 新截图**：`chat-theme.png`（设置里的四种预览）、`chat-plain.png`（纯文字主题的对话，新开一页只问一句才拍得干净：聊天气泡是淡入的，切主题复用长对话会拍到半透明的空白）、`header-scroll.png`（今天页向下滚 520px，验证页头吸顶）。
+- **验证**（2026-12-18）：`check` 952 项全过；`walkthrough` 235 项、`walkthrough:native` 181 项全过。浅色/深色、滚到中间的今天/记账/数据/设置详情/助手页都截图看过。APK 1.6.0 双包（64 位 79,082,548 字节、32 位 55,267,840 字节），v1/v2/v3 签名有效，证书指纹 `329a717d…`（和 1.5.0 同一张），DEX 和网页脚本检查通过。**没有真机**：吸顶和状态栏让位只在无头 Chrome + 假桥里验过；不同系统的 WebView 里 sticky 的表现要装机确认。

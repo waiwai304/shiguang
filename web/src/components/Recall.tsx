@@ -7,7 +7,7 @@ import { addDays, fmtDateCN, relativeDateLabel, weekdayLabel } from "../shared";
 import { api } from "../api";
 import { useSearch, useTimeline } from "../hooks";
 import { DiaryEditor, useDiaryIndex, type Draft } from "./Diary";
-import { Card, Empty, toast, Toggle } from "./ui";
+import { Card, Empty, Hint, toast, Toggle } from "./ui";
 
 const KIND_LABEL: Record<SearchKind, string> = { event: "日程", transaction: "账目", review: "总结", diary: "日记" };
 const KINDS = Object.keys(KIND_LABEL) as SearchKind[];
@@ -100,9 +100,9 @@ export function RecallSection({ today }: { today: string }) {
 
   return (
     <section className="min-w-0 space-y-4" data-testid="recall">
-      <div>
+      <div className="flex items-center gap-1.5">
         <h2 className="font-display text-xl font-semibold">回忆</h2>
-        <p className="mt-1 text-[13px] text-ink-soft">搜一搜记下的事，或者翻翻某一天</p>
+        <Hint about="回忆" text="搜一搜记下的事，或者翻翻某一天。助手也能帮你找：对它说「找一下看牙的记录」「上次体检是什么时候」。" />
       </div>
 
       <div className="relative">
@@ -118,9 +118,9 @@ export function RecallSection({ today }: { today: string }) {
         />
       </div>
       <div className="flex items-center justify-between gap-3 rounded-[16px] border border-line bg-card px-4 py-3">
-        <div>
-          <div className="text-[14px] font-medium">也搜日记</div>
-          <div className="mt-0.5 text-[12px] leading-snug text-ink-faint">只在这台手机上找，不经过助手，也不发给任何模型</div>
+        <div className="flex items-center gap-1.5 text-[14px] font-medium">
+          也搜日记
+          <Hint text="只在这台手机上找，不经过助手，也不发给任何模型" />
         </div>
         <Toggle checked={withDiary} onChange={setWithDiary} label="也搜日记" />
       </div>
@@ -187,9 +187,7 @@ export function RecallSection({ today }: { today: string }) {
           )}
 
           {timeline.data?.score !== null && timeline.data?.score !== undefined && (
-            <p className="px-1 text-[13px] text-ink-soft">
-              这一天的总结：综合 {timeline.data.score} 分，全文在「每日回顾」里。
-            </p>
+            <p className="px-1 text-[13px] text-ink-soft">这一天综合 {timeline.data.score} 分，总结在「每日回顾」里。</p>
           )}
 
           {timeline.data?.yearsAgo.map((day) => (
@@ -206,8 +204,6 @@ export function RecallSection({ today }: { today: string }) {
           ))}
         </div>
       )}
-
-      <p className="px-1 text-[13px] leading-relaxed text-ink-soft">助手也能帮你找：对它说「找一下看牙的记录」「上次体检是什么时候」。日记不在这范围内。</p>
 
       {draft && <DiaryEditor draft={draft} groups={groups} close={() => setDraft(null)} />}
     </section>

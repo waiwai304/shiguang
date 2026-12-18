@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#fffbf5">
+  <title>拾光套餐 · 按月开通</title>
+  <style>
+    :root { --ink: #1b1b1d; --ink-2: #5c5a57; --paper: #fdfaf4; --card: #fff; --line: #e8e1d6; --accent: #c8553d; --accent-deep: #a8442f; }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--paper); color: var(--ink); font-family: "PingFang SC", "Microsoft YaHei", system-ui, sans-serif; line-height: 1.7; }
+    .wrap { max-width: 720px; margin: 0 auto; padding: 48px 22px 72px; }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; letter-spacing: .08em; }
+    .brand img { width: 34px; height: 34px; }
+    h1 { font-family: "Songti SC", "SimSun", serif; font-size: 34px; line-height: 1.3; margin: 36px 0 8px; }
+    .price { font-size: 44px; font-weight: 700; color: var(--accent); margin: 6px 0 2px; }
+    .price small { font-size: 16px; font-weight: 400; color: var(--ink-2); }
+    .lead { color: var(--ink-2); margin: 0 0 28px; }
+    .card { background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 22px 22px 18px; margin: 18px 0; box-shadow: 0 14px 30px -24px rgba(60, 40, 20, .35); }
+    .card h2 { font-size: 17px; margin: 0 0 10px; }
+    ul { margin: 0; padding-left: 1.2em; color: var(--ink-2); }
+    li { margin: 6px 0; }
+    .device { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 8px; }
+    code, .code { font-family: ui-monospace, Consolas, monospace; background: #f5efe6; border: 1px solid var(--line); border-radius: 10px; padding: 9px 12px; font-size: 14px; word-break: break-all; }
+    button, .button { font: inherit; border: 0; border-radius: 999px; padding: 9px 18px; background: var(--ink); color: #fff; cursor: pointer; }
+    .button { display: inline-block; background: var(--accent); color: #fff; text-decoration: none; padding: 12px 26px; font-weight: 600; }
+    .buy { margin: 14px 0 6px; }
+    .muted { color: var(--ink-2); font-size: 13.5px; }
+    .steps { counter-reset: step; list-style: none; padding: 0; }
+    .steps li { counter-increment: step; position: relative; padding-left: 40px; margin: 14px 0; color: var(--ink); }
+    .steps li::before { content: counter(step); position: absolute; left: 0; top: 2px; width: 26px; height: 26px; border-radius: 50%; background: var(--accent); color: #fff; display: grid; place-items: center; font-size: 14px; }
+    a { color: var(--accent-deep); }
+    footer { margin-top: 40px; color: #8b857c; font-size: 12.5px; }
+  </style>
+</head>
+<body>
+  <main class="wrap">
+    <div class="brand"><img src="/assets/robot.png" alt="">拾光 · 个人生活助手</div>
+    <h1>按月套餐</h1>
+    <p class="price">9.9 元 <small>/ 30 天</small></p>
+    <p class="lead">开通后直接用拾光配套的云端模型，不用自己申请 API Key，拾光本身也不用注册账号。从激活那天算起 30 天，到期不会自动扣费。</p>
+
+    <div class="card">
+      <h2>包含</h2>
+      <ul>
+        <li>云端对话、识图、每日建议、总结和语音听写</li>
+        <li>不用填 Key；卡密在激活时和这台手机绑定，换手机要另外开通</li>
+        <li>每张卡每天最多调用 200 次（按北京时间算，具体次数见开通后的设置页），用完后自动回到本机规则，第二天恢复</li>
+        <li>到期后自动回到本机规则或你自己填的接口，不会静默续费</li>
+      </ul>
+    </div>
+
+    <div class="card">
+      <h2>购买方式</h2>
+
+      <!-- 在线购买：发卡平台收钱并发卡密。下面的脚本里配了购买地址才显示这一段 -->
+      <div id="buy-online" hidden>
+        <ol class="steps">
+          <li>点下面的按钮，在 <b id="buy-platform"></b> 上登录并付款，<span id="buy-pay"></span>。</li>
+          <li>付款后，<b id="buy-platform-2"></b> <span id="buy-how"></span>。</li>
+          <li>回到拾光：<b>设置 → AI 接入 → 拾光套餐</b>，粘贴卡密，点「激活」。卡密从激活那一刻起 30 天有效。</li>
+        </ol>
+        <p class="buy"><a class="button" id="buy" target="_blank" rel="noopener noreferrer">去购买 · 9.9 元 / 30 天</a></p>
+        <p class="muted">支付和发卡在 <span id="buy-platform-3"></span> 上完成，需要先有它的账号。拾光不经手你的付款信息。到期不会自动续费，想接着用就再买一张。</p>
+      </div>
+
+      <!-- 人工发卡：还没有配购买地址时显示这一段 -->
+      <div id="buy-manual">
+        <ol class="steps">
+          <li>把下面的设备编号发给客服（QQ <b>2564039292</b> 或邮件 <a href="mailto:jingzhida25640@gmail.com">jingzhida25640@gmail.com</a>），说明要开一个月。</li>
+          <li>付款后拿到一串卡密。</li>
+          <li>回到拾光：<b>设置 → AI 接入 → 拾光套餐</b>，填入卡密，点「激活」。</li>
+        </ol>
+      </div>
+
+      <p class="muted" id="device-label">这台设备的编号：</p>
+      <div class="device">
+        <span class="code" id="device">正在读取…</span>
+        <button type="button" id="copy">复制</button>
+      </div>
+      <p class="muted" id="device-note">设备编号是这台手机上随机生成的，不包含手机号、机型等信息。卡密只在这一台设备上有效。目前只有安卓版能开通：应用会用这台手机系统密钥库里的私钥给每个请求签名，网页版做不到。</p>
+    </div>
+
+    <div class="card">
+      <h2>说明</h2>
+      <ul>
+        <li>付了款没收到卡密、想退款，或者卡密激活不了：联系客服（QQ <b>2564039292</b> 或邮件 <a href="mailto:jingzhida25640@gmail.com">jingzhida25640@gmail.com</a>）。</li>
+        <li>中途换手机：在旧手机的「拾光套餐」里点「移除」，再联系客服解绑后，到新手机上重新激活。</li>
+        <li>套餐只影响云端模型相关的功能；行程、账目、日记等数据始终只存在你的手机上。</li>
+        <li>使用时对话内容会经 api.ianit.top 转发给模型服务，用于生成回答；不用于统计或其它用途。</li>
+      </ul>
+    </div>
+
+    <footer>拾光 · 个人生活助手 · 数据保存在本机</footer>
+  </main>
+  <script>
+    (function () {
+      /* ── 购买入口 ───────────────────────────────────────────────────────────────────
+       * 卡密放在发卡平台上，买家在那里付款，平台自动发一张。在平台上建好方案、拿到购买地址后填在下面：
+       *   url       购买地址（平台上的方案页或下单页）。留空时页面显示人工发卡的办法。
+       *   platform  平台的名字。
+       *   pay       买家能怎么付款。
+       *   how       付款后卡密从哪里到手（跟着「付款后，<平台>」读下来的一句）。
+       * 跳到平台时不带这台设备的编号（链接上加了 noreferrer，平台也看不到来源页的地址）。 */
+      var BUY = { url: 'https://ifdian.net/a/ianiit/plan', platform: '爱发电', pay: '可以用微信支付或支付宝', how: '会在私信里发来一串卡密' };
+
+      var params = new URLSearchParams(location.search);
+      var device = params.get('device') || '';
+      var node = document.getElementById('device');
+      var online = Boolean(BUY.url);
+      node.textContent = device || '没有读到设备编号，请回到应用里重新点「去购买卡密」';
+      if (online) {
+        document.getElementById('buy-online').hidden = false;
+        document.getElementById('buy-manual').hidden = true;
+        document.getElementById('device-label').textContent = '这台设备的编号（需要客服帮忙时用得上）：';
+        var link = document.getElementById('buy');
+        link.href = BUY.url;
+        for (var id of ['buy-platform', 'buy-platform-2', 'buy-platform-3']) document.getElementById(id).textContent = BUY.platform;
+        document.getElementById('buy-pay').textContent = BUY.pay;
+        document.getElementById('buy-how').textContent = BUY.how;
+      }
+      document.getElementById('copy').addEventListener('click', function () {
+        if (!device) return;
+        if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(device);
+        else { var area = document.createElement('textarea'); area.value = device; document.body.appendChild(area); area.select(); document.execCommand('copy'); area.remove(); }
+        this.textContent = '已复制';
+      });
+    })();
+  </script>
+</body>
+</html>

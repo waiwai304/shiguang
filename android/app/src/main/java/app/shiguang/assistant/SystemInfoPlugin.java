@@ -4,6 +4,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.os.PowerManager;
 import android.provider.Settings;
+import android.view.WindowInsets;
 
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
@@ -26,6 +27,31 @@ public class SystemInfoPlugin extends Plugin {
     @PluginMethod
     public void power(PluginCall call) {
         call.resolve(new JSObject().put("ignoring", ignoringBatteryOptimizations()));
+    }
+
+    /**
+     * 状态栏和手势条的实际高度（像素）。应用是 edge-to-edge 的（页面画到状态栏底下），
+     * 网页里的 env(safe-area-inset-top) 在一部分机型的 WebView 上是 0，页面顶到状态栏里去了；
+     * 这里直接问系统要真实的高度，交给页面当作让位的依据。
+     */
+    @PluginMethod
+    public void safeInsets(PluginCall call) {
+        int top = 0;
+        int bottom = 0;
+        android.view.View decor = getActivity() != null ? getActivity().getWindow().getDecorView() : null;
+        if (decor != null && decor.getRootWindowInsets() != null) {
+            android.graphics.Insets system = decor.getRootWindowInsets().getInsets(WindowInsets.Type.systemBars());
+            if (system != null) {
+                top = system.top;
+                bottom = system.bottom;
+            }
+        }
+        call.resolve(new JSObject().put("top", pxToDp(top)).put("bottom", pxToDp(bottom)));
+    }
+
+    /** 页面按 CSS 像素排版，把物理像素换成密度无关像素 */
+    private double pxToDp(int px) {
+        return Math.round(px / getContext().getResources().getDisplayMetrics().density * 100.0) / 100.0;
     }
 
     /**

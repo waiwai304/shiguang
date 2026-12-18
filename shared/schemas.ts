@@ -104,6 +104,10 @@ export type ReminderSettings = z.output<typeof reminderSettingsSchema>;
 export const THEME_OPTIONS = ["light", "dark", "system"] as const;
 export type ThemeOption = (typeof THEME_OPTIONS)[number];
 
+/** AI 助手的消息样式，设置 → 对话主题里选 */
+export const chatThemeSchema = z.enum(["wechat", "classic", "qq", "plain"]);
+export type ChatTheme = z.infer<typeof chatThemeSchema>;
+
 export const appearanceSchema = z.object({
   /** light 白色主题；dark 黑色背景的深色主题；system 跟随系统 */
   theme: z.enum(THEME_OPTIONS).default("light"),
@@ -141,6 +145,11 @@ export const assistantSettingsSchema = z.object({
   voiceInput: z.enum(["auto", "offline", "system", "model"]).default("auto"),
   /** 语音对话用的听写模型。留空时按接口地址选：智谱是 glm-asr-2512，别处是 whisper-1 */
   asrModel: z.string().default(""),
+  /**
+   * AI 助手的消息样式：wechat 照微信（绿气泡带尾巴和头像，现在的默认）；
+   * classic 经典（改版前那种整块的圆角卡片）；qq 照 QQ（蓝气泡、圆头像）；plain 纯文字（没有气泡，像一份文字记录）
+   */
+  chatTheme: chatThemeSchema.default("wechat"),
 });
 export type AssistantSettings = z.output<typeof assistantSettingsSchema>;
 

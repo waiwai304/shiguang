@@ -1,9 +1,9 @@
 {
   "name": "life-assistant",
-  "version": "1.4.1",
+  "version": "1.6.0",
   "private": true,
   "type": "module",
-  "description": "拾光 · 个人生活助手：AI 对话助手、排程与提醒、记账、健康截图识图、每日总结。数据全部存在本机",
+  "description": "拾光 · 个人生活助手：AI 对话助手、排程与提醒、记账、健康截图识图、每日总结。数据默认只存在本机",
   "repository": {
     "type": "git",
     "url": "https://github.com/waiwai304/shiguang.git"
@@ -22,6 +22,8 @@
     "walkthrough:native": "node scripts/walkthrough-native.mjs",
     "icons": "node scripts/make-icons.mjs",
     "shots": "node scripts/readme-shots.mjs",
+    "promo:shots": "node scripts/promo-shots.mjs",
+    "promo:posters": "node scripts/promo-posters.mjs",
     "model": "node scripts/fetch-model.mjs",
     "android:sync": "npm run build && cap sync android",
     "apk": "node scripts/build-apk.mjs"
@@ -47,6 +49,7 @@
     "@capacitor/local-notifications": "^9.0.0",
     "@capacitor/share": "^9.0.2",
     "@tanstack/react-query": "^5.108.5",
+    "fflate": "^0.8.4",
     "lucide-react": "^1.88.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

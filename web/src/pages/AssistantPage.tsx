@@ -1,7 +1,7 @@
 // AI 助手：说几句话排一天、记一笔账、查这个月花了多少、问安排或身体数据；
 // 也可以直接点话筒用语音说（安卓应用里），或者上传手表截图识别数据、粘贴通知生成行程。
 // 要写入的内容一律先给出待确认的卡片。
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { VoiceConversation, type VoiceCaption } from "../components/VoiceConversation";
 import { cancelLocalModel } from "../local-model-native";
 import { DiaryPicker } from "../components/DiaryPicker";
@@ -13,21 +13,26 @@ import { compressImage, toSourceImage } from "../images";
 import { useBootstrap, useIngestNotification } from "../hooks";
 import { useVoiceTalk, voiceEnabled } from "../voice";
 import { fmtDateCN, todayLocal, type AiMode, type ExtractResponse, type InboxItem, type PlanDraft, type ProposedAction, type UploadRef, type VisionResult } from "../shared";
-import { toast, Button, Card, Note, Sheet, TextArea, TextInput, ThinkingDots, useConfirm } from "../components/ui";
+import { Hint, HintText, toast, Button, Sheet, TextArea, TextInput, useConfirm } from "../components/ui";
 import { ActionsCard, AnswerCard, NoticeCard, PlanCard, VisionCard } from "../components/AssistantCards";
 
 /** 别的页面跳过来时想让助手直接开始做的事 */
 export type AssistantRequest = { kind: "plan"; text?: string; date?: string } | { kind: "vision" } | { kind: "notice" };
 export type AssistantIntent = AssistantRequest & { nonce: number };
 
-interface UserMessage {
+/** 这条消息是什么时候说的。从本机接回来的旧对话没有记时间，就不显示 */
+interface Timed {
+  at?: number;
+}
+
+interface UserMessage extends Timed {
   kind: "user";
   id: number;
   text: string;
 }
 
 /** 助手的一次回应：先显示进展，最后变成一段回答 */
-interface TurnMessage {
+interface TurnMessage extends Timed {
   kind: "turn";
   id: number;
   status: string;
@@ -40,7 +45,7 @@ interface TurnMessage {
   state: "working" | "ready" | "discarded";
 }
 
-interface PlanMessage {
+interface PlanMessage extends Timed {
   kind: "plan";
   id: number;
   input: string;
@@ -51,7 +56,7 @@ interface PlanMessage {
   state: "ready" | "discarded";
 }
 
-interface ActionsMessage {
+interface ActionsMessage extends Timed {
   kind: "actions";
   id: number;
   actions: ProposedAction[];
@@ -62,7 +67,7 @@ interface ActionsMessage {
   saved?: { events: number; transactions: number; entries: number; timed: boolean };
 }
 
-interface VisionMessage {
+interface VisionMessage extends Timed {
   kind: "vision";
   id: number;
   state: "working" | "ready" | "discarded";
@@ -72,20 +77,56 @@ interface VisionMessage {
   degraded?: string;
 }
 
-interface NoticeMessage {
+interface NoticeMessage extends Timed {
   kind: "notice";
   id: number;
   item: InboxItem;
   mode?: AiMode;
 }
 
-interface ErrorMessage {
+interface ErrorMessage extends Timed {
   kind: "error";
   id: number;
   text: string;
 }
 
 type Message = UserMessage | TurnMessage | PlanMessage | ActionsMessage | VisionMessage | NoticeMessage | ErrorMessage;
+
+/** 助手说的那几种（回答、卡片）：它们连在一起时只在第一条旁边放头像 */
+const ASSISTANT_KINDS = new Set(["turn", "plan", "actions", "vision", "notice"]);
+
+/** 对话里居中显示的时间：今天是“14:05”，昨天带上“昨天”，更早的带上日期 */
+function chatTime(at: number): string {
+  const date = new Date(at);
+  const clock = `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+  const start = (value: Date) => new Date(value.getFullYear(), value.getMonth(), value.getDate()).getTime();
+  const days = Math.round((start(new Date()) - start(date)) / 86400000);
+  if (days === 0) return clock;
+  if (days === 1) return `昨天 ${clock}`;
+  const day = `${date.getMonth() + 1}月${date.getDate()}日`;
+  return date.getFullYear() === new Date().getFullYear() ? `${day} ${clock}` : `${date.getFullYear()}年${day} ${clock}`;
+}
+
+/** 两条消息隔多久才再标一次时间 */
+const TIME_GAP = 5 * 60 * 1000;
+
+function ChatAvatar({ me }: { me?: boolean }) {
+  return (
+    <div aria-hidden="true" className={`chat-avatar ${me ? "chat-avatar-me" : "chat-avatar-other"}`}>
+      {me ? "我" : <Sparkles className="size-5" strokeWidth={1.9} />}
+    </div>
+  );
+}
+
+/** 空状态下面的两个圆形入口，照聊天软件“加号”那一排的样子 */
+function Tool({ icon, label, name, onClick }: { icon: ReactNode; label: string; name: string; onClick: () => void }) {
+  return (
+    <button type="button" onClick={onClick} aria-label={name} className="flex flex-col items-center gap-1.5">
+      <span className="grid size-[54px] place-items-center rounded-[16px] border border-line bg-card text-ink-soft shadow-card transition active:scale-95 [&>svg]:size-6">{icon}</span>
+      <span className="text-[12px] text-ink-soft">{label}</span>
+    </button>
+  );
+}
 
 /** 还没编号的消息 */
 type WithoutId<T> = T extends { id: number } ? Omit<T, "id"> : never;
@@ -152,7 +193,7 @@ export function AssistantPage({ active, intent, onIntentHandled }: { active: boo
 
   const push = (draft: MessageDraft): number => {
     const id = seq.current++;
-    setMessages((prev) => [...prev, { ...draft, id } as Message]);
+    setMessages((prev) => [...prev, { ...draft, id, at: Date.now() } as Message]);
     return id;
   };
   const update = <T extends Message>(id: number, changes: Partial<T>) => setMessages((prev) => prev.map((m) => (m.id === id ? ({ ...m, ...changes } as Message) : m)));
@@ -238,14 +279,23 @@ export function AssistantPage({ active, intent, onIntentHandled }: { active: boo
     return lines;
   }, [messages, voiceStart]);
 
-  // 内容一有变化就跟着滚到底，进展、回答、卡片都是内容
+  // 内容一有变化就跟着滚到底，进展、回答、卡片都是内容。
+  // 页面现在在自己那一块里滚，输入区是吸在底上的（不占滚动高度），要滚到“真底”，否则最后一张卡片会被输入区压住
+  const scrollToEnd = (behavior: ScrollBehavior = "smooth") => {
+    const scroller = endRef.current?.closest(".page-scroll") as HTMLElement | null;
+    if (scroller) {
+      scroller.scrollTo({ top: scroller.scrollHeight, behavior });
+      return;
+    }
+    endRef.current?.scrollIntoView({ behavior, block: "end" });
+  };
   useEffect(() => {
-    if (voiceStart === null) endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+    if (voiceStart === null) scrollToEnd();
   }, [messages, busy, voiceStart]);
 
   // 这一页是藏着而不是卸掉的，重新显示时直接跳到最新的那条
   useEffect(() => {
-    if (active) endRef.current?.scrollIntoView({ block: "end" });
+    if (active) scrollToEnd("auto");
   }, [active]);
 
   /** 把一句话交给助手。它自己判断是排程、记账、查数据还是闲聊，过程中的进展实时显示。返回这一轮回答的文字 */
@@ -390,7 +440,7 @@ export function AssistantPage({ active, intent, onIntentHandled }: { active: boo
   /** 清掉这段对话和它的摘要。行程、账目这些数据不受影响；在“设置 → 助手记忆”里记下的事也留着 */
   const clearConversation = async () => {
     if (busy) return;
-    if (!(await confirm({ title: "清空这段对话？", message: "对话记录和它的摘要会从这台设备上删除，助手也就不再记得刚才聊过的内容。在“设置 → 助手记忆”里记下的事、行程和账目不受影响。", confirmText: "清空", danger: true }))) return;
+    if (!(await confirm({ title: "清空这段对话？", message: "对话记录和摘要会从这台设备上删除。行程、账目，以及“助手记忆”里记下的事不受影响。", confirmText: "清空", danger: true }))) return;
     try {
       await api.clearChat();
       setMessages([]);
@@ -402,12 +452,30 @@ export function AssistantPage({ active, intent, onIntentHandled }: { active: boo
     }
   };
 
+  const modeLabel = aiMode === "demo" ? "本机规则" : aiMode === "device" ? "本机模型" : modelName || "已连接";
+  /** 消息样式（设置 → 对话主题）：页面根节点带上 chat-* ，CSS 按这个换气泡的样子 */
+  const chatTheme = bootstrap.data?.settings.assistant.chatTheme ?? "wechat";
+  const modeHint =
+    aiMode === "demo"
+      ? "现在由本机的规则理解你的话，不联网。规则能排程、记账、查安排和身体数据；识图只给示例。想让它更灵活，在设置里接入模型。"
+      : aiMode === "device"
+        ? `用的是装在这台手机上的本机模型${modelName ? `（${modelName}）` : ""}，不联网。`
+        : "用的是你填的模型接口。每次回答之前，会先读一遍这台手机上的安排、身体数据和账目，只取和这句话有关的部分，连同这句话一起发给它；不填 Key 时这些都不会离开手机。";
+
+  /** 还显示着的那几条（丢掉的卡片不算），算时间和头像要用 */
+  const shown = messages.filter((m) => !("state" in m && m.state === "discarded"));
+
   return (
-    <div className="flex flex-1 flex-col gap-3">
-      <header className="flex items-center justify-between gap-3">
-        <div>
-          <h1 className="font-display text-[26px] font-semibold leading-tight">AI 助手</h1>
-          <p className="mt-0.5 text-[13px] text-ink-soft">{aiMode === "demo" ? "现在由本机的规则理解你的话" : aiMode === "device" ? `本机对话 · ${modelName}` : `已连接 ${modelName}`}</p>
+    <div className={`flex flex-1 flex-col gap-3 chat-${chatTheme}`}>
+      {/* 页头吸顶：标题和现在用的回答方式一直看得见；聊天的内容从页头下面滚过去 */}
+      <header className="page-head flex items-center justify-between gap-3">
+        <div className="flex min-w-0 items-center gap-2">
+          <h1 className="font-sans text-[26px] font-bold leading-tight tracking-tight">AI 助手</h1>
+          <span className="inline-flex min-w-0 items-center gap-1.5 rounded-full bg-paper-deep px-2.5 py-1 text-[12px] text-ink-soft">
+            <span className="size-1.5 shrink-0 rounded-full" style={{ background: aiMode === "live" ? "var(--color-good)" : "var(--color-warn)" }} />
+            <span className="truncate">{modeLabel}</span>
+            <Hint about="AI 助手现在怎么回答" text={modeHint} />
+          </span>
         </div>
         <div className="flex shrink-0 items-center gap-2">
           {messages.length > 0 && (
@@ -428,68 +496,76 @@ export function AssistantPage({ active, intent, onIntentHandled }: { active: boo
 
       {messages.length === 0 ? (
         restored ? (
-          <Card className="p-5">
-            <div className="font-display text-[21px] font-semibold leading-snug">
-              说说想做什么，
-              <br />
-              或者问我任何事。
+          <div>
+            <div className="chat-row chat-row-other animate-rise">
+              <ChatAvatar />
+              <div className="chat-body">
+                <div className="bubble bubble-other">
+                  想做什么，直接说。
+                  <br />
+                  排时间、记账、查安排都行。
+                </div>
+                <div className="mt-1.5 pl-1">
+                  <HintText
+                    className="text-[12px] text-ink-faint"
+                    label="每次回答前会先看什么"
+                    text="回答之前，我会先看一遍你在这台手机上的安排、没做完的事、身体数据和账目，建议照你自己的记录来给；要写入的内容会先给你确认。"
+                  />
+                </div>
+              </div>
             </div>
-            <p className="mt-2 text-[13px] leading-relaxed text-ink-soft">
-              排时间、记一笔账、查这个月花了多少、问今天的安排或昨晚睡了多久，直接说就行。每次回答之前，我会先看一遍你在这台手机上的安排、身体数据和账目，建议照你自己的记录来给；要写入的内容会先给你确认。
-            </p>
-            <div className="mt-4 flex flex-col gap-2">
-              {EXAMPLES.map((example) => (
-                <button key={example.text} onClick={() => void send(example.text)} className="flex items-center gap-2.5 rounded-[14px] border border-line bg-paper px-3.5 py-2.5 text-left transition active:bg-paper-deep">
-                  <span className="shrink-0 rounded-full bg-card px-2 py-0.5 text-[11px] font-medium text-accent">{example.tag}</span>
-                  <span className="text-[14px] leading-relaxed text-ink">{example.text}</span>
+            <div className="mt-5 grid grid-cols-2 gap-2.5">
+              {EXAMPLES.map((example, i) => (
+                <button
+                  key={example.text}
+                  onClick={() => void send(example.text)}
+                  style={{ animationDelay: `${60 + i * 55}ms` }}
+                  className="animate-card-in rounded-[16px] border border-line bg-card px-3.5 py-3 text-left shadow-card transition active:scale-[0.97]"
+                >
+                  <span className="text-[12px] font-medium text-accent">{example.tag}</span>
+                  <span className="mt-0.5 block text-[13.5px] leading-snug text-ink">{example.text}</span>
                 </button>
               ))}
             </div>
-            <div className="mt-4 grid grid-cols-2 gap-2">
-              {aiMode !== "device" && <Button variant="outline" className="px-3" onClick={() => fileRef.current?.click()}>
-                <Camera className="size-4" />
-                上传手表截图
-              </Button>}
-              <Button variant="outline" className="px-3" onClick={() => setNoticeOpen(true)}>
-                <ClipboardPaste className="size-4" />
-                粘贴一条通知
-              </Button>
+            <div className="mt-5 flex justify-center gap-9">
+              {aiMode !== "device" && <Tool icon={<Camera />} label="上传截图" name="上传手表截图" onClick={() => fileRef.current?.click()} />}
+              <Tool icon={<ClipboardPaste />} label="粘贴通知" name="粘贴一条通知" onClick={() => setNoticeOpen(true)} />
             </div>
-            {aiMode === "demo" && (
-              <div className="mt-4">
-                <Note tone="warn">
-                  本机规则可以排程、记账、查安排和身体数据，识图仅展示示例。在设置里可以安装安卓本机文字模型，或接入支持识图的云端模型。
-                </Note>
-              </div>
-            )}
-          </Card>
+          </div>
         ) : null
       ) : (
-        messages.map((m) => {
-          if ("state" in m && m.state === "discarded") return null;
-          switch (m.kind) {
-            case "user":
-              return (
-                <div key={m.id} className="flex justify-end">
-                  <div className="user-bubble max-w-[85%] animate-rise whitespace-pre-wrap break-words rounded-[22px] rounded-br-[7px] px-4 py-3 text-[14px] leading-relaxed text-ink">{m.text}</div>
-                </div>
+        <div className="flex flex-col gap-3.5">
+          {shown.map((m, index) => {
+            const previous = shown[index - 1];
+            const time = m.at && (!previous?.at || m.at - previous.at > TIME_GAP) ? chatTime(m.at) : "";
+            // 助手连着说几句时，只在第一句旁边放头像；空出来的位置留给气泡，和上一句对齐
+            const firstOfGroup = m.kind === "user" || !previous || !ASSISTANT_KINDS.has(previous.kind);
+            const row = m.kind === "user" ? "chat-row chat-row-me" : firstOfGroup ? "chat-row chat-row-other" : "chat-row chat-row-other pl-[47px]";
+            let content: ReactNode = null;
+            if (m.kind === "user") {
+              content = (
+                <>
+                  <div className="bubble bubble-me animate-rise">{m.text}</div>
+                  <ChatAvatar me />
+                </>
               );
-            case "turn":
-              if (m.state === "working") {
-                return (
-                  <Card key={m.id} className="flex items-center gap-3 px-4 py-4">
-                    <span className="grid size-9 shrink-0 place-items-center rounded-full bg-accent/10 text-accent">
-                      <Sparkles className="size-[18px]" />
+            } else if (m.kind === "turn") {
+              content =
+                m.state === "working" ? (
+                  <div className="bubble bubble-other animate-rise">
+                    <span className="typing" role="status" aria-label={m.status || "正在想"}>
+                      <i />
+                      <i />
+                      <i />
                     </span>
-                    <ThinkingDots label={m.status || "正在想"} />
-                  </Card>
+                    {m.status && <span className="typing-status">{m.status}</span>}
+                  </div>
+                ) : (
+                  <AnswerCard answer={m.answer} mode={m.mode} current={aiMode} degraded={m.degraded} reasoning={m.reasoning} context={m.context} />
                 );
-              }
-              return <AnswerCard key={m.id} answer={m.answer} mode={m.mode} degraded={m.degraded} reasoning={m.reasoning} context={m.context} />;
-            case "plan":
-              return (
+            } else if (m.kind === "plan") {
+              content = (
                 <PlanCard
-                  key={m.id}
                   plan={m.plan}
                   reasoning={m.reasoning}
                   mode={m.mode}
@@ -499,10 +575,9 @@ export function AssistantPage({ active, intent, onIntentHandled }: { active: boo
                   onDiscard={() => update<PlanMessage>(m.id, { state: "discarded" })}
                 />
               );
-            case "actions":
-              return (
+            } else if (m.kind === "actions") {
+              content = (
                 <ActionsCard
-                  key={m.id}
                   actions={m.actions}
                   mode={m.mode}
                   degraded={m.degraded}
@@ -513,10 +588,9 @@ export function AssistantPage({ active, intent, onIntentHandled }: { active: boo
                   }}
                 />
               );
-            case "vision":
-              return (
+            } else if (m.kind === "vision") {
+              content = (
                 <VisionCard
-                  key={m.id}
                   uploads={m.uploads}
                   result={m.result}
                   mode={m.mode}
@@ -528,16 +602,26 @@ export function AssistantPage({ active, intent, onIntentHandled }: { active: boo
                   }}
                 />
               );
-            case "notice":
-              return <NoticeCard key={m.id} item={m.item} mode={m.mode} />;
-            default:
-              return (
-                <Card key={m.id} className="px-4 py-3.5">
-                  <p className="text-[14px] leading-relaxed text-accent-deep">{m.text}</p>
-                </Card>
-              );
-          }
-        })
+            } else if (m.kind === "notice") {
+              content = <NoticeCard item={m.item} mode={m.mode} />;
+            } else {
+              // 出错：居中的一行小字
+              content = <div className="chat-system animate-rise">{m.text}</div>;
+            }
+            const body = m.kind === "user" || m.kind === "error" ? content : (
+              <>
+                {firstOfGroup && <ChatAvatar />}
+                <div className="chat-body">{content}</div>
+              </>
+            );
+            return (
+              <div key={m.id}>
+                {time && <div className="chat-time">{time}</div>}
+                <div className={row}>{body}</div>
+              </div>
+            );
+          })}
+        </div>
       )}
       <div ref={endRef} />
 
@@ -555,8 +639,8 @@ export function AssistantPage({ active, intent, onIntentHandled }: { active: boo
         }}
       />
 
-      {/* 聊天较长时，输入区仍留在底部导航上方。 */}
-      <div className="sticky bottom-[calc(var(--tabbar-h)+8px)] z-30 mt-auto pt-3">
+      {/* 聊天较长时输入区仍留在滚动区底部（主区域自己在滚，底部导航另占一行，不再用 tabbar 高度让位） */}
+      <div className="sticky bottom-2 z-30 mt-auto pt-3">
         <div className="mb-1.5 flex justify-start">
           <div className="glass-surface inline-flex max-w-full items-center rounded-full border">
             <button aria-label="参考日记" aria-pressed={!!scope} disabled={busy} onClick={() => setPicker(true)}
@@ -613,9 +697,9 @@ export function AssistantPage({ active, intent, onIntentHandled }: { active: boo
               onClick={() => void send(input, true)}
               disabled={!input.trim() || busy}
               aria-label="发送"
-              className="grid size-10 shrink-0 place-items-center rounded-full bg-accent text-white transition active:scale-95 disabled:opacity-35"
+              className="grid size-10 shrink-0 place-items-center rounded-full bg-chat-me text-chat-me-ink transition active:scale-95 disabled:opacity-35"
             >
-              <Send className="size-[18px]" />
+              <Send className="size-[19px]" strokeWidth={2.4} />
             </button>
           )}
         </div>
@@ -661,9 +745,6 @@ function NoticeSheet({ open, onClose, onResult }: { open: boolean; onClose: () =
         <Button variant="accent" block onClick={submit} loading={ingest.isPending} disabled={!text.trim()}>
           识别里面要做的事
         </Button>
-        <p className="text-[12px] leading-relaxed text-ink-faint">
-          把别处看到的通知文字复制过来贴在这里就行，认出的事项会进“待确认”。
-        </p>
       </div>
     </Sheet>
   );

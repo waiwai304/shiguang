@@ -7,7 +7,7 @@ import { api } from "../api";
 import { useBootstrap } from "../hooks";
 import { DiaryEditor, useDiaryIndex } from "./Diary";
 import { PendingItem } from "./InboxSheet";
-import { toast, Button, Note, Sheet } from "./ui";
+import { toast, Button, HintText, Note, Sheet } from "./ui";
 
 /** 挑事项时最多看多少字：收件箱的单条上限就是 2000 字 */
 const INBOX_LIMIT = 2000;
@@ -37,12 +37,12 @@ export function ShareSheet({ text, onClose }: { text: string; onClose: () => voi
   };
 
   const pending = item?.status === "pending" && item.extraction ? item : null;
-  // 接了云端模型时，挑事项要把这段文字发给它：先说清楚，由用户决定
+  // 接了云端模型时，挑事项要把这段文字发给它：先说清楚，由用户决定。没接云端时只在本机处理，收进问号里
   const footer = pending
-    ? "认出的事项留在「今天」页的待确认里，去过目才会进日程。"
+    ? <p className="text-[12px] leading-relaxed text-ink-faint">认出的事项留在「今天」页的待确认里，去过目才会进日程。</p>
     : aiMode === "live" && bootstrap.data
-      ? `挑出事项时，这段文字会发给你接入的模型（${bootstrap.data.settings.ai.baseUrl} 的 ${bootstrap.data.aiModel}）。存成日记和直接关掉都不会。`
-      : "这段文字只在这台手机上处理，关掉就丢掉。";
+      ? <p className="text-[12px] leading-relaxed text-ink-faint">挑出事项时，这段文字会发给你接入的模型（{bootstrap.data.settings.ai.baseUrl} 的 {bootstrap.data.aiModel}）。存成日记和直接关掉都不会。</p>
+      : <HintText className="text-[12px] text-ink-faint" label="只在这台手机上处理" text="这段文字只在这台手机上处理，关掉就丢掉。" />;
 
   return (
     <Sheet open onClose={onClose} title="分享到拾光">
@@ -67,7 +67,7 @@ export function ShareSheet({ text, onClose }: { text: string; onClose: () => voi
             存成日记
           </Button>
         )}
-        <p className="text-[12px] leading-relaxed text-ink-faint">{footer}</p>
+        {footer}
       </div>
 
       {draft && (

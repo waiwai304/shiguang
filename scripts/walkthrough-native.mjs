@@ -5,10 +5,11 @@
 // 前置：先 npm run build，再在另一个终端运行 npm run preview（端口 5180）。
 // 运行：npm run walkthrough:native      截图输出到 demo-shots/native/
 import { chromium } from "playwright-core";
-import { mkdir, rm } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { installFakeBridge } from "./fake-native-bridge.mjs";
+import { buildTargetsFakeBackup, startFakeBackupServer } from "./fake-backup-server.mjs";
 
 const BASE = process.env.APP_URL ?? "http://127.0.0.1:5180";
 const OUT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../demo-shots/native");
@@ -32,7 +33,9 @@ async function step(name, run) {
     await run();
   } catch (err) {
     failed += 1;
-    console.error(`  ✗ 抛出了异常：${err instanceof Error ? err.message.split("\n")[0] : String(err)}`);
+    // 带上 Playwright 调用记录的前几行：点不动的时候，里面写着是没显示、还在动，还是被别的元素挡住了
+    const reason = err instanceof Error ? err.message : String(err);
+    console.error(`  ✗ 抛出了异常：${reason.split("\n").slice(0, 12).map((line) => line.slice(0, 220)).join("\n    ")}`);
     const file = path.join(OUT, `fail-${String(stepNo).padStart(2, "0")}.png`);
     await page.screenshot({ path: file }).catch(() => {});
     const text = await page.locator("body").innerText().catch(() => "");
@@ -70,7 +73,8 @@ const settings = async (name) => {
   await tab("设置");
   await page.getByTestId("settings-index").getByRole("button", { name, exact: true }).click();
 };
-const assistant = () => page.getByRole("button", { name: "AI 助手" }).click();
+// 限定在底部导航里：助手页标题旁的问号写着「说明：AI 助手现在怎么回答」，不限定会撞名
+const assistant = () => page.locator('nav[aria-label="主导航"]').getByRole("button", { name: "AI 助手" }).click();
 const input = () => page.getByPlaceholder("想做什么、想问什么");
 const shown = () => page.locator("main:visible");
 const say = async (text) => {
@@ -78,6 +82,22 @@ const say = async (text) => {
   await input().press("Enter");
 };
 const bodyText = () => page.locator("body").innerText();
+/** 把一块里看得见的问号逐个点开，收齐里面的说明（点开后按 Esc 关掉）。说明不点开时不在页面文字里 */
+async function hintTexts(scope) {
+  const dots = scope.getByTestId("hint");
+  const out = [];
+  for (let i = 0; i < (await dots.count()); i++) {
+    const dot = dots.nth(i);
+    if (!(await dot.isVisible())) continue;
+    await dot.click();
+    const bubble = page.getByTestId("hint-bubble");
+    await bubble.waitFor();
+    out.push(await bubble.innerText());
+    await page.keyboard.press("Escape");
+    await bubble.waitFor({ state: "detached" });
+  }
+  return out.join("\n");
+}
 const voicePanel = () => page.getByRole("dialog", { name: "语音对话" });
 const voiceButton = (name) => voicePanel().getByRole("button", { name, exact: true });
 const endVoice = async () => {
@@ -112,6 +132,13 @@ await step("在应用里启动", async () => {
   await page.getByText("今天还是一张白纸").waitFor({ timeout: 15_000 });
   await page.waitForTimeout(800);
   check((await page.evaluate(() => window.Capacitor.getPlatform())) === "android", "页面认得出自己在安卓应用里");
+  // 应用是 edge-to-edge 的：问过原生之后，页面顶上要给状态栏留出空（真机上有的 WebView 里 env() 是 0）
+  // 吸顶页头自己留状态栏的空（页面变成长滚动区之后，让位在 .page-head 上）
+  const headTop = await page.evaluate(() => {
+    const head = [...document.querySelectorAll(".page-head")].find((el) => el.getBoundingClientRect().width > 0);
+    return head ? parseFloat(getComputedStyle(head).paddingTop) : 0;
+  });
+  check(headTop >= 24, `页头顶上留出了状态栏的空（${headTop}px）`, headTop);
   const list = await calls();
   const names = list.map((c) => `${c.pluginId}.${c.methodName}`);
   for (const name of ["LocalNotifications.createChannel", "LocalNotifications.checkPermissions", "LocalNotifications.requestPermissions"]) {
@@ -131,8 +158,9 @@ await step("在应用里启动", async () => {
 await step("排一件事 → 登记成系统提醒", async () => {
   await assistant();
   await say("提醒我后天上午 10 点去开会");
-  await page.getByText("计划草案", { exact: true }).waitFor({ timeout: 20_000 });
-  await page.getByText("计划草案", { exact: true }).locator("xpath=ancestor::div[contains(@class,'rounded-[20px]')][1]").getByRole("button", { name: /确认，加入 1 项/ }).click();
+  const plan = shown().getByTestId("plan-card").last();
+  await plan.waitFor({ timeout: 20_000 });
+  await plan.getByRole("button", { name: /确认，加入 1 项/ }).click();
   await page.getByText(/1 项已加入/).waitFor();
   // 数据变化后有半秒的防抖，再留出写入的时间
   await page.waitForTimeout(1500);
@@ -162,7 +190,8 @@ await step("提醒面板：系统通知已开启，测试提醒交给系统", as
   await page.getByRole("button", { name: "提醒设置" }).click();
   const dialog = page.getByRole("dialog", { name: "提醒" });
   await dialog.getByText("系统通知已开启").waitFor();
-  check((await dialog.innerText()).includes("提醒由手机系统通知栏发出"), "说明文字是应用内的说法");
+  // “提醒由手机系统通知栏发出”这句收在「到点提醒我」旁的问号里
+  check((await hintTexts(dialog)).includes("提醒由手机系统通知栏发出"), "说明文字是应用内的说法（在问号里）");
   await shot("02-native-reminder-sheet");
   const before = (await calls()).length;
   await dialog.getByRole("button", { name: "1 分钟后发一条测试提醒" }).click();
@@ -178,11 +207,11 @@ await step("提醒面板：系统通知已开启，测试提醒交给系统", as
 
 await step("设置里的系统权限入口", async () => {
   await settings("提醒");
-  await page.getByText("系统省电可能会推迟提醒").waitFor();
+  await page.getByText("省电可能推迟提醒").waitFor();
   await page.getByRole("button", { name: "去设置" }).first().click();
   await waitForCall("SystemInfo", "openBatterySettings");
   await backFromSystemSettings();
-  await page.getByText("电池优化已关闭，提醒不会被系统省电推迟").waitFor();
+  await page.getByText("电池优化已关闭", { exact: true }).waitFor();
   check(true, "电池优化：跳去系统设置，回来后状态跟着变");
   await shot("03-native-settings");
 });
@@ -194,7 +223,7 @@ await step("手动粘贴通知仍可识别为待确认事项", async () => {
   await page.getByRole("button", { name: "粘贴一条通知" }).first().click();
   const dialog = page.getByRole("dialog", { name: "粘贴一条通知" });
   await dialog.waitFor();
-  check((await dialog.innerText()).includes("把别处看到的通知文字复制过来贴在这里就行"), "说明如何手动粘贴通知");
+  check((await dialog.getByPlaceholder(/把通知正文贴到这里/).count()) === 1, "输入框的提示写了把通知正文贴在这里");
   await dialog.getByPlaceholder("把通知正文贴到这里，例如：明天下午 3 点在 3 楼会议室开项目周会").fill("【会议通知】周五下午 3 点在 3 楼会议室开项目周会，请准时参加。");
   await dialog.getByRole("button", { name: "识别里面要做的事" }).click();
   await tab("今天");
@@ -323,10 +352,11 @@ await step("助手：模型自己调工具（经原生通道）", async () => {
   const before = (await calls()).length;
   await assistant();
   await say("这个月哪类花得最多？另外记一笔地铁 12.5");
-  await page.getByText("待确认的账目", { exact: true }).waitFor({ timeout: 30_000 });
+  const card = shown().getByTestId("actions-card").last();
+  await card.waitFor({ timeout: 30_000 });
   await page.getByText(/这个月餐饮花得最多/).waitFor({ timeout: 30_000 });
-  const card = await page.getByText("待确认的账目", { exact: true }).locator("xpath=ancestor::div[contains(@class,'rounded-[20px]')][1]").innerText();
-  check(card.includes("地铁") && card.includes("12.50") && card.includes("交通"), "模型要记的账先进待确认", card);
+  const cardText = await card.innerText();
+  check(cardText.includes("待确认的账目") && cardText.includes("地铁") && cardText.includes("12.50") && cardText.includes("交通"), "模型要记的账先进待确认", cardText);
   const requests = (await calls()).slice(before).filter((c) => c.pluginId === "CapacitorHttp");
   check(requests.length === 3, "三轮对话", requests.length);
   const bodies = requests.map((c) => JSON.parse(c.options.data));
@@ -359,8 +389,8 @@ await step("助手：模型自己调工具（经原生通道）", async () => {
 await step("模型接口拒绝时退回本机规则", async () => {
   await setFlags({ httpStatus: 401, chatScript: [{ content: "正常" }] });
   await say("今天有什么安排");
-  await page.getByText("模型没连上，这一条是本地规则回答的").waitFor({ timeout: 30_000 });
-  check(true, "答案卡片如实说明是本地规则回答的");
+  await shown().getByText("模型没连上，这条是本机规则答的").last().waitFor({ timeout: 30_000 });
+  check(true, "答案气泡下如实说明是本机规则答的");
   await settings("AI 接入");
   await page.getByRole("button", { name: "测试连接" }).click();
   await page.getByText("没有连上").waitFor({ timeout: 20_000 });
@@ -389,9 +419,8 @@ await step("账单截图：读成一笔笔账，逐笔记进账本", async () =>
   });
   const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
   await page.locator('input[type="file"]').setInputFiles({ name: "bill.png", mimeType: "image/png", buffer: Buffer.from(png, "base64") });
-  const title = page.getByText("账单截图里读到的账目");
-  await title.waitFor({ timeout: 30_000 });
-  const card = title.locator("xpath=ancestor::div[contains(@class,'rounded-[20px]')][1]");
+  const card = shown().getByTestId("vision-card").last();
+  await card.getByText("账单截图里读到的账目").waitFor({ timeout: 30_000 });
   const text = await card.innerText();
   check(text.includes("缔美丝发艺") && text.includes("−30.00") && text.includes("新余市黄菊三津汤包") && text.includes("餐饮"), "商户、金额、分类都列出来了", text);
   check(text.includes("记进账本（2 笔）"), "确认之前不写账本", text);
@@ -460,7 +489,8 @@ await step("今天的建议：真实模型经原生通道排，确认后登记�
   await card.getByRole("button", { name: "看看安排" }).click();
   const sheet = page.getByRole("dialog", { name: "今天的建议" });
   await sheet.waitFor();
-  check((await sheet.innerText()).includes("确认后才会写入日程"), "过目的那一页写明确认后才写入");
+  const sheetText = await sheet.innerText();
+  check(sheetText.includes("今天的建议") && !sheetText.includes("这只是草案"), "过目的那一页也是便签，标题自己说明，没有问号");
   const scheduled = count(await calls(), "LocalNotifications", "schedule");
   await sheet.getByRole("button", { name: "确认，加入 1 项" }).click();
   await page.getByText(/已加入日程/).waitFor({ timeout: 20_000 });
@@ -499,9 +529,10 @@ await step("语音对话：点话筒说一句，听成文字、交给助手、�
   await settings("语音对话");
   const card = page.getByTestId("voice-settings");
   await card.scrollIntoViewIfNeeded();
-  const text = await card.innerText();
-  check(/不经过输入法/.test(text) && /麦克风/.test(text) && /不存盘/.test(text) && /说完了/.test(text) && /结束对话/.test(text), "设置里说明了语音对话怎么用、数据去哪", text.slice(0, 400));
-  check(/能读中文的语音引擎/.test(text), "读出语音引擎的状态", text.slice(0, 400));
+  // 怎么用、录音怎么处理这些说明都收在问号里：逐个点开一起看
+  const text = `${await card.innerText()}\n${await hintTexts(card)}`;
+  check(/不经过输入法/.test(text) && /麦克风/.test(text) && /不存盘/.test(text) && /说完了/.test(text) && /结束对话/.test(text), "设置里说明了语音对话怎么用、数据去哪（说明在问号里）", text.slice(0, 400));
+  check(/能读出中文回答/.test(text), "读出语音引擎的状态", text.slice(0, 400));
 
   // 试一下：录一小段 → 听成文字 → 读出来
   const before = count(await calls(), "Voice", "transcribe");
@@ -547,9 +578,10 @@ await step("语音对话：点话筒说一句，听成文字、交给助手、�
   await endVoice();
 
   // 说完的话落到了账本的待确认卡片上
-  const actions = page.getByText("待确认的账目", { exact: true });
+  const actions = shown().getByTestId("actions-card").last();
   await actions.waitFor({ timeout: 20_000 });
-  check((await actions.locator("xpath=ancestor::div[contains(@class,'rounded-[20px]')][1]").innerText()).includes("午饭"), "语音说的账成了待确认的一笔");
+  const actionsText = await actions.innerText();
+  check(actionsText.includes("待确认的账目") && actionsText.includes("午饭"), "语音说的账成了待确认的一笔", actionsText);
 
   // 连续对话：先点话筒打开全屏对话，打开“连续对话”，之后读完自动接着听
   await setFlags({
@@ -603,20 +635,24 @@ await step("语音对话：没填 Key 也能说，用安装包里带的离线识
   // 设置里：说得出三条路、这台手机有没有系统识别、离线引擎能不能加载
   const card = page.getByTestId("voice-settings");
   await card.scrollIntoViewIfNeeded();
-  const text = await card.innerText();
-  check(/内置的离线识别/.test(text) && /不用 Key/.test(text), "设置里说明了内置的离线识别，不用 Key", text.slice(0, 500));
+  const text = `${await card.innerText()}\n${await hintTexts(card)}`;
+  check(/离线识别：/.test(text) && /不用 Key、不联网/.test(text), "设置里说明了内置的离线识别，不用 Key、不联网（在问号里）", text.slice(0, 500));
   check(/没有系统自带的语音识别/.test(text), "这台手机没有系统识别时照实说", text.slice(0, 500));
   check((await card.locator("select").inputValue()) === "auto", "听写方式默认是自动");
-  const warms = count(await calls(), "Voice", "warmOffline");
-  await card.getByRole("button", { name: "加载一下" }).click();
-  await waitForCall("Voice", "warmOffline", warms);
+  // 前面的语音步骤已经把离线引擎加载好了，这里多半看不到“加载一下”；看得到就点一下
+  const warmButton = card.getByRole("button", { name: "加载一下" });
+  if (await warmButton.count()) {
+    const warms = count(await calls(), "Voice", "warmOffline");
+    await warmButton.click();
+    await waitForCall("Voice", "warmOffline", warms);
+  }
   await card.getByText(/已加载好/).waitFor({ timeout: 10_000 });
-  check(true, "可以提前把离线引擎加载好");
+  check((await warmButton.count()) === 0, "可以提前把离线引擎加载好；加载好了就不再显示“加载一下”");
   await shot("14-native-voice-offline-settings");
 
   // 助手页：没接模型也有话筒；点一下，原生层用离线引擎边录边认
   await assistant();
-  await page.getByText("现在由本机的规则理解你的话").waitFor({ timeout: 20_000 });
+  await shown().getByRole("heading", { name: "AI 助手" }).waitFor({ timeout: 20_000 });
   const mic = page.getByTestId("voice-mic");
   await mic.waitFor({ timeout: 10_000 });
   check(true, "没填 Key 时输入框旁边也有话筒");
@@ -642,9 +678,10 @@ await step("语音对话：没填 Key 也能说，用安装包里带的离线识
   check(await voiceButton("请稍候").isDisabled() && await voicePanel().getByTestId("voice-partial").isVisible(), "结束输入后保留字幕，等待结果时不能重复发送");
   await page.evaluate(() => window.__native.finishSpeech("manual", 2000));
   // 前一步还留着一张待确认的卡片，这里认最新的那一张
-  await page.getByText("待确认的账目", { exact: true }).last().waitFor({ timeout: 20_000 });
+  const pendingCard = shown().getByTestId("actions-card").last();
+  await pendingCard.waitFor({ timeout: 20_000 });
   check(count(await calls(), "Voice", "transcribe") === transcribes, "离线识别的文字直接交给助手，没有去调听写接口");
-  const pending = await page.getByText("待确认的账目", { exact: true }).last().locator("xpath=ancestor::div[contains(@class,'rounded-[20px]')][1]").innerText();
+  const pending = await pendingCard.innerText();
   check(/午饭/.test(pending) && /20/.test(pending), "说出来的“记一笔，午饭二十块”成了待确认的一笔", pending);
   await waitForCall("Voice", "speak", speaks);
   await page.evaluate(() => window.__native.speechDone("done"));
@@ -743,7 +780,8 @@ await step("语音对话：没填 Key 也能说，用安装包里带的离线识
   await page.getByRole("button", { name: "保存并测试连接" }).click();
   await page.getByText("连接正常").waitFor({ timeout: 20_000 });
   await assistant();
-  await page.getByText(/已连接/).waitFor({ timeout: 20_000 });
+  await page.getByRole("button", { name: "模型设置", exact: true }).waitFor({ timeout: 20_000 });
+  check(true, "接上模型后，助手页入口变成“模型设置”");
   const turns = count(await calls(), "Voice", "startRecording");
   const fallbacks = count(await calls(), "Voice", "transcribeOffline");
   const http = count(await calls(), "CapacitorHttp", "request");
@@ -795,7 +833,8 @@ await step("本机模型：取消、校验、安装、离线聊天和删除", as
   await card.getByText(/正在使用/).waitFor({ timeout: 8000 });
   check(!await shown().getByPlaceholder("例如智谱开放平台的 API Key").count(), "选用本机模型后隐藏云端凭据与探针");
   await assistant();
-  await page.getByText(/本机对话 · Qwen3/).waitFor({ timeout: 8000 });
+  // 标题旁的状态写着“本机模型”
+  await shown().getByText("本机模型", { exact: true }).first().waitFor({ timeout: 8000 });
   check(!await page.getByRole("button", { name: "上传截图" }).count(), "文字模型不提供识图");
   await setFlags({ recognizer: true, offline: true, heard: ["如何", "放松"] });
   const mic = page.getByRole("button", { name: "语音说一句话" });
@@ -897,7 +936,7 @@ await step("分享到拾光：应用开着的时候，别的应用又分享来�
   await sheet.waitFor({ timeout: 10_000 });
   let text = await sheet.innerText();
   check(text.includes("明天上午 10 点到社区医院复诊"), "分享来的文字先给用户看一眼", text);
-  check(text.includes("这段文字只在这台手机上处理，关掉就丢掉") && !text.includes("已加入"), "还没做任何事，也没有写进哪里", text);
+  check(text.includes("只在这台手机上处理") && !text.includes("已加入"), "还没做任何事，也没有写进哪里", text);
   check(count(await calls(), "ShareIn", "take") === takes && count(await calls(), "ShareIn", "addListener") === listens, "应用开着时靠监听收到，不去动启动时那一段");
   await shot("18-native-share");
   await sheet.getByRole("button", { name: "挑出事项和时间" }).click();
@@ -925,7 +964,7 @@ await step("分享到拾光：应用开着的时候，别的应用又分享来�
   await sheet.getByRole("button", { name: "挑出事项和时间" }).click();
   await sheet.getByText("这段文字里没认出带时间的事项").waitFor({ timeout: 20_000 });
   text = await sheet.innerText();
-  check(text.includes("这段文字只在这台手机上处理，关掉就丢掉"), "没认出事项的，什么都没留下", text);
+  check(text.includes("只在这台手机上处理"), "没认出事项的，什么都没留下", text);
   await sheet.getByRole("button", { name: "存成日记" }).click();
   const editor = page.getByRole("dialog", { name: "写日记" });
   await editor.getByRole("textbox", { name: "日记正文" }).waitFor();
@@ -996,6 +1035,120 @@ await step("分享到拾光：应用是被“分享”这个动作打开的", as
     check(errors.length === 0, "冷启动没有页面异常", errors.slice(0, 3));
   } finally {
     await cold.close();
+  }
+});
+
+// 云端备份那一步只在构建指向本机的假服务时才跑（.env.local 里写 VITE_CLOUD_API_BASE=http://127.0.0.1:8199/api/backup 再 build），同网页走查
+const cloudLocal = await buildTargetsFakeBackup(path.join(OUT, "../../dist/assets"), readdir, readFile);
+
+await step("拾光套餐：卡密激活，之后每个请求都带设备号和签名", async () => {
+  // 假桥里的套餐服务自己应答、自己验签（不联网）：看的是应用有没有真的带上设备号和签名
+  await page.evaluate(() => {
+    Object.assign(window.__native.flags, { planFake: true, planLimit: 200, planUsed: 0, plan429: false });
+    window.__native.flags.planCalls = [];
+  });
+  await settings("AI 接入");
+  await page.getByRole("textbox", { name: "卡密" }).fill("SG-WALKTHROUGH-0001");
+  await page.getByRole("button", { name: "激活", exact: true }).click();
+  await page.getByText("已开通，现在用的是套餐的接口").waitFor({ timeout: 15_000 });
+  check(true, "卡密激活成功");
+  // 前面的步骤把使用方式停在了“只用本机的规则”或“本机模型”；套餐不改用户明确选的方式，这里切回自动并保存
+  const mode = page.locator("select").filter({ has: page.locator("option[value='auto']") }).first();
+  await mode.selectOption("auto");
+  const save = page.getByRole("button", { name: "保存", exact: true }).first();
+  await save.waitFor({ timeout: 8000 });
+  await save.click();
+  await page.locator(".z-\\[90\\]").waitFor({ state: "detached", timeout: 10_000 }).catch(() => undefined);
+  check((await mode.inputValue()) === "auto", "使用方式切回自动并保存了", await mode.inputValue());
+
+  const activated = await page.evaluate(() => window.__native.flags.planActivate);
+  check(activated?.code === "SG-WALKTHROUGH-0001" && /^dev_/.test(String(activated?.deviceId ?? "")), "激活时带上卡密和设备编号", activated?.deviceId);
+  check(String(activated?.publicKey ?? "").length > 40, "激活时把设备公钥交给服务器", String(activated?.publicKey ?? "").slice(0, 24));
+  const usedCalls = await page.evaluate(() => window.__native.flags.planCalls.length);
+  check(usedCalls === 0, "激活本身不调模型");
+  await page.getByText(/今天已用 \d+ 次 \/ 200 次/).waitFor({ timeout: 10_000 });
+  check(true, "设置里显示今天用了多少、每天上限");
+  await shot("20-native-plan");
+
+  // 说一句话：请求要带上设备号和签名，服务器（假桥）验过才对
+  const httpBefore = count(await calls(), "CapacitorHttp", "request");
+  await assistant();
+  await page.getByPlaceholder("想做什么、想问什么").fill("今天有什么安排");
+  await page.getByPlaceholder("想做什么、想问什么").press("Enter");
+  await waitForCall("CapacitorHttp", "request", httpBefore);
+  await page.waitForTimeout(1500);
+  const planCalls = await page.evaluate(() => window.__native.flags.planCalls);
+  check(planCalls.length >= 1, "对话请求走到了套餐的接口", {
+    calls: planCalls.length,
+    urls: await page.evaluate(() => window.__native.calls.filter((c) => c.pluginId === "CapacitorHttp").slice(-3).map((c) => c.options?.url)),
+  });
+  const call = planCalls.at(-1);
+  check(/^Bearer tk_/.test(String(call?.auth ?? "")), "带的是套餐给的访问凭证", String(call?.auth ?? "").slice(0, 16));
+  check(/^dev_/.test(String(call?.device ?? "")), "带上了设备编号", call?.device);
+  check(call?.ok === true, "签名对得上发出去的内容（假桥用同一个公钥验过）", call?.signature?.slice(0, 16));
+  check(String(call?.nonce ?? "").length === 32, "每个请求一个随机数，防重放", call?.nonce);
+
+  // 今天的次数用完了：回到本机规则，并如实说出来
+  await page.evaluate(() => {
+    Object.assign(window.__native.flags, { plan429: true, planUsed: 200 });
+  });
+  const httpBefore429 = count(await calls(), "CapacitorHttp", "request");
+  await page.getByPlaceholder("想做什么、想问什么").fill("今天还有什么");
+  await page.getByPlaceholder("想做什么、想问什么").press("Enter");
+  await waitForCall("CapacitorHttp", "request", httpBefore429);
+  await page.waitForTimeout(1500);
+  // 接口的原话（“今天的 200 次已经用完了，北京时间 0 点恢复”）照实写在便签上
+  await shown().getByText(/已经用完了/).first().waitFor({ timeout: 20_000 });
+  check(true, "次数用完了，界面上如实说明");
+  await settings("AI 接入");
+  await page.getByText(/今天的次数用完了/).waitFor({ timeout: 10_000 });
+  check(true, "设置里也标出来了");
+  await page.evaluate(() => {
+    Object.assign(window.__native.flags, { planFake: false, plan429: false, planUsed: 0 });
+  });
+});
+
+await step("云端备份：应用里 JSON 请求走原生通道，密文由页面自己上传", async () => {
+  if (!cloudLocal) {
+    console.log("  （跳过：这次构建没有指向本机的备份服务，见 scripts/fake-backup-server.mjs 开头的说明）");
+    check(true, "跳过");
+    return;
+  }
+  const cloud = await startFakeBackupServer();
+  const storedAll = () => [...cloud.vaults.values()].flatMap((vault) => vault.objects);
+  try {
+    // 云端备份是套餐专享：前面那一步已经把套餐打开了（planFake 还要开着，绑定时要带套餐凭证）
+    await page.evaluate(() => Object.assign(window.__native.flags, { planFake: true, plan429: false, planUsed: 0 }));
+    const before = count(await calls(), "CapacitorHttp", "request");
+    await settings("云端备份");
+    await page.getByTestId("cloud-create").click();
+    await page.getByTestId("cloud-key").waitFor();
+    await page.getByTestId("cloud-confirm").click();
+    await page.getByText("已开启云端备份").waitFor({ timeout: 15_000 });
+    await waitForCall("CapacitorHttp", "request", before);
+    const bindCall = last(await calls(), "CapacitorHttp", "request");
+    check(/\/api\/backup\/bind\.php$/.test(bindCall.options.url), "绑定走原生通道，地址是 .php 入口", bindCall.options.url);
+    check(bindCall.options.headers["X-Backup-Id"]?.length === 43 && /^Bearer /.test(bindCall.options.headers.Authorization ?? ""), "编号和凭证放在请求头里", Object.keys(bindCall.options.headers));
+    check(/^tk_/.test(String(bindCall.options.headers["X-Plan-Token"] ?? "")), "绑定带着套餐凭证（X-Plan-Token）", String(bindCall.options.headers["X-Plan-Token"] ?? "").slice(0, 8));
+    check(String(bindCall.options.headers["X-Plan-Signature"] ?? "").length > 20, "绑定也带着这台手机的签名", Object.keys(bindCall.options.headers));
+
+    await page.getByTestId("cloud-backup").click();
+    await page.getByText(/已备份到云端 · [\d.]+ KB/).waitFor({ timeout: 60_000 });
+    const uploads = cloud.calls.filter((call) => call.path.endsWith("upload.php"));
+    check(uploads.length >= 1, "密文的分段上传到了假服务", uploads.length);
+    const commitCall = (await calls()).filter((c) => c.pluginId === "CapacitorHttp" && c.methodName === "request" && /commit\.php$/.test(c.options.url)).at(-1);
+    check(commitCall && JSON.parse(commitCall.options.data).device === "安卓", "提交走原生通道，带上了设备名", commitCall?.options?.data);
+    check(storedAll().length === 1 && storedAll()[0].device === "安卓", "服务端记下是从安卓设备传的", storedAll().map((item) => item.device));
+    await shot("19-native-cloud-backup");
+
+    await page.getByTestId("cloud-restore").click();
+    const sheet = page.getByRole("dialog", { name: "从云端恢复" });
+    await sheet.getByRole("radio").first().waitFor({ timeout: 15_000 });
+    check(/来自安卓/.test(await sheet.getByRole("radio").first().innerText()), "列表里是从这台安卓设备备份的");
+    await sheet.getByRole("button", { name: "关闭" }).click();
+    check(cloud.calls.some((call) => call.path.endsWith("list.php")), "列表请求经原生通道转到了 list.php");
+  } finally {
+    await cloud.close();
   }
 });
 

@@ -4,7 +4,7 @@ import { createPortal } from "react-dom";
 import { Check, RotateCcw, Settings2, Trash2 } from "lucide-react";
 import { categoryLabel, fmtDateCN, relativeDateLabel, todayLocal, type EventItem } from "../shared";
 import { useToggleEvent, useUpdateEvent } from "../hooks";
-import { toast } from "./ui";
+import { noteVariant, toast } from "./ui";
 
 /** 这件事原本记在哪一天；从更早的日子顺延过来的会写明 */
 function whenLabel(event: EventItem): string {
@@ -54,7 +54,7 @@ function NoteBody({ event, onClose, onOpenSettings }: { event: EventItem; onClos
   const linkClass = "inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[13px] font-medium transition active:scale-95 disabled:opacity-45";
 
   return (
-    <div className="sticky-note animate-note relative w-full max-w-[360px] px-5 pb-4 pt-6" data-testid="sticky-note">
+    <div className={`sticky-note animate-note relative w-full max-w-[360px] px-5 pb-4 pt-6 ${noteVariant(event.id)}`} data-testid="sticky-note">
       <div className="flex items-center justify-between gap-2 text-[12px]" style={{ color: "var(--color-note-soft)" }}>
         <span>
           {categoryLabel(event.category)} · {whenLabel(event)}
@@ -110,7 +110,8 @@ export function StickyNote({ event, onClose, onOpenSettings }: { event: EventIte
   useEffect(() => {
     if (!event) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      // 已经被问号的说明用掉的 Esc（只收起说明）不再关便利贴
+      if (e.key === "Escape" && !e.defaultPrevented) onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
