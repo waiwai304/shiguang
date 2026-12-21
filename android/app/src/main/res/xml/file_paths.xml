@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
-    <external-path name="my_images" path="." />
-    <cache-path name="my_cache_images" path="." />
+    <!-- 仅允许相机临时照片和主动导出的备份使用分享 URI。 -->
+    <external-files-path name="captures" path="Pictures/" />
+    <cache-path name="backups" path="exports/" />
 </paths>

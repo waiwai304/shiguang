@@ -17,6 +17,8 @@ import type {
 } from "./schemas";
 import type { Category, MemoryKind, HealthRecordInput } from "./schemas";
 import type { DiaryEntry } from "./diary";
+import type { Budget, RecurringBill } from "./budget";
+import type { Countdown } from "./countdown";
 import type { HabitLog } from "./habits";
 import type { PlanPublic } from "./plan";
 import type { CloudPublic } from "./cloud";
@@ -200,8 +202,32 @@ export type ProposedAction =
   | { type: "actions"; actions: ProposedAction[]; aiMode: AiMode; degraded?: string }
   /** 用户在对话里说“确认”：上一轮的待确认内容刚刚真正写进去了 */
   | { type: "cancelled" }
-  | { type: "confirmed"; events: number; transactions: number; entries: number; timed: boolean }
+  | { type: "confirmed"; events: number; transactions: number; entries: number; timed: boolean; /** 写进去的是哪几条：卡片上的“撤销”靠它 */ record?: CommitRecord }
   | { type: "error"; message: string };
+
+/** 确认之后真正写进去的东西。记下它们的编号，卡片上的“撤销”靠这个 */
+export interface CommitRecord {
+  eventIds: string[];
+  transactionIds: string[];
+  entryIds: string[];
+  habits: Array<{ title: string; date: string }>;
+}
+
+/** 每个月的支出预算和周期账单 */
+export interface BudgetState {
+  /** 0 表示没有设预算 */
+  monthlyCents: number;
+  bills: RecurringBill[];
+}
+
+/** 本机规则看出来的、今天值得留意的事。不读通知，只看这台手机上自己的记录 */
+export interface Notice {
+  id: string;
+  kind: "budget" | "habit" | "schedule" | "bill" | "countdown" | "posted";
+  text: string;
+  /** 点进去到哪里看 */
+  where: "ledger" | "habits" | "countdown" | "events";
+}
 
 // ───────────── 备份 ─────────────
 
@@ -226,10 +252,17 @@ export interface ExportBundle {
   chatSummary: string;
   /** 助手记下的关于用户的事：偏好、情况、目标、固定安排 */
   memories: MemoryItem[];
+  /** 1.10 起才有：月预算、周期账单、倒数日。更早的备份里没有这三项 */
+  budget?: Budget;
+  bills?: RecurringBill[];
+  countdowns?: Countdown[];
 }
 
 export const BACKUP_GROUPS = ["events", "records", "habits", "diary", "transactions", "inbox", "reviews", "chat", "memories", "settings"] as const;
 export type BackupGroup = (typeof BACKUP_GROUPS)[number];
+
+/** 分项备份里跟着分组一起走的几项：预算和周期账单跟着“账目”，倒数日跟着“日程” */
+export type BackupExtras = "budget" | "bills" | "countdowns";
 
 export interface SelectiveExportBundle {
   format: "shiguang-selective-backup";
@@ -237,7 +270,7 @@ export interface SelectiveExportBundle {
   exportedAt: string;
   appName: string;
   // 放在 sections 内，让旧版在尝试覆盖数据前拒绝读取这种格式。
-  sections: Partial<Pick<ExportBundle, Exclude<BackupGroup, "chat">> & {
+  sections: Partial<Pick<ExportBundle, Exclude<BackupGroup, "chat"> | BackupExtras> & {
     chat: { turns: ChatTurn[]; summary: string };
   }>;
 }

@@ -23,7 +23,7 @@
 - Node 24、TypeScript 7（`tsc --noEmit`，strict + noUnusedLocals）、Vite 8（root 是 `web/`，预览端口 5180）、React 19、Tailwind v4、TanStack Query v5、zod、Capacitor 9。
 - `core/` 业务逻辑（能脱离浏览器在 Node 里测）；`shared/` 类型、zod 校验、日期/健康工具；`web/` 界面；`android/` 安卓工程；`scripts/` 测试、走查、打包。
 - 页面所有读写都走 `LocalApi`（`core/api.ts` 里的 `createLocalApi(storePromise)`）。任何写入之后调 `dataChanged()`，它会派发 `document` 上的 `shiguang:data-changed`，React Query 统一失效重取。
-- 界面入口：`web/src/App.tsx`。底部四个标签：今天 / 记账 / 数据 / 设置，中间是 AI 助手按钮。“每日回顾”“周报”“回忆”都在“数据”页里的分段控件里（`HealthPage` 的 `section`）。
+- 界面入口：`web/src/App.tsx`。底部导航从左到右是四个带字的标签：拾光AI / 计划 / 记账 / 设置（`TABS`，`aria-label` 依次是 `拾光AI`、`计划`、`记账`、`设置`；1.9.1 起助手标签叫“拾光AI”，图标是 `BotMessageSquare`，见第三十三节）。**一打开就是拾光AI**（`tab` 初值 `"assistant"`），所以走查、截图脚本在新页面、`reload` 之后要先等助手页出来，再点「计划」。助手标签没选中时只着强调色、没有底色，选中了才有底色块。设置的分类页算一个“标签页”（`tab === "settings"`，`settingsModule` 是点进去的模块）。“身体数据 / 习惯打卡 / 日记 / 每日回顾 / 周报 / 回忆”是“计划”页里的二级页面（`PlanSection`，`App.tsx` 里 `section: PlanSection | null`；`HealthPage.tsx` 导出的 `PlanDetail` 负责渲染，左上角「返回计划」）：身体数据、每日回顾、周报、回忆从计划页右上角的「更多」菜单进，习惯打卡、日记从计划页上的两张卡进。切到别的标签，`section` 自动清空。安卓返回键（`App.tsx` 的 `onBack`）：弹层或说明 → 设置里的模块 → 计划的二级页面 → 别的标签回助手 → 在助手上再按退出应用。
 - 主题：颜色全部是 `web/src/index.css` 里的 CSS 变量（`@theme` 是浅色，`:root[data-theme="dark"]` 覆盖）。`web/src/theme.ts` 负责 `data-theme`、localStorage 镜像 `shiguang-theme`（`index.html` 里的内联脚本在样式加载前先上色，避免闪一下）、`meta theme-color`，以及 Capacitor 内置 `SystemBars.setStyle({style:"LIGHT"|"DARK"|"DEFAULT"})` 换系统栏图标颜色。设置项是 `appearance.theme: "light" | "dark" | "system"`。
 
 ## 三、0.4.0 的核心概念：不限时间的待办与便利贴
@@ -32,7 +32,7 @@
 
 - `EventItem.untimed: boolean`。为 `true` 时 `start`/`end` 是空字符串、`remindAt` 是 `null`、`remindBeforeMin` 存 0。
 - 没做完会“跨天”：**不是改日期**，而是读取时顺延。`core/events.ts` 的 `dayEvents(store, date)` 返回：当天有钟点的 + 当天不限时间的 + 更早日期里还没做完的不限时间的（排在有钟点的后面，先记的在前）。做完的只在完成那天还带着（看 `updatedAt`）。
-- 所有“今天有什么”的读取都应该走 `dayEvents`（今天页、助手问答、insight、review 都已改）；不要用 `listEvents(date,date)` 拼当天清单。
+- 所有“今天有什么”的读取都应该走 `dayEvents`（计划页、助手问答、insight、review 都已改）；不要用 `listEvents(date,date)` 拼当天清单。
 - 认识“多日之后”：`shared/dates.ts` 的 `DATE_WORD_RE` 和 `normalizeDateInput` 支持 三天后/两周后/一个月后/下周三/下下周X、今晚/明早 等。
 - 规则排程（`core/ai/demo-plan.ts`）：用户明确说“安排/排一下/规划/计划表”才自动补时间（`wantsArrangement`）；没说时间的放进 `PlanDraft.todos`，确认后建成不限时间的待办。真实模型的计划里 `todos` 是可选的；`coercePlanDraft` 会把“有标题但没有可用时间”的块救成待办。
 - `eventInputSchema` 的 refine：`untimed` 为真才允许空时间；`eventInputSchema`/`eventPatchSchema` 的时间字段都接受空字符串。
@@ -50,13 +50,14 @@
 ## 四、常用命令与验收标准
 
 ```bash
-npm run check               # tsc --noEmit + 回归测试（现在 952 项）
+npm run check               # tsc --noEmit + 回归测试（现在 1311 项）
 npm run build               # 构建 dist/
 npm run preview             # 另开终端，127.0.0.1:5180
-npm run walkthrough         # Chrome 无头走查（正式构建 235 项），截图 demo-shots/
-npm run walkthrough:native  # 假原生桥走查（正式构建 181 项），截图 demo-shots/native/
+npm run walkthrough         # Chrome 无头走查（正式构建 469 项），截图 demo-shots/
+npm run walkthrough:native  # 假原生桥走查（正式构建 196 项），截图 demo-shots/native/
 npm run apk                 # check → build → cap sync → 复制到构建目录 → gradlew assembleRelease → 核对 → 复制到 release/（64 位、32 位各一个）
 npm run icons               # 改了 assets/icon.png 后重新生成图标
+npm run backgrounds         # 重新画自带的八张背景图（web/src/assets/backgrounds/）；改了内置主题的底色或画图的脚本之后跑
 npm run model               # 下载离线识别的模型（不进仓库）。克隆下来之后、要打带离线识别的包之前跑一次
 npm run shots               # 重新生成 README 的截图（docs/images/），要先 build
 npm run promo:shots         # 重新生成推广页用的界面（promo/images/app/），要先 build、shots
@@ -70,7 +71,7 @@ npm run promo:posters       # 重新生成推广图和分享封面（promo/image
 ### 打包与核对 APK
 
 - 工具链的位置先看环境变量 `JAVA_HOME` / `ANDROID_HOME` / `SHIGUANG_BUILD`，再看项目根目录的 `build-local.json`（不进仓库，写法见 `docs/build.md`）。`npm run apk` 只在 Windows 上跑，国内镜像要在 `build-local.json` 里写 `"mirrors": true` 才走。
-- 签名：`android/keystore/` + `keystore.properties`，都不进仓库。**1.5.0 起发布用的是新证书**（指纹以 `32:9a:71:7d` 开头，2026-12-18 换的，原因见第十八节）；旧证书（指纹以 `ad02815a` 开头）留着只签 1.4.1 及更早的包。指纹都记在 `AGENTS.local.md`。这个目录要单独备份。
+- 签名：`android/keystore/` + `keystore.properties`，都不进仓库。**1.9.2 起发布用的是第三张证书**（指纹以 `07:62:6e:78` 开头，2026-12-20 换的）；第二张（`32:9a:71:7d`，1.5.0 到 1.9.1）和第一张（`ad02815a`，1.4.1 及更早）留着只重打旧版本。原因都见第十八节。指纹都记在 `AGENTS.local.md`。这个目录要单独备份。
 - 打完之后核对（`aapt2`、`apksigner` 在 Android SDK 的 `build-tools/<版本>/` 里）：
   1. `aapt2 dump badging release/shiguang-X.Y.Z.apk`：核对版本、`launchable-activity`、`native-code` 和权限。确认保留本地提醒权限，且没有 `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`、`SYSTEM_ALERT_WINDOW`、`FOREGROUND_SERVICE_MEDIA_PROJECTION` 或 `provides-component:'notification-listener'`。
   2. 用 `unzip -p <apk> assets/public/assets/<index-*.js> | sha256sum` 对照 `dist/assets/` 的同名脚本校验值。再搜索 APK 内的前端脚本，`NotificationWatch`、`FloatingBall`、`手机通知监听`、`屏幕助手` 都应是 0 次。
@@ -90,38 +91,58 @@ npm run promo:posters       # 重新生成推广图和分享封面（promo/image
 - 助手页一直挂在文档里（切走只是藏起来），找“当前页面”的元素用 `main:visible` 限定；隐藏的助手页会被 `getByRole` 默认排除，但 `getByText` 不会。
 - **别把常量/辅助函数用在声明之前**：走查脚本是顺序执行的脚本，`const` 有 TDZ，`Cannot access 'planCards' before initialization` 会让后面一串步骤连环失败。
 - 主题相关的断言要等过渡完（`background-color` 有 0.25s transition）：先 `waitForFunction(() => document.documentElement.dataset.theme === ...)`，再等计算样式真的换过来（`pickTheme` 里读 `.app-shell` 的底色等到为止）。只数着 400ms 等不够：页面忙的时候那一下过渡会晚一点才开始，底色还是旧的。
+- **外观页的走查**（1.8.0 起，`walkthrough.mjs` 里主题与背景那一段）：换主题用 `applyPreset(name, theme)` / `saveLook(theme, bg)`（等根节点的 `data-theme`、`data-bg` 和外壳底色都对上；没有改动时卡片上没有“保存”，它会跳过点击）；读颜色用 `lookState()`，背景层和页头用 `backdropPair()`、`headerMatchesBackdrop()`。单选按钮要限定在组里：`radioIn("主题", "纸白")`，主色、底色也是 radio，名字是色值。几个坑：
+  - **提示条会叠**。连着保存几次，「已保存」同时在页面上有好几条：`getByText("已保存").waitFor()` 出 strict mode 错误，它们还浮在页头下面、挡住主题网格的第一行。点之前先 `quietToasts()`，并用 `clickMid()` 把目标滚到屏幕中间再点。
+  - **量位置要等入场动画走完**。`.stagger > *` 是从下面 12 像素处淡进来的，刚切过去那一会儿页头往下错 12 像素。
+  - Chrome 把 `color-mix()` 的计算结果写成 `color(srgb … / 0.86)`，不是 `rgba(...)`。
+  - **选图的弹窗一次只开一个**。一个 `<input type="file">` 上前一个选图请求没关掉，再点也不会弹：测试里不选的那个要 `chooser.setFiles([])` 关掉。`page.waitForEvent("filechooser")` 要和点击放在同一个 `Promise.allSettled` 里（`pickFile`）：只等事件的话，点击卡住时看不出卡在哪。
+  - `zod` 的 `z.preprocess(fn, inner).default(x)`：default 只看外层输入是不是 undefined。要让预处理出来的 undefined 落到默认值，default 得写在内层。
 - “已删除”“已保存”这类提示比列表重绘早一拍：删除后的断言要等那一行 `waitFor({ state: "detached" })`，别在提示一出来就数个数（偶发 97/1）。
 - 示例数据里“昨天”已经有一篇总结；给“前一天”补写总结的走查要再往前翻一天。
 - 同一毫秒创建的两件不限时间待办按 `createdAt` 再按 id 排，顺序不保证；测试里比集合，别比数组顺序。
 - 按文字找标题要加 `{ exact: true }`：同一个词会出现在别处（提示条、气泡里的话、按钮上），不带 exact 会匹配进去，strict mode 报错。
 - **说明收在问号里，不点开就不在页面文字里**（见第六节）。要断言这些话，用两套走查里都有的 `hintTexts(scope)`：把一块里看得见的问号逐个点开、收齐说明、按 Esc 关掉。提示条、便签、弹层里的说明都可以这样取。
-- **找卡片用 testid，别再“找标题再往上找 `rounded-[20px]`”**（便签不是圆角 20，找不到）：计划草案 `plan-card`（确认后换成 `plan-done`，排的是哪一天 `plan-day`，待办那一组 `plan-todos`）、待确认的账目/日程/生活记录 `actions-card`、截图识别 `vision-card`、今天页的建议 `daily-plan`、语音设置 `voice-settings`、本机模型 `device-model`。
-- `getByRole("button", { name: "AI 助手" })` 会撞上助手页标题旁的问号（它的名字是「说明：AI 助手现在怎么回答」），在助手页上就是两个，出 strict mode 错误。底部导航那一个要写成 `page.locator('nav[aria-label="主导航"]').getByRole(...)`。
-- 助手页的回答下面只在“这一条用的方式和现在不一样”时才标「本地规则 / 本机模型 / 真实模型」，平时只有标题旁那一个状态；别去数回答下面有没有这个词。
+- **找卡片用 testid，别再“找标题再往上找 `rounded-[20px]`”**（便签不是圆角 20，找不到）：计划草案 `plan-card`（确认后换成 `plan-done`，排的是哪一天 `plan-day`，待办那一组 `plan-todos`）、待确认的账目/日程/生活记录 `actions-card`、截图识别 `vision-card`、计划页的建议 `daily-plan`、语音设置 `voice-settings`、本机模型 `device-model`。
+- 找拾光AI 页页头上的按钮要加 `exact: true`：模型设置的悬浮窗标题旁有个问号，名字是「说明：模型设置」，不加 exact 会和“模型设置”按钮撞名。走查里用 `head()`（看得见那一页的 `.page-head`）和 `modelSheet()`（`getByRole("dialog", { name: "模型设置" })`）。底部导航那一个要写成 `page.locator('nav[aria-label="主导航"]').getByRole(...)`。
+- 助手页的回答下面只在“这一条用的方式和现在不一样”时才标「本地规则 / 本机模型 / 真实模型」，平时只有页头左边那一个状态；别去数回答下面有没有这个词。
 - `<Field>` 的标签和输入框靠 `useId()` + `for` 连着，**问号是按钮，不能放进 label 里**（放进去 label 会连到按钮上，输入框就没有名字了）。输入框外面又包了一层 `div` 的（API Key、听写模型、日程的“提前提醒”），`Field` 给不到它 id，要在输入框上自己写 `aria-label`。
 - 走查出错时会打印 Playwright 调用记录的前 12 行（没显示、还在动、被别的元素挡住，里面都写着）。一步里换了页面的（「今天的建议」那一步），记得在 `finally` 里换回去，否则后面所有步骤都跑在临时那一页上。
 - 两套走查可以任意顺序跑：网页走查开头只清 `demo-shots/` 自己那一层，不动 `demo-shots/native/`（以前是整个目录删掉，后跑的那套会把先跑的截图清掉）。
 - 应用内走查验证设置页没有跨应用监听和悬浮窗入口，并确认手动粘贴通知仍可以生成待确认项。账单识图测试沿用用户主动选图的入口。
 - 每日建议要等原生桥初始化后再发模型请求。假桥走查等 `LocalNotifications.schedule`，避免请求先走浏览器而被跨域拦下。
+- **应用一打开先到助手**：新开页面、`reload`、`goto` 之后页面上是助手，不是数据。要先 `input().waitFor()`（占位符“想做什么、想问什么”），再 `tab("计划")` 并等「今日安排」或 `daily-plan` 出来，才能去找计划页上的东西；`walkthrough.mjs` 里封装成了 `reopenPlan()`。以前那句 `getByText("今天还是一张白纸").waitFor()` 当“页面出来了”用的地方都改掉了（空应用的计划页才有这句话，而首页是助手）。
+- **“计划”页的走查用 `planSection(name)` / `planHome()`**（`walkthrough.mjs`、`walkthrough-native.mjs`；`readme-shots.mjs` / `promo-shots.mjs` 是 `planSection(page, name)`）：先点底部「计划」，页面上有「返回计划」就先退回计划页本身，再进那一块。`planSection` 认六个名字：身体数据、每日回顾、周报、回忆是点右上角的「更多」（`aria-label="更多"`）再点菜单 `plan-menu` 里那一行；习惯打卡、日记是点计划页上的卡（`today-habits`、`plan-diary` 的标题那一行）。上一步停在哪个二级页面都能一步到位；`walkthrough.mjs` / `walkthrough-native.mjs` 的 `planHome` 还会把翻走的日期点「回到今天」拨回来（打卡卡和日记卡只在今天那一天有，日记卡在未来的日子里不出）。**别用 `tab("计划")` 从二级页面退回**：标签本来就是「计划」，点了没反应，还停在二级页面里。
+- **底部导航按无障碍名字找**：`nav[aria-label="主导航"]` 里 4 个按钮，顺序是 拾光AI / 计划 / 记账 / 设置（名字和可见字样一致）。别用 `getByText("设置")` 找导航。
+- 计划页上留着的老名字：`today-habits`（打卡卡）、`today-inbox`（待确认那一行）的 testid 没改。1.7.0 的 `data-hub`、`data-today`、`today-strip`、`today-review` 随“数据”首页和状态条一起删了（走查里查它们 `count() === 0`）。还在用的：`day-schedule`（安排卡）、`plan-menu`（右上角菜单的列表）、`plan-diary`（日记卡）、`body-data`（身体数据页）、`ledger-totals`。计划页 `main:visible` 的文字里“今日安排”后面紧跟“N 项”（走查用 `/今日安排\s*(\d+)\s*项/` 读完成度），改这里要先改断言。
+- **跟钟点走的断言别写死**：计划页的“接下来 · 提前 N 分钟提醒”只在还有没做完、也没过时的安排时出现，晚上示例数据全做完了就没有——按“还剩几件没勾”决定查不查。示例行程里有一件叫“整理项目周报”：在计划页上判断“有没有周报这一块”别拿“周报”两个字当依据。
+- **记账页分「明细 / 分析」两段**（`Segmented`，`aria-label="记账页的内容"`）：停在「分析」上，下一步就找不到流水，查完切回「明细」。
 
 ## 六、界面风格与文案
 
-- 浅色主题：白底（`#f6f6f7` 页面、`#ffffff` 卡片）、朱砂色强调 `#c8553d`；深色：黑底（`#0e0e10`）、强调 `#e3694e`。标题用宋体（`font-display`），数字用衬线（`font-num`），便利贴用楷体（`font-hand`）。
-- **不要写死颜色**（`#xxxxxx`、`bg-[#...]`），用主题变量：`bg-paper/card/paper-deep`、`text-ink/ink-soft/ink-faint`、`text-accent`、`text-good`、`text-warn-ink`、`bg-warn-soft` 等。新颜色先加进 `index.css` 的两套变量。
+- 默认主题（纸白）：白底（`#f6f6f7` 页面、`#ffffff` 卡片）、朱砂色强调 `#c8553d`；深色：黑底（`#0e0e10`）、强调 `#e3694e`。1.8.0 起另有七套浅色主题（奶杏、薄荷、晴空、樱粉、薰衣草、海盐、抹茶）、自定义主题和背景图，见第三十一节。标题用宋体（`font-display`），数字用衬线（`font-num`），便利贴用楷体（`font-hand`）。
+- **不要写死颜色**（`#xxxxxx`、`bg-[#...]`），用主题变量：`bg-paper/card/paper-deep`、`text-ink/ink-soft/ink-faint`、`text-accent`、`text-good`、`text-warn-ink`、`bg-warn-soft` 等。新颜色先加进 `index.css` 的变量里（随主题变的那十几个在 `shared/themes.ts`，其余的浅色深色各一份）。压在主色上的字用 `text-accent-ink`（深一档的主色用 `text-accent-deep-ink`），不要写 `text-white`：自定义主题的主色可能是浅的。
 - 文案：中文、平和、具体，避免“赋能”“智能体”这类词；错误信息说清怎么解决。涉及“概数”不猜（“三十多块”不写成 30）。
 - **页面上少放字**（1.5.0 之前改的）：一个功能是干什么的、怎么用，不写在页面上，收进标题旁的问号 `<Hint text="…" about="标题" />`（`web/src/components/Hint.tsx`，从 `ui.tsx` 导出），点一下才显示。页面上只留标题、当前的状态、和要用户马上做决定有关的话。几处自动变成问号：`SettingsCard` 的 `description`、`ToggleRow` 的 `hint`、`Field` 的 `hint`、`SectionTitle` 的 `hint`；要“几个字 + 问号”用 `<HintText label="会发给模型什么" text="…" />`。
   - **标题已经把功能说明白的，不加问号**（“今天的建议”“待确认的账目”“计划草案”“记住对话里说的话”“到点提醒我”这类；按钮和界面本身已经把流程说清了）。加问号的条件：怎么用不显然、有后果（会丢数据、要重填 Key）、或者涉及隐私（发了什么、存在哪）。1.5.0 之前那轮先收了一版，用户嫌问号太多又删了一批——新加界面时先问“标题自己说明白了吗”。
   - **照常显示、不收进问号的**：状态和原因（次数用完了、模型没连上的原话、上次备份失败）、危险操作前的说明（覆盖导入、解除绑定、清空）、空状态下的一句话。`Field` 的 `note` 就是给这种话用的（比如“接口地址已修改，保存时会清除原来的 Key”）。
   - 每页的副标题、每个区块自己的小标题尽量去掉；分组的名字（“我的偏好”“每天的目标”）可以留。
   - 问号是个按钮，**不能放进 `<label>` 里**（见第五节）。卡片标题旁的小字别太长——标题是 `flex-1`（`flex-basis: 0`），旁边放长句子会把标题挤成一列竖排字（账单卡片出过一次）。
-- **对话页照聊天软件**：用户的话在右边绿色气泡（`.bubble.bubble-me`，`--color-chat-me` / `--color-chat-me-ink`），助手在左边白色气泡带尾巴和头像（`.bubble.bubble-other`、`.chat-avatar`），隔了 5 分钟以上插一条时间（`.chat-time`），助手连着说的几句只在第一句旁放头像。助手页的标题和气泡用无衬线（`font-sans`），别的页标题仍是宋体。回答下面一行是“参考了本机记录”和“思考过程”。
-- **推荐和建议写在便签上**：`PlanCard` 和今天页的“今天的建议”用 `.note-card`，事件备注弹层用 `.sticky-note`（顶上一截胶带、右下角折起，入场是 `animate-note-in` 的回弹）。便签有三种浅色纸：浅黄（默认）、浅蓝（`.note-blue`）、浅绿（`.note-green`），`ui.tsx` 的 `noteVariant(seed)` 按内容挑一种，同一张便签每次都是同一种；三种在浅色和深色主题下都是浅色纸（深色主题下像贴在深色桌面上），`.note-blue`/`.note-green` 覆盖的是 `--color-note` 那组变量，里面文字用的 `text-note-ink/-soft`、`divide-note-line/70` 会跟着换。会弹出来的卡片（待确认的账目、截图识别、示例）用 `Card` + `animate-card-in`。便签上的字用便签自己的颜色，别用 `text-ink`。
+- **对话页照聊天软件**：用户的话在右边绿色气泡（`.bubble.bubble-me`，`--color-chat-me` / `--color-chat-me-ink`），助手在左边白色气泡带尾巴和头像（`.bubble.bubble-other`、`.chat-avatar`），隔了 5 分钟以上插一条时间（`.chat-time`），助手连着说的几句只在第一句旁放头像。助手页 1.9.1 起没有大标题（页头是状态和两个入口），气泡用无衬线（`font-sans`），别的页标题仍是宋体。回答下面一行是“参考了本机记录”和“思考过程”。
+- **推荐和建议写在便签上**：`PlanCard` 和计划页的“今天的建议”用 `.note-card`，事件备注弹层用 `.sticky-note`（顶上一截胶带、右下角折起，入场是 `animate-note-in` 的回弹）。便签有三种浅色纸：浅黄（默认）、浅蓝（`.note-blue`）、浅绿（`.note-green`），`ui.tsx` 的 `noteVariant(seed)` 按内容挑一种，同一张便签每次都是同一种；三种在浅色和深色主题下都是浅色纸（深色主题下像贴在深色桌面上），`.note-blue`/`.note-green` 覆盖的是 `--color-note` 那组变量，里面文字用的 `text-note-ink/-soft`、`divide-note-line/70` 会跟着换。会弹出来的卡片（待确认的账目、截图识别、示例）用 `Card` + `animate-card-in`。便签上的字用便签自己的颜色，别用 `text-ink`。
 - **对话主题可以换**（设置 → 对话主题，`settings.assistant.chatTheme`）：页面根节点带 `chat-wechat`（默认，上面的微信样式）/ `chat-classic`（整块圆角卡片，无头像无尾巴）/ `chat-qq`（`--color-chat-qq` 蓝气泡、圆头像）/ `chat-plain`（无气泡，说话的人用行内前缀“我：”“拾光：”写在句前）。主题的 CSS 盖在微信样式后面；**纯文字的说话人前缀用的也是 `.bubble::before`（尾巴那个伪元素）**，要把尾巴的 `position/border` 一起重置回来， blanket 的 `display:none` 会把前缀一起藏掉。卡片和便签不受主题影响。
 - **悬浮按钮要 portal 到 body**：`.stagger` 子元素的入场动画让 Chromium 把里面的 `position: fixed` 退化成按页面定位（记账页“记一笔”出过：拖出来的位置对不上屏幕）。`LedgerPage` 的记一笔按钮用 `createPortal(…, document.body)`；拖动用 pointer 事件 + `touch-none`，挪过 6px 才算拖（松手后的 click 用 ref 拦下），位置存 `localStorage`（键 `shiguang-ledger-fab`）。
 - 小按钮不换行：`Button` 基类带 `whitespace-nowrap`（窄屏、大字号的机器上“去设置”“加载一下”这类按钮以前会折成两行）。页面内容要给悬浮按钮让位：记账页根节点 `pb-24`。
 - **状态栏和手势条的高度问原生**：应用是 edge-to-edge 的（`MainActivity` 里 `EdgeToEdge.enable`），`env(safe-area-inset-top)` 在一部分机型的 WebView 上是 0，页面顶到状态栏里去了。`SystemInfoPlugin.safeInsets()` 返回真实的上/下高度（dp），`native.ts` 的 `watchSafeInsets()` 在启动和窗口尺寸变化时写进 `--safe-area-inset-*`；CSS 里 `--safe-top/-bottom` 取 `max(原生值, env())`，网页版不受影响。假桥里 `SystemInfo.safeInsets` 桩返回 24/12。
 - 开关照 iOS（`Toggle`：`bg-switch` / `bg-switch-off`）。示例卡片、状态行、按钮都用大的圆角。
 - 问号的说明开在弹层里时，Esc 和安卓返回键先收起说明，弹层不跟着关：`Hint` 在 `window` 的捕获阶段把 Esc `preventDefault()`，`Sheet` 和便利贴看 `defaultPrevented`；应用的返回键（`App.tsx` 的 `onBack`）往 `document.body` 派发一个可取消的 Escape，有说明开着就先收起它。
+- **每一页只留一个主角**（1.7.0 按苹果的 HIG 重排之后定的，依据和做法见第三十节；1.9.0 把“今天”和“数据”合成“计划”、助手做首页，见第三十二节）：
+  - 一页里最要紧的那一块放最上面、给它最大的字；其余按重要性往下排。助手页主角是对话，计划页主角是这一天的安排（`ScheduleCard`，testid `day-schedule`），记账页是当月支出（`ledger-totals`）。
+  - 一页只有**一个实心的主按钮**，别的入口用描边或整行可点的行。以前“今天”页往下滚会连着遇到三个实心按钮（空状态的“让 AI 安排”、建议卡的“看看安排”、没写总结时的“写总结”），现在只有当前最该做的那一个是实心的（空着的一天是“让 AI 安排”，有安排时是建议卡的“看看安排”），“写总结”不在计划页上（在「更多」→「每日回顾」里）。
+  - 同一件事在一页里只出现一次（“接下来”原来单独一张卡、安排里再列一次）。
+  - 次要的分析、统计不挡在主要内容前面：记账页的分析收进「分析」那一段，要主动切过去才看。
+  - 标签栏只放并列的几块内容，从左到右是首页、常用的两块、设置，不超过 5 个；1.9.0 起设置占一个标签（用户要求“设置一个导航”），1.7.0 时它是不占标签位的圆形图标。
+  - 一级页面给“概览 + 入口”，细节放二级页面（计划页：页面上是安排、建议、打卡、日记；身体数据、每日回顾、周报、回忆收在右上角的菜单里，点进去才是每一块；设置首页是三个类别的列表）。入口那一行写着它现在的状态（今天记了几项身体数据、总结写没写、本周完成了多少）。
+  - 没有数据的东西不摆占位：计划页上没有待确认的通知就不出那一行，翻到未来的日子不出打卡卡和日记卡；身体数据没记时页面上什么都不出，只有菜单里那一行写着“今天还没有数据”。**例外是打卡卡和日记卡**：没有习惯、还没写日记时也留着（各带一句状态和一个入口），不然第一次用的人找不到去哪里添加。
 
 ## 七、数据与识别的约定（既有）
 
@@ -172,7 +193,7 @@ npm run promo:posters       # 重新生成推广图和分享封面（promo/image
 **界面上对应的三块**：
 
 - `web/src/components/AssistantCards.tsx` 的 `PlanCard`：新增 `title / source / onConfirmed`；`noteTaste(keep)` 在确认（保留哪些）、重新生成、不要了（全部记为没保留）时调用 `api.recordPlanFeedback`，记不下来不影响用户；带 `eventId` 的块标“之前留下的”。确认后的说明里带“其中 N 项是之前留下的，已经给它定上今天的时间”。
-- `web/src/pages/TodayPage.tsx` 的 `DailyPlanCard`：只在今天、且 `settings.assistant.dailyPlan` 开着时显示；卡片 `testId="daily-plan"`（`Card` 组件现在接受 `testId` 并转成 `data-testid`，不要直接把 `data-testid` 写在 `Card` 上——它不会转发）；“看看安排”打开 `Sheet`（`bare` 模式，标题由 PlanCard 自己出，避免重复），确认 / 换一版 / 不要了都由 `useDailyRecommendationActions` 收尾。
+- `web/src/pages/PlanPage.tsx` 的 `DailyPlanCard`：只在今天、且 `settings.assistant.dailyPlan` 开着时显示；卡片 `testId="daily-plan"`（`Card` 组件现在接受 `testId` 并转成 `data-testid`，不要直接把 `data-testid` 写在 `Card` 上——它不会转发）；“看看安排”打开 `Sheet`（`bare` 模式，标题由 PlanCard 自己出，避免重复），确认 / 换一版 / 不要了都由 `useDailyRecommendationActions` 收尾。
 - `web/src/pages/SettingsPage.tsx` 的 `AssistantSettings`：两个开关（`assistant.memory` / `assistant.dailyPlan`，切换即保存）、已经记住的清单（类别徽标、来路、日期、说过几次、当时的原话、逐条忘掉）、“自己添加一条”（选类别 + 一句话）、“全部忘掉”（先确认）、`<details>`“从记录里看出来的习惯”（`useHabits()`）。关掉 `assistant.memory` 只管“不再从对话里记”，读提示词时照旧参考已经记下的（要彻底不用就全部忘掉）。
 - 清空对话（`AssistantPage`）的说明写着“摘要一起清掉、助手记忆不受影响”；`wipeAll` 会清掉 memories / chatSummary / planFeedback / dailyPlan 和 `assistant` 设置。
 
@@ -325,6 +346,8 @@ npm run promo:posters       # 重新生成推广图和分享封面（promo/image
 - **对照包**（在 `release/`，名字带 test，用 1.4.1 的代码，仅用于定位）：`test-换包名` 是 `app.shiguang.assistant.test` + 原证书；`test-换证书` 是原包名 + 临时测试证书（60 天有效期，信息规范 CN=Shiguang Assistant…；不能发布用）。装法写在汇报里：C1 与现有应用并存；C2 同包名不同证书，要先卸载现有的才能装。
 - **对照包的构建流程**（在一个一次性的隔离目录里做，做完即删，含密钥副本；位置记在 `AGENTS.local.md`）：robocopy 复制项目（**要带上 `node_modules/@capacitor/{android,app,filesystem,local-notifications,share}` 五个目录**——`capacitor.settings.gradle` 引用它们，漏了会在配置阶段报 "Configuring project ':capacitor-app' without an existing directory"）；改 `applicationId`、`strings.xml`、`assets/capacitor.config.json` 三处包名；`gradle-wrapper.properties` 的发行包地址要换成国内镜像（项目里写的是官方地址，这台机器连不上）；seed 共享 `gradle/wrapper` + `caches/modules-2`；`GRADLE_USER_HOME` 指向隔离目录；测试证书用 keytool 生成、密码随机写进隔离目录的文件，不进对话不进仓库。打完核对 badging 的包名和 apksigner 的指纹，复制到 `release/` 后删整个隔离目录（先 `gradlew --stop`，守护进程占着的文件 `rm -rf` 会报 busy，稍等片刻重删）。
 - **对照结果（2026-12-18，用户装机验证）**：两个对照包**都不再报毒**——`test-换包名`（新包名 + 旧证书）和 `test-换证书`（原包名 + 新证书）都干净。结论：这套引擎认的是**包名 + 证书的组合身份**，不是代码；改代码消不掉，换掉身份的任一边就换了新身份。按事先定的路线走了 C2：**1.5.0 起换证书发布，包名不动**（网站、分享到拾光、文档都不用改）。新证书 `shiguang-release-2.jks`（有效期 30 年，信息规范 CN=Shiguang Assistant…，修掉了旧证书 L=City/ST=State 占位词这个特征），`keystore.properties` 指向它，旧密钥留着只签旧版本。1.4.1 及更早的安装没有覆盖升级到 1.5.0 的路，要先卸载（先导出备份）。用户已确认新的 1.5.0 包（新证书）在原来报毒的手机上是否干净——这是要在装机时最后核对的一步。申诉的路线（`m.qq.com/complaint`，开发者本人提交）仍然可走，作为备选。
+- **1.8.0 的测试包又被报毒（2026-12-19，用户反馈；这次是哪款安全软件、检测名是什么，还没有问到）**：拿 `release/` 里的 1.7.0 和 1.8.0 两个包比对，`classes.dex`、`resources.arsc`、清单（只差版本号和版本名），以及除网页文件外的全部条目都逐个相同——**这次不是 1.8.0 新加的代码引起的**，和上面“身份进了观察名单”的结论一致。还没弄清的：1.5.0 到 1.7.0 在那台手机上干不干净、这次是不是同一条检测名。能走的还是那三条路：开发者本人申诉；换证书或包名（老用户要先卸载，**是用户的决定，没有明确同意不要动**）；在手机管家里加信任。未经用户授权，不把安装包上传到任何在线查毒或厂商的申诉通道。
+- **1.9.0 仍被报毒，1.9.2 换了第三张证书（2026-12-20）**：用户明确要求“之前解决过，解决报毒问题”，按 1.5.0 的老办法换证书、包名不动。`shiguang-release-3.jks`（指纹以 `07:62:6e:78` 开头，有效期 30 年，信息规范）；上一张的密码另存为 `keystore.release-2.properties`，`keystore.properties` 指向新的。1.7.0 到 1.9.1 的 `classes.dex` 是同一份（`186be6bf…`），被报的不是新代码。**要说实话的地方**：第二张证书换上时是干净的，一两天后又被报，所以第三张也不保证一直干净；长治久安靠开发者本人在 `m.qq.com/complaint` 申诉（材料怎么准备写在 `docs/faq.md`）。换证书的代价：老用户必须卸载重装（先导出备份）；开通过套餐的，激活记录和设备密钥随旧版一起删掉，要先解绑再重新激活。另外 `release/` 里 2026-12-19 晚上打的 1.9.1（第二张证书）和它的演示视频、“安全复核”是同时开着的另一个会话做的，不要覆盖；给用户装的是 1.9.2。
 
 ## 十九、仓库、文档和 README 的截图（0.8.4 之后）
 
@@ -343,7 +366,9 @@ npm run promo:posters       # 重新生成推广图和分享封面（promo/image
   - 门面图 `hero.jpg` 是一段 HTML（左边的图标和三行字，右边三台“手机”）用 Chrome 截出来的；`how-it-works.svg` 是手画的，脚本不动它。**标题“拾光”的字体候选顺序不要改**：`'Songti SC','STSong'` 要在思源宋体前面。这台机器装着一份只有 Heavy 字重的思源宋体子集，顺序反了标题会变成很粗的一版（2026-12-16 核对过：按现在这个顺序重画，和仓库里那张逐字节一致；顺序换掉就粗一档）。最后一行红字是隐私的那句话（现在“没有账号，数据默认只留在你的手机里”），改文案时只动这一行，别动版面。
   - `how-it-works.svg` 里的文字是手动排的：改完用浏览器量一下每行文字的右沿，别超出所在卡片的边框（`你的记录` 卡片只有 248 宽，原来的“账目、身体数据、习惯打卡、每日总结”一行放不下、右沿越过了边框，1.4.1 之后拆成了两行）。卡片里说“记录默认只存在本机”，右下角那个框是云端模型接口：“自己填的接口，或拾光套餐”。
   - 出错时在系统临时目录里留一张 `readme-shots-fail.png` 和页面文字。
-  - 1.5.0 之前界面改版（见第二十七节）之后，这几张截图会放进推广图的手机框里，框很小，**上沿压着半行字、导航栏后面压着半行，看上去都像坏了**。所以对话那几张（`assistant`、`life-log`）用 `hideCutRows` 把被上沿切到的行藏掉（那里留成空白）；`today`、`ledger`、`assistant` 用 `clearBehindNav` 把底部导航那一段里的“行”藏掉（导航是浮在内容上的）；`ledger` 先用 `alignAboveNav` 让一个完整的行停在导航栏上面。对话短的时候页面滚不动，所以是藏，不是滚。门面图和推广图的手机框还会把导航栏下面那一条（12 像素）裁掉。
+  - 1.5.0 之前界面改版（见第二十七节）之后，这几张截图会放进推广图的手机框里，框很小，**上沿压着半行字、导航栏后面压着半行，看上去都像坏了**。所以对话那几张（`assistant`、`life-log`）用 `hideCutRows` 把被上沿切到的行藏掉（那里留成空白）；`plan`、`ledger`、`assistant` 用 `clearBehindNav` 把底部导航那一段里的“行”藏掉（导航是浮在内容上的）；**`clearBehindNav` 本身也要在动画走完之后跑**——1.9.0 重出 `plan.png` 时建议卡的标题被它藏掉了（便签弹入到一半时标题正好被量成压着导航栏），现在 readme-shots 先 `animationsDone(daily-plan)` 再藏；`ledger` 先用 `alignAboveNav` 让一个完整的行停在导航栏上面。对话短的时候页面滚不动，所以是藏，不是滚。门面图和推广图的手机框还会把导航栏下面那一条（12 像素）裁掉。
+  - **“上沿”是页头的下沿，不是截图的 y=0**（1.6.0 页头吸顶之后）：`.page-head` 是不透明地盖在滚动区上面的，滚动区露出来的第一条从页头底边开始。`hideCutRows` 藏的是跨过 `页头底边 + 2` 这条线的 `.chat-row`；按 y=0 算的话，页头下面那条气泡被切掉上半截、露出半行字（1.7.0 重出推广图时审阅出来的）。`promo-shots.mjs` 的 `cleanTop` 的上沿也是页头底边。
+  - 1.7.0 布局重排之后截图清单变了：多了 `data.png`（数据首页），去掉了 `header-scroll.png`（README 的界面表排成每行三张，放不下；吸顶本身有走查断言）。要进二级页面才拍得到的（`health`、`habits`、`review`、`report`、`recall`、`daily-plan`）用 `dataSection(page, name)` 进去再拍。README 界面表里每张图的 alt 写的是那一张里看得见的东西，页面改了要跟着改。
 - **按“全新克隆”验证过再说“能构建”**：在另一个目录 `git clone` 一份，照 README 的步骤走一遍（`npm ci` → `npm run check` → `npm run build` → `npm run model` → `npm run apk`），再把打出来的包和原来的对比 `classes.dex` 和网页脚本的校验值。验证用的那份克隆放在本机的临时目录里（位置见 `AGENTS.local.md`），用完删掉。0.8.4 整理完之后这样验证过一次：克隆里 `npm ci` → `check`（566 项）→ `build` → `model`（13 个文件）→ `apk` 全部通过，打出来的包和原来的 `release/shiguang-0.8.4.apk` 解开后逐个相同。**在 Windows 上解 APK 会丢文件**：资源名被压缩后，`res/` 里有 12 对文件名只差大小写，`unzip` 会拿一个覆盖另一个，475 个条目只剩 463 个（之前记的“463 个逐个相同”和那次扫描，就是这么漏了 12 个）。解包、对比、扫描都要用碰到大小写冲突就另存名字的方式，并核对“解出的文件数 = 中央目录里的条目数”（1.0 发版时按 475 个重查过，0.8.4 和 1.0 都是干净的）。注意那次能签出名，是因为共享的构建副本里留着 `android/keystore/`；在全新的构建目录里打（比如发版时的隔离目录），克隆里没有密钥就会停在 `validateSigningRelease`，提示 `Keystore file not set for signing config release`，要先把另行备份的 `android/keystore/` 复制进克隆（1.0 发版时踩到）。换一台机器要先自己生成密钥。
 
 ## 二十、1.1 到 1.3：本机模型、全屏语音对话、生活记录和习惯打卡
@@ -354,7 +379,7 @@ npm run promo:posters       # 重新生成推广图和分享封面（promo/image
 - **本机模型**：`core/ai/device.ts`、`android/app/src/main/java/app/shiguang/assistant/LocalModelPlugin.java` 和 `LocalModelArtifact.java`、`web/src/local-model-native.ts`、`web/src/components/DeviceModelSettings.tsx`。引擎是 `com.google.ai.edge.litertlm:litertlm-android:0.19.1`，由 Gradle 下载，所以安装包从 65 MB 左右变成 88 MB 左右。Qwen3 0.6B 的权重（约 344 MB）既不在仓库里也不在安装包里：用户在手机上点“下载模型”，或者从文件导入；应用校验文件大小和 SHA-256，对不上就不启用。`npm run model` 下载的仍然只是 Vosk 的语音识别模型。
 - **语音对话**改成了全屏页（`web/src/components/VoiceConversation.tsx`）：「说完了」发送这一句，「继续说话」接着说，「结束对话」退出；气泡随音量起伏。本机模型模式下只用内置的离线听写，回答只显示文字。
 - **生活记录**（`core/agent/life-log.ts`）：一句话里按分句和日期认出睡眠、运动时长、步数、饮水、体重和打卡，先列成待确认的卡片，说「确认」或者点按钮才保存（`core/agent/index.ts` 批量写入；有一条坏了，整批回滚）。说出入睡和起床两个钟点时算的是间隔，判断不了夜里醒着的时间。同一天的睡眠、步数、体重取最后一次，运动时长按次相加，饮水按单次的量记。规则认不全所有说法，所以卡片上要让人核对日期和数字。
-- **习惯打卡**（`core/habit-log.ts`、`shared/habits.ts`、`web/src/components/HabitTracker.tsx`）：习惯和打卡日期存在本机的 kv 表里。同名习惯同一天只算一次；连续天数算到今天，今天还没打卡就先算到昨天；打卡不会完成同名的待办。「今天」页显示前六个习惯的快捷按钮。问「我的打卡情况」能看每项的进度。
+- **习惯打卡**（`core/habit-log.ts`、`shared/habits.ts`、`web/src/components/HabitTracker.tsx`）：习惯和打卡日期存在本机的 kv 表里。同名习惯同一天只算一次；连续天数算到今天，今天还没打卡就先算到昨天；打卡不会完成同名的待办。「计划」页的打卡卡显示前六个习惯的快捷按钮。问「我的打卡情况」能看每项的进度。
 - **备份**：习惯是独立的分组 `habits`，可以单独导出和恢复；合并时按名称和日期去重。导入不含这个分组的旧备份时，本机的打卡不会被清空。读习惯备份要用 1.3 或更新的版本。
 - **每天的建议和对话前的读取**都带上了习惯：已经打过卡的习惯不再建议，运动达标的那天不再补运动目标；发给模型的摘要里有习惯名称和打卡进度，并写明“没打卡不等于没做”。
 - **验证**（2026-12-13，发 1.3 之前在这台机器上重跑）：`check` 645 项、`walkthrough` 150 项、`walkthrough:native` 140 项，全部通过。和以前一样没有真机：安装、离线识别的准确率、本机模型的速度和内存占用，都没有在手机上试过。
@@ -363,7 +388,7 @@ npm run promo:posters       # 重新生成推广图和分享封面（promo/image
 
 - 日记目录存在 kv 的 diaryIndex 中，正文按 diaryText:<id> 单独存放，读写由 core/diary.ts 和 LocalApi 管理。写入、删除和恢复使用同一事务，不改 IndexedDB 版本。日记是独立备份分类 diary，旧文件缺少分类时不能清空本机记录。
 - 日记问答由 LocalApi.agent 的可选第三个参数触发。在普通助手、待确认操作和摘要之前分流到 core/ai/diary.ts。不要把日记接入 buildInsight、历史、记忆、工具或任何自动任务。日期和分组取交集，按 id、版本和模型复核，越界或记录变化时拒绝整批。授权和临时消息仅保存在助手页，不自动续用。
-- 设置首页按类别展示入口，模块按需挂载。网页走查和模拟原生走查使用 settings(模块标题) 进入详情，点底部「设置」回到首页。安卓返回键按弹层、模块、首页的顺序返回。
+- 设置首页按类别展示入口，模块按需挂载。网页走查和模拟原生走查使用 settings(模块标题) 进入详情；回到分类页用页头的「设置」（1.7.0 起是左上角的返回按钮，安卓返回键按弹层、模块、分类页、再按回“今天”的顺序返回；设置不再是底部的一个标签，见第二节）。
 
 ## 二十二、安装包按架构拆分、图标换成「日出」（1.4）
 
@@ -396,6 +421,8 @@ npm run promo:posters       # 重新生成推广图和分享封面（promo/image
 `promo/` 是拾光的介绍页“一天的光”：跟着往下滚，底色从清晨走到夜里，右边轨道上的太阳一路升到落。纯 HTML / CSS / JavaScript，没有构建步骤，双击 `promo/index.html` 就能看；`file://` 上字体也走内嵌的那份，不联网。部署是把整个文件夹传上静态托管，只有 `og:image` 要改成完整网址。给改它的人看的说明在 `promo/README.md`。
 
 - **谁生成什么**：`scripts/promo-shots.mjs`（`npm run promo:shots`）把应用界面转成 `promo/images/app/` 的 780 / 390 两种 WebP；`scripts/promo-posters.mjs`（`npm run promo:posters`）出 `promo/images/posters/` 的 11 张推广图和分享封面 `og-1200x630.jpg`；`promo/tools/build-font.mjs` 裁字体。顺序：`build` → `shots` → `promo:shots` → `promo:posters`。
+  - **截图是带着入场动画截的，每重拍一次像素都会差一点**（对话的淡入、便签的回弹、语音的气泡），推广图也就跟着变，审阅过的结论对新文件就不算数了。只改了其中一张截图（比如设置首页）时用 `npm run promo:shots -- only settings`：流程照旧走一遍，只把点名的几张写成文件；再跑 `promo:posters`，用校验值确认只有用到那张截图的推广图变了，其余的逐字节不变，就不用重审。
+  - 「最近更新」那张推广图（`updates`）的清单和推广页「最近更新」那一段是同一份，两边要一起改。
 - **没有绘图模型**：推广图不是生成的插画，是设计好的版面用本机 Chrome 渲染、里面放应用的真实截图。对外别写成“AI 生成”。
 - **字体**：完整的 `SourceHanSerifCN-Heavy.otf`（上游 `release/SubsetOTF/CN/`，OFL）裁成子集，改名叫 “Shiguang Serif SC”（OFL 的保留字体名要求）。页面那份以 data 地址嵌在 `assets/fonts/face.css`（`file://` 下页面不能加载本地字体文件），推广图那份由 `promo-posters.mjs` 自己嵌。`subset-font` 用 `npm install --no-save` 装，不进依赖。
   - **别用网上裁剪过的“思源宋体”**：本机装的那份连 `，。、` 都没有，页面上的标点会凭空消失。要从上游下完整 OTF，`build-font.mjs` 会用 cmap 逐字核对，缺字直接报错。
@@ -403,10 +430,14 @@ npm run promo:posters       # 重新生成推广图和分享封面（promo/image
 - **昼夜**：底色、太阳、星星都按滚动位置算（`main.js` 的 `paintSky`）；夜里的两段字色和底色由根上的 `is-night` 一起换，顶栏字色在过半时硬切（慢慢换会有一段灰底灰字）。`is-night` 进 0.5、出 0.15 两道门槛，防止在两段交界处来回闪。
 - **顶栏入口不能断档**：链接在 ≤1120 收起，菜单按钮也从 ≤1120 开始出现。曾经按钮到 ≤860 才出现，861–1120 之间（比如 1024 的窗口）既没链接也没按钮，太阳轨道那时也藏着，等于没有去各段的入口。改这两档的宽度时两边要接上；861 以上的菜单面板收成右上角 300px 的一块，不铺满一行。
 - **没有脚本时的约定**：靠脚本才成立的“先藏起来再入场”都写成 `.js …`（页面头部先给 `<html>` 加 `js`）；反过来，平时由脚本维持的状态要用 `html:not(.js) …` 兜住：顶栏底色（不然滚下去字压在图上）、步骤亮度、下载段升起的日头、菜单按钮（点了没反应不如不显示）。夜里的浅色字只在 `html.is-night` 下生效，没有脚本就一直是白天的深色字。
-- **截图的取景**：`--l/--t/--r/--b` 是 780×1688 截图里的百分比，写作 `style="--l:5.51;--t:20.85;--r:94.36;--b:66.2"` 这样。当前几处：建议卡 5.51/40.76/94.36/75.65，计划卡 5.51/17.54/94.36/72.45，计划卡上半 5.51/17.54/94.36/47.6，拆目标 5.51/20.85/94.36/66.2，日记正文 5.51/50.24/94.36/76。截图内容换了两边都要重量；推广图里同样的取景写在 `promo-posters.mjs` 的 `CARDS`。**1.5.0 之前的界面改版之后这几组数没有重量**（建议卡和计划卡现在是便签，位置和高度都变了）：2026-12-18 用看图的审阅把 11 张推广图过了三轮，只按审阅的意见修了手机框里的截图取景，没有改这几个百分比；再动这几张截图时要重新量。
+- **截图的取景**：`--l/--t/--r/--b` 是 780×1688 截图里的百分比，写作 `style="--l:5.51;--t:20.85;--r:94.36;--b:66.2"` 这样。当前几处：建议卡 5.51/40.76/94.36/75.65，计划卡 5.51/17.54/94.36/72.45，计划卡上半 5.51/17.54/94.36/47.6，拆目标 5.51/20.85/94.36/66.2，日记正文 5.51/50.24/94.36/76。截图内容换了两边都要重量；推广图里同样的取景写在 `promo-posters.mjs` 的 `CARDS`。**1.5.0 之前的界面改版之后这几组数没有重量**（建议卡和计划卡现在是便签，位置和高度都变了）：2026-12-18 用看图的审阅把 11 张推广图过了三轮，只按审阅的意见修了手机框里的截图取景，没有改这几个百分比；再动这几张截图时要重新量。1.7.0 新加一张 `advice`（计划页滚到建议卡那张便签，`promo/images/app/advice-{390,780}.webp`）：`promo/index.html` 的 `.crop--advice` 和 `CARDS.advice` 是同一组数；**1.9.0 重过一次，是 5.13 / 32.18 / 94.87 / 58.53**（1.7.0、1.8.0 时是 5.13 / 40 / 94.87 / 66.35：那时便签下面可滚的内容不够，`scrollIntoView({ block: "center" })` 居中不了；计划页多了日记卡以后才真的居中）。`plan`、`planTop`、`entry` 三组没动。**量之前先等便签的入场动画走完**（`promo-shots.mjs` 里等 `getAnimations({ subtree: true })` 都 `finished`）：便签是带着缩放弹进来的，没走完时量到的位置和高矮都不对。
+- **推广图上叠的东西**：「这一版的新东西」那张（`updates`）在设置截图上画三个红框，范围写在 `promo-posters.mjs` 的 `GROUPS` 里，是 780×1688 截图里的像素 `[上, 下]`，用 DOM 量 `settings-index` 里每个分组卡片的边框得到的（量法的脚本临时的，不进仓库）。某个类别里的条数变了（比如多了一个模块）就要重量，不然框里会多出一截空白、带进上一张卡的边。手机框里放助手页的那几张（标题离左上的圆角近）用 `shift: -6`：负数是把截图往下挪，让“AI 助手”的 A 不被圆角吃掉。
+- **推广页「最近更新」那段**的三根引线和聚光框（`promo/assets/style.css` 里 `.callout--a/b/c` 和 `.spot` 的关键帧）也是按设置截图里三个类别的位置写的，写成手机宽度 `--pw` 的倍数（中心离手机中心 −0.57 / 0.094 / 0.69，高度 0.41 / 0.68 / 0.275），和推广图的 `GROUPS` 是同一组像素。「AI 与对话」多了一项之后这两处都偏了（1.7.0 重出推广图时才看出来）：类别里的条数变了，推广图的框和推广页的聚光要一起重量——在渲染出来的页面上量每个类别的中心离手机中心多远、各占多高。改了 `style.css` 记得把 `index.html` 里引用它的 `?v=` 加一。
+- **「最近更新」下面的四台小手机**（`.fresh`，1.10.0 加的）：宽于 860 时一排四台、各带一点旋转，中间两台抬高；860 及以下固定两列（`grid`，两列 `minmax(0, 210px)`），手机的宽用 `100cqw` 跟着格子走，图上的 `sizes` 写 `38vw`。别改回按 `vw` 定手机的宽：两台加间距正好卡在版心的宽度上，会挤成一台一行。
+- **主视觉（`landscape`）上的通知小卡**浮在中间那台手机的左上方，不压着手机：计划页的页头左上角是“今天”两个字，卡片或它的投影压上去字就被盖住（1.7.0 之前那里是空的，所以老位置没事）。再动这几台手机的位置时连同它一起看。
 - **卡片里文字不压图**：桌面上右侧有图的卡片按 `padding-right` 留位置（语音 262、分享 242、记忆/便利贴 242，目标卡文字限 56%），不是按百分比乱挤；≤1320 时记忆、目标、便利贴改成“文字在上，底部留 300px 给图”；≤900 全部这样；≤560 图再矮一点。图贴着底边往上长、有高度上限，不然会顶进文字。DOM 顺序就是网格顺序（目标卡排在语音后面，是为了不带出右边的空）。
 - **布局不跳**：`.step__shot` 必须带 `aspect-ratio: 390 / 844`。没有它，图一张张加载时“过一天”那段一段段被顶开（手机上整页从 16735 长到 18289），截图脚本停的位置全飘。
-- **截图脚本里的 `cleanTop`**：`scrollIntoView({block:"center"})` 之后把上沿挪到两行字中间（最多 240 像素，先求 8 像素空白，退到 5、3）；往回挪之前要算“还能挪多少”，输入框是浮在页面上的，挪多了卡片会滑到“参考日记”那条底下。找滚动容器要挨个试 `scrollTop` 能不能变，光看样式不为准。「目标拆步骤」那张（`goal`）不一样：1.5.0 之前对话改成了气泡，居中时上面那段话比留白长，上沿会把它拦腰截断，所以这张改成让待确认的卡片顶到最上沿，再跑 `cleanTop`。
+- **截图脚本里的 `cleanTop`**：`scrollIntoView({block:"center"})` 之后把上沿挪到两行字中间（最多 240 像素，先求 8 像素空白，退到 5、3）；往回挪之前要算“还能挪多少”，输入框是浮在页面上的，挪多了卡片会滑到“参考日记”那条底下。找滚动容器要挨个试 `scrollTop` 能不能变，光看样式不为准。「目标拆步骤」那张（`goal`）不一样：1.5.0 之前对话改成了气泡，居中时上面那段话比留白长，上沿会把它拦腰截断，所以这张改成让待确认的卡片顶到最上沿，再跑 `cleanTop`。1.6.0 页头吸顶之后，`cleanTop` 量的上沿是页头（`.page-head`）的底边，页头里面的文字不算（见第十九节同样的那条）。
 - **验收怎么做的**（脚本是临时的，不进仓库）：360–1920 之间十几个宽度页面高度稳定、没有横向溢出；每张卡片的文字和图不重叠（126 组）；每个宽度下看得见的图都加载了（`display:none` 的不用管）；减少动态效果时 0 个隐藏元素、0 个动画；禁用脚本时整页可读、夜里两段不出现浅字压浅底；跳到夜里两段时字色和底色一起换（对比度最低 13.5）；控制台无报错。推广图另用视觉验收过了三轮，11 张全过。
 - **打包**：`promo/`（约 4 MB）在工程根下，`npm run apk` 的镜像会把它一起复制，但不会打进 APK（包里的网页只有 `dist/`）。嫌复制慢可以在 `build-apk.mjs` 的 `/XD` 里加一个 `promo`。
 
@@ -501,3 +532,177 @@ npm run promo:posters       # 重新生成推广图和分享封面（promo/image
 - **记一笔悬浮按钮**：见第六节（portal 到 body）。
 - **README 新截图**：`chat-theme.png`（设置里的四种预览）、`chat-plain.png`（纯文字主题的对话，新开一页只问一句才拍得干净：聊天气泡是淡入的，切主题复用长对话会拍到半透明的空白）、`header-scroll.png`（今天页向下滚 520px，验证页头吸顶）。
 - **验证**（2026-12-18）：`check` 952 项全过；`walkthrough` 235 项、`walkthrough:native` 181 项全过。浅色/深色、滚到中间的今天/记账/数据/设置详情/助手页都截图看过。APK 1.6.0 双包（64 位 79,082,548 字节、32 位 55,267,840 字节），v1/v2/v3 签名有效，证书指纹 `329a717d…`（和 1.5.0 同一张），DEX 和网页脚本检查通过。**没有真机**：吸顶和状态栏让位只在无头 Chrome + 假桥里验过；不同系统的 WebView 里 sticky 的表现要装机确认。
+
+## 三十、1.7.0：布局重排，分出主次
+
+用户的话：“现在 app 功能多，但是感觉很杂乱，各种功能排列到一起缺乏主次”。做法是先查规则、再量现状、再改。以后再加功能，照第六节的“每一页只留一个主角”放。
+
+**查到的规则**（2026-12-19 读到的原文，都是苹果和谷歌自己写的）：
+
+- 苹果《Human Interface Guidelines》。页面是脚本渲染的，直接抓不到正文；正文在每个页面的 DocC 数据里：`https://developer.apple.com/tutorials/data/design/human-interface-guidelines/<页面名>.json`（页面名：`tab-bars`、`layout`、`designing-for-ios`、`settings`、`toolbars`、`menus`、`lists-and-tables`、`collections`；`navigation-and-search` 那一份取回来是空的）。用到的几句：
+  - 标签栏：“Use a tab bar to support navigation, not to provide actions”“it's generally easier to navigate among fewer tabs”“A tab bar provides access to the sections of your app that people use most”。
+  - 版面：“Order content by relative importance… place the most important items near the top and leading side”“Group related items… negative space, container shapes, or separator lines”“Use progressive disclosure… An interface with too much content and too many choices makes it harder to find information quickly”。
+  - 工具栏：“Only specify one primary action, and put it on the trailing side”“Minimize the number of groups… aim for a maximum of three”。
+  - 列表：“many apps use lists to express an overall information hierarchy… For example, iOS Settings uses a hierarchy of lists”；条目只给标题，点进去才看内容。
+  - 设置：“Minimize the number of settings you offer”。
+  - 为 iOS 设计：“Help people concentrate on primary tasks and content by limiting the number of onscreen controls while making secondary details and actions discoverable with minimal interaction”。
+- 苹果《iPhone 使用手册》（iOS 27，中文版）：「健康」分“摘要（可以置顶）”和“浏览”两部分；「健身」的摘要页圆环在最上面，可以“编辑摘要”调顺序。
+- Material 3 的导航栏：三个到五个目的地；并列的页面用导航，同一页里的相关内容才用标签。
+- **同类产品没查成**：当天的网页搜索和抓取配额用完了，滴答清单、Things 3、记账和日记类应用的排法没有读到第一手的页面。对外说这次改版的依据时只说苹果和 Material 的规则，别写成“参考了同类产品”。
+
+**改之前的样子**（在 390×844 上量每页第一屏和卡片数，截图逐页看）：今天页是 9 张差不多大的卡片竖着排，往下滚连着遇到三个实心按钮；“接下来”单独一张卡，同一件事在安排里再出现一次，真正的日程被挤到第二屏。记账页在流水前面压着两张分析卡。数据页顶上是六段的分段控件，看不出哪一块是主角。设置占着一个标签位。
+
+**改成了什么**：
+
+- **底部导航**：今天 / 助手 / 记账 / 数据 四个带字的标签（按常用程度从左到右）+ 最右边一个圆形的设置图标。设置是入口，不占标签位。
+- **今天页**（`TodayPage.tsx` 重写）：页头下面第一块是这一天的安排 `ScheduleCard`——左上是“做完 / 一共”的圆环，标题“今日安排 N 项”，类别小标签，有钟点的排在前，下一件用底色衬出来并写“接下来 · 提前 N 分钟提醒”，不限时间的待办接在后面，底下是“添加提醒 / 添加待办”；全做完了写“今天的都做完了”。空着的一天是一句话 + 一个实心的“让 AI 安排” + 两个描边按钮（`EmptyDayCard`）。往下依次是：待确认的通知（有几条才出现，`RowCard`）、今天的建议（便签上是标题、一行“按你最近的记录排的”、排了哪几件的清单和两个按钮，不再重复一段分析）、习惯打卡、身体三项和当天支出合成的一条（`TodayStrip`，没记就不出）、每日总结那一行（这一天什么都没有时不出）。页头里“演示模式”的小标签拿掉了。
+- **记账页**：合计卡在最上面（`ledger-totals`，当月支出是最大的数字，收入和结余是小字），下面是「明细 / 分析」切换。明细就是流水；分析里才是近几个月、分类排行和“问问助手这个月的账”。记一笔的悬浮按钮不变。
+- **数据页**（`HealthPage.tsx` 重写）：首页 `DataHub` 是“今天”那一块（步数、睡眠、静息心率，带目标进度；没有数据时是一句带入口的话）+ 两组入口：「记录」（身体数据、习惯打卡、日记）和「回顾」（每日回顾、周报、回忆），每一行右边写着它现在的状态。点进去是二级页面，左上角「返回数据」。身体数据页的标题行右边是“手动录入”和“上传截图识别”，下面两块大的（步数、睡眠）+ 一排小的，再多日趋势。
+- **设置首页**也用同一套分组列表，页脚“拾光 1.7.0 · 数据默认保存在本机”。
+- **共用的新组件**（`web/src/components/ui.tsx`）：`SubPageBack`（二级页面左上角的返回，按钮名是「返回 + 上级的名字」）、`SectionHead`（二级页面的标题行，可以带右边的按钮）、`GroupList` / `GroupItem`（iOS 设置那样的内嵌分组列表：整行是一个 `button`，`aria-label` 是这一行的名字，右边可以带当前状态和箭头）。
+
+**验证**（2026-12-19）：`check` 952 项全过；正式构建下 `walkthrough` 264 项、`walkthrough:native` 182 项全过。390 / 320 宽、浅色 / 深色、空数据状态都没有横向溢出，今天页的第一屏是安排卡（重排前日程被挤在第二屏）。README 截图（18 张 + 门面图）、推广截图（24 个界面 × 2 种宽度）、推广图（10 张 + 分享封面）都从 1.7.0 的构建重新生成。推广图用看图的审阅过了几轮：第一轮 6 张过、5 张不过（助手手机里页头下面一条气泡被切掉半行；设置截图上「数据管理」的框偏了），按意见改了取景和框的范围；第二轮 3 张过，主视觉和分享封面又被指出通知卡压住了“今天”两个字，把卡片挪开；「最近更新」那张改成 1.7.0 的清单、藏掉被切的页脚之后过。推广页在 390 / 768 / 1280 / 1920 下没有横向溢出、没有控制台报错，「最近更新」的聚光框和标签按新的设置首页重量过。APK 1.7.0 双包（64 位 79,084,006 字节、32 位 55,269,299 字节），v1/v2/v3 签名有效，证书指纹和 1.5.0、1.6.0 是同一张，清单、权限、`native-code`、DEX 和网页脚本的检查通过，两个包里的 9 个网页脚本和 `dist/assets` 逐个相同；个人信息扫描（本机用户名、计算机名、盘符路径、邮箱、各种 Key 的格式、签名密码）0 命中。
+
+**这次踩的坑**：截图必须是改完代码之后构建出来的（设置页脚的版本号改在构建之后，第一轮截图里还是旧版本号，三套截图整个重来了一遍）；带着入场动画的截图每拍一次像素都不一样，只改一张时别全重出（第二十四节的 `only`）；在页面上量位置要先等入场动画走完（列表往上滑的时候页脚还在下面几像素，量着像没被切）；给审阅写说明要照着设计写，写错一处（把一张抬出来的便签说成另一台手机）它就照着错的判不过。
+
+**还没验证的**：真机上的样子（没有设备）——底部导航五个按钮在窄屏和大字号下挤不挤、二级页面的返回键手感、页头吸顶和状态栏让位，都要装机看。同类产品的排法没有读到第一手的页面（见上面）。
+
+## 三十一、1.8.0：主题与背景
+
+用户的话：“应用内可以切换不同主题，多写一些不同的主题，大部分都是清新的浅色调，然后找一些图片作为背景，并且支持自定义主题和背景。最少做六套出来”。
+
+**做法**：
+
+- **主题是一组 CSS 变量**。`shared/themes.ts` 是唯一的一份名单：`PRESET_THEMES`（七套浅色主题的主色、底色和配好的背景）、`deriveTheme(accent, paper)`（算出随主题变的 16 个变量，并保证对比度）、`THEME_OPTIONS` / `BACKGROUND_OPTIONS` 和中文名、`presetThemesCss()`。
+- **内置主题的 CSS 在构建时生成**：`vite.config.ts` 的插件用 `transformIndexHtml` 把 `presetThemesCss()` 写进 `index.html` 的 `<head>`。选择器是 `[data-theme="mint"]{…}`，**不带 `:root`**——外观页的小预览在外面套一层同样的 `data-theme` 就能复用。每块开头有 `color-scheme:light`：输入框、滚动条按浅色画，不看系统是深是浅（页面的 `<meta name="color-scheme">` 是 `light dark`，不说的话系统深色时控件会变深）。深色那一整套是手写的（`index.css`），`custom-dark` 并进它的选择器。
+- **自定义主题**：`web/src/theme.ts` 的 `paint()` 把 `deriveTheme(choice.accent, choice.paper)` 写在根节点的 style 上，按底色的亮度落到 `custom-light` / `custom-dark`。
+- **一打开就是对的**：`web/index.html` 里有一段内联脚本，在样式之前读 localStorage 的 `shiguang-theme`、`shiguang-theme-vars`、`shiguang-bg`，先写上 `data-theme`、自定义的变量、`data-bg`，深色主题再给根节点涂上底色（不然先白一下）。`paint()` 负责镜像到这三个键，并在换回别的主题时把根节点上那个底色清掉。脚本里读到的值都过了白名单正则，别往这三个键里写别的东西。
+- **背景层**：`.app-backdrop`（`.app-shell` 的第一个子元素，`position:absolute; inset:0`，铺 `--bg-stack`：两处环境光 + 蒙层 + 图，`center / cover`）。外壳 `isolation: isolate`，`main` 在它上面。**吸顶的页头必须完全不透明**，所以页头里用 `::before` 另铺同一串 `--bg-stack`。这里踩过的坑：
+  - 那一层是 `position: fixed`，并给外壳加 `contain: layout` 让它成为定位基准：盒子和外壳（也就是背景层）一模一样，和页头停在哪里无关。第一版按页头定位、盒子取外壳的尺寸，看着对，其实页面顶上留着空隙、入场动画又带着位移，两张图错开 12 像素——**只看“滚上去之后”的截图发现不了**。
+  - 固定定位的子元素不会被 `overflow` 裁，要用 `clip-path: inset(0)` 限制在页头里；它连盒子外的投影一起裁，底边那条发丝线改到 `::after` 里画。
+  - 祖先带着 transform 时会变成固定定位的基准：带背景图时 `.stagger > *` 的入场动画换成只淡入的 `fade-in`（`rise` 是从下面 12 像素处升上来的）。
+  - 走查用两件事守住它（`backdropPair`、`headerMatchesBackdrop`）：往页头里放一个同样定位的探针，量它的盒子和外壳重合，没滚和滚过都量；把页头里那一层藏掉再截同一块，两张截图必须逐字节相同。
+- **卡片留一点透**：`main .bg-card` 用 `color-mix(in srgb, var(--color-card) 86%, transparent)`；挂在 body 上的弹层、提示条照旧不透明。系统要求少透明时（`prefers-reduced-transparency`）卡片不透、图蒙得更淡。
+- **自带的八张背景图是脚本画的**（`scripts/make-backgrounds.mjs`，`npm run backgrounds`）：没有可用的生图模型，网上图片的授权也没法核实。SVG 渐变、光斑、颗粒和撒开的花瓣/星星/叶子，用无头 Chrome 渲染成 780×1688 再转 WebP，每张 6–10 KB，进仓库。对外只说“脚本画的”，别说成照片。要换成真照片得自己确认授权，再替换 `web/src/assets/backgrounds/` 里的同名文件。
+- **自己选的图**：`web/src/wallpaper.ts` 的 `shrinkWallpaper()` 用 `createImageBitmap` 缩到长边不超过 1920、转 WebP（浏览器不支持就 JPEG）；`core/wallpaper.ts` 以 data 地址存进 kv 表的 `wallpaper` 键（上限 240 万字符，约 1.8 MB，超了提示换一张小的）。**不进备份**（可能是私人的照片），`wipeAll` 会清掉，卸载即删。页面上转成 Blob URL 写进 `--custom-bg`。备份里带着“背景 = 自己的图”这个选择、没有图：到了新手机上背景那一栏是“自己的图”，要重新选一次。
+- **设置**：`settings.appearance = { theme, accent, paper, background }`。两套 schema：`appearanceSchema`（改设置、读备份：缺的字段落默认，不认识的值报错）和 `storedAppearanceSchema`（读本机存的：不认识的值落默认，别为了外观让整份设置读不出来）。1.7 及更早的外观只有 `theme`，旧备份照常能读。
+- **压在主色上的字**：`--color-accent-ink`（白字的对比度够 3.2 才用白，不够在深墨、浅墨里挑），深一档的主色用 `--color-accent-deep-ink`。内置主题都是白字；深色主题里深一档的主色偏亮，出错时的提示条换成了深墨。
+- **对比度的目标**（`scripts/test-core.ts` 扫了 311 组配色：内置的、调色盘里的、几种灰和纯黑纯白）：浅底上正文对底色 12 以上，灰底上至少 4.5；次要的字 4.5 以上；最淡的 2.6 以上；主色的字 3.2 以上，深一档的 4.6 以上；主色按钮上的字 3.2 以上。`ensureContrast` 加深、提亮两头都试，先用够了的那个——只往一头调的话，落在底色“另一侧”的颜色（浅底上的白、灰底上的中间色）会卡住。
+
+**验证**（2026-12-19）：`check` 1217 项全过（新加了配色的 311 组扫描、设置、旧数据和旧备份、背景图的存取）；`walkthrough` 395 项、`walkthrough:native` 182 项全过。走查里新增的四步（七套主题、背景的单独切换、自定义主题、自己的背景图）逐个核对了根节点上的标记、算出来的主色和底色、页头里那张图的盒子和背景层重合、没滚的时候页头里的像素和背景层逐字节相同；自定义主题刷新后一出来就是对的颜色；自己的图不在导出的备份里。八套主题、背景、外观页、自定义的深浅两套、自己的图都截图看过。README 截图（20 张 + 门面图）从 1.8.0 的构建重新生成，多了 `appearance.png` 和 `theme-mint.png`。推广页的「最近更新」加了第 11 条、版本改成 1.8.0，390 / 768 / 1280 / 1920 下没有横向溢出、没有控制台报错；设置首页那一张推广截图重拍（外观那一行现在写着主题名），推广图 10 张 + 分享封面重出，「最近更新」那张交看图的审阅通过。APK 1.8.0 双包（64 位 79,150,421 字节、32 位 55,335,716 字节），`versionCode` 28，权限和 1.7.0 相同，v1/v2/v3 签名有效，证书指纹还是 `329a717d…` 那一张；包里 18 个网页文件和 `dist/assets` 逐个相同，8 张背景图和源文件相同；个人信息扫描 0 命中（唯一的匹配是 React 里输入框类型的对照表里的 `password:`）。
+
+**这次踩的坑**（写测试时出的，应用本身没问题）：提示条会叠、`getByText("已保存")` 撞上 strict mode；没有改动时卡片上没有「保存」；选图的窗口不关掉，同一个输入框上的下一个请求不会弹；保存成“背景先按无”之后「选一张图」的按钮会收起；点“自己的图”那一栏点下去就选上了，要等按钮变成「换一张图」才算图存好；kv 表里一行是 `{ key, value }`，直接读 IndexedDB 拿到的是整行。都记在第五节。
+
+**还没验证的**：真机上的样子（没有设备）。`contain: layout` 加固定定位的页头只在桌面 Chrome 里验过，各家安卓 WebView 和 iOS 的 WKWebView 没试。自己选图只用一张 60×120 的截图走过流程，相册里的大图（几 MB 的 JPG、HEIC）缩起来要多久、占多少内存没有量。内置背景图只是脚本画的渐变，好不好看要用户自己看。
+
+## 三十二、1.9.0：助手做首页，“今天”和“数据”合成“计划”
+
+用户的话：“这版本安装包又开始报病毒了 然后把拾光的 ai对话功能作为app开屏的首页， 今天待办安排和数据合并到一起 然后记账单独一个导航 设置一个导航 然后数据导航名字改成 计划 计划里面主要就是今日待办提醒和ai建议以及打卡和日记 然后右上角菜单包括身体数据 周报日报和回忆等相关功能”。
+
+报毒那一件记在第十八节末尾（1.8.0 的包和 1.7.0 逐项相同，不是新代码引起的；怎么处理要用户定）。
+
+**做法**：
+
+- **四个标签** `助手 / 计划 / 记账 / 设置`（`Tab = "assistant" | "plan" | "ledger" | "settings"`），`tab` 的初值是 `"assistant"`——一打开就是对话。设置从 1.7.0 的圆形图标改回一个标签（用户点名要的），`.nav-utility` 删了，`.nav-tray` 还是四列。
+- **“计划”页**就是原来的“今天”页：`TodayPage.tsx` 用普通的 `mv` 改名成 `PlanPage.tsx`（没有 `git mv`，改动不进暂存区），去掉“今天的状态”那一串数字和“每日总结”那一行，加上日记卡。从上到下：页头（日期、翻日子、铃铛、右上角的「更多」）→ 安排卡 / 空着的一天 → 待确认的通知 → 今天的建议 → 习惯打卡 → 日记。
+- **右上角的菜单**（`PlanMenu`）：`Sheet` 标题「更多」+ 一组 `GroupList`（`plan-menu`），四行——身体数据、每日回顾、周报、回忆，每行右边写着它现在的情况（今天记了几项、总结写没写、本周完成了多少）。点一行先关菜单再进那一页。“日报”对上的是「每日回顾」。
+- **二级页面**：`PlanSection = "health" | "habits" | "diary" | "review" | "report" | "recall"`。`HealthPage.tsx` 不再有首页（`DataHub`、`MetricRow` 删了），只导出 `PlanDetail({ section, today, onBack })`，页头是 `SubPageBack label="计划"`（无障碍名字「返回计划」）。身体数据、每日回顾、周报、回忆从菜单进；习惯打卡、日记从计划页上的两张卡进。切到别的标签，`section` 自动清空。
+- **打卡卡和日记卡没有数据时也留着**（各一句状态和一个入口）——这是对第六节“没有数据的东西不摆占位”的例外：用户点名计划页里要有打卡和日记，第一次用的人得找得到去哪里加。`TodayHabits` 以前没有习惯就整张不画。日记卡的「写日记 / 再写一篇 / 补一篇」直接开 `DiaryEditor`，日期是正在看的那一天；翻到未来的日子不出日记卡，打卡卡和每天的建议只在今天出。
+- **返回键**：弹层或说明 → 设置里的模块 → 计划的二级页面 → 别的标签回助手 → 在助手上再按退出应用。`window.scrollTo(0, 0)` 的依赖里加了 `section`：计划页可能已经滚了很远，从菜单进去的二级页面要从顶上开始。
+- **助手里的指路跟着改**：「数据 → 周报」改成「计划 → 更多 → 周报」，「数据 → 回忆」改成「计划 → 更多 → 回忆」，身体数据和每日回顾写成「计划」页右上角菜单里的那一块（`core/agent/demo.ts`、`live.ts`、`tools.ts`、`core/goal.ts`、`core/ai/prompts.ts`）。`scripts/test-core.ts` 里有一处断言是跟着这些话写的。选日记那一页的“去写一篇”改成进「计划」的日记。
+- testid：新的 `plan-menu`、`plan-diary`；`today-habits`、`today-inbox` 的名字没改；`data-hub`、`data-today`、`today-strip`、`today-review` 随页面一起删了。
+- **文档和推广**：README 的界面表第一行是 助手 / 计划 / 记账，第二行第一张换成计划页的菜单（`plan-menu.png`），`today.png`、`data.png` 删了；使用指南的“界面是怎么排的”重写，常见问题、隐私说明里的路径跟着改；推广页用 `plan-*.webp` 换下 `today-*.webp`，「最近更新」第一条换成导航重排、版本改成 1.9.0；推广图「最近更新」那张的清单同样改。
+
+**验证**（2026-12-19，都在 1.9.0 的最终构建上）：`check` 1217 项全过；`walkthrough` 404 项、`walkthrough:native` 185 项全过。走查新查了：一打开停在「助手」、四个标签的名字和顺序、计划页第一屏的次序（安排、建议、打卡、日记）、菜单里就是那四行且每行写着状态、点进二级页面后菜单已收起、「返回计划」、菜单开着时按返回只收菜单、从记账按返回回到助手、重新打开和刷新之后先到助手再到计划页、320 宽下菜单不溢出。APK 1.9.0 双包（64 位 79,149,237 字节、32 位 55,334,526 字节），`versionCode` 29，权限、架构、入口和 1.8.0 相同；v1/v2/v3 签名有效，证书指纹 `329a717d…`；`classes.dex`、`resources.arsc` 和 1.8.0 逐字节相同，除网页文件、签名文件和清单（只差版本）之外 401 个条目逐个相同；包里 24 个网页文件和 `dist` 逐个相同，8 张背景图和源文件相同；个人信息扫描 0 命中（只搜到套餐接口的域名）。README 截图 20 张 + 门面图、推广截图（24 个界面 × 2 种宽度）、推广图（10 张 + 分享封面）都从 1.9.0 的构建重新生成；推广页在 390 / 768 / 1280 / 1920 下没有横向溢出、没有控制台报错。11 张推广图都交看图的审阅看过：第一轮 9 张过，2 张不过，查下来**都是我给审阅的说明写错了**（把取景里本来没有的字数那一行、把薄雾底下的内容写成了应该看得见），更正说明后重判通过。
+
+**这次踩的坑**：
+
+- **截图脚本的时序**：便签是带着缩放弹进来的。`readme-shots.mjs` 在它弹到一半时跑 `clearBehindNav`，标题正好被量成压着导航栏，被一起藏掉（`plan.png` 上半截空白）。现在藏之前先 `animationsDone(daily-plan)`；`promo-shots.mjs` 量取景之前也等动画走完。
+- **建议卡的取景变了**（5.13 / 32.18 / 94.87 / 58.53，见第十九节）：计划页变长以后便签才真的能滚到正中。`promo/index.html` 和 `promo-posters.mjs` 两处一起改。
+- **走查里从二级页面退回计划页不能点标签**（标签本来就是「计划」，点了没反应），要用 `planHome()`；它还会把翻走的日期拨回今天，不然打卡卡、日记卡找不到。
+- **新页面、`reload` 之后先到助手**：等 `input()`，再点「计划」。以前拿“今天还是一张白纸”当“页面出来了”的写法都失效了。
+- **给审阅的说明要照着实际范围写**：取景裁掉的不写、薄雾底下的不写成看得见，写错一处它就照着错的判不过。
+
+**还没验证的**：真机上的样子（没有设备）——四个标签在窄屏和大字号下挤不挤、右上角菜单和二级页面的返回手感，都要装机看。这次的报毒是哪款安全软件、什么检测名还不知道；1.9.0 的包名、证书和原生代码都没变，如果那台手机认的是身份，这个包大概率还是会被报。（结果确实被报了，处理见第三十三节。）
+
+## 三十三、1.9.2：拾光AI 的页头、打开直接停在最新一条、第三张证书
+
+用户点名要的：报毒再处理；打开时不要从对话最上面一路滑到最下面；底部标签“助手”改名“拾光AI”、换个更贴的图标；页头去掉“AI 助手”标题，左边显示状态和模型，右边有卡密显示到期时间、没有显示“模型设置”，点开用悬浮窗显示模型设置、不切页面。
+
+- **底部标签**：`TABS` 第一项的 `label` 和无障碍名字都是“拾光AI”，图标换成 lucide 的 `BotMessageSquare`（对话气泡里的机器人脸）；类型从 `typeof Sparkles` 改成 `LucideIcon`。聊天里的头像还是 `Sparkles`。
+- **页头**（`AssistantPage.tsx`）：没有 `h1` 了。左边是一个按钮：小圆点（云端是 good 色，本机规则和本机模型是 warn 色；回答中 `animate-pulse`）加两行字——状态（回答中是“正在回答”，否则“云端模型 / 本机模型 / 本机规则”）和模型名（没有接模型时是“没有接模型”）。右边有卡密记录时是两行的到期时间（`fmtPlanExpiry`：本地时区的“1月19日 / 10:59到期”，过期写“已到期”），没有时是“模型设置”。两个按钮都带 `aria-haspopup="dialog"`，点了打开同一个悬浮窗。
+- **模型设置的悬浮窗**：`AiSettings` 从 `SettingsPage.tsx` 导出，加了一个 `sheet` prop——在悬浮窗里时卡片不再写一遍标题（`SettingsCard` 新增 `untitled`），那段说明放在弹层标题旁的问号里（`Sheet` 新增 `hint`；`AI_SETTINGS_HINT` 也导出了，两处共用一句）。弹层是 `<Sheet title="模型设置" hint={AI_SETTINGS_HINT}>`，Esc 和安卓返回键先关它；离开拾光AI 时关掉（和日记选择弹层一样）。设置页里的“AI 接入”模块还是原样。
+- **打开直接停在最新的一条**。以前接回旧对话之后用的是平滑滚动，一打开能看到它从头滑到底。现在：
+  - `restore()` 在插入旧消息前把 `jumpToEnd` 置真；`useLayoutEffect`（依赖 `messages, voiceStart`）看到它就在浏览器画这一帧**之前**直接跳到底，并记下 `jumped`，紧跟的那个平滑滚动 effect 这一次跳过。平时新来一条消息还是平滑滚。
+  - 重新显示这一页（`active` 变真）也改成 `useLayoutEffect`：`display: none` 会让浏览器把滚动位置清零，画之前就跳回去。
+  - “直接跳”写成 `behavior: "instant"`，外面套了 try/catch：老一点的安卓 WebView 不认识这个值会报错，报错就退回不带 behavior 的 `scrollTo`（页面没有设 `scroll-behavior`，它也是直接跳）。
+  - 接回来的消息（没有 `at` 的）外面包一层 `.chat-restored`，里面的 `.animate-rise` 不播；助手那一块 `main` 去掉了 `stagger`，切回来时整块也不再从下面浮上来。
+- **到期时间**：`shared/dates.ts` 加了 `fmtPlanExpiry(iso, withYear)`，按手机本地时区取日期和时分。以前 `PlanSettings` 用 `expiresAt.slice(0, 10)` 取的是 UTC 的日期，跨日时会差一天，一并换掉。
+- **走查**：两套都加了 `head()`（看得见那一页的 `.page-head`）和 `modelSheet()`。网页走查在“刷新后数据还在”之前 `page.addInitScript(traceScroll)`，每一帧记下助手页离底部差多少像素（`scrollTrace()` 取最大值）；“重新打开后接着上次的对话”里断言最大值不超过 4 像素、而且确实量到过比一屏长的页面。应用内走查加了：悬浮窗开着时按返回只收起它；开通卡密前后页头右边的变化。
+- **坑**：
+  - 走查里的 `assistantDone()`（往输入框里填一个字、等发送按钮能点）会让 Playwright 把输入框滚进视野，**打断正在进行的平滑滚动**，对话停在离底部几百像素的地方。量“是不是停在最底下”时别用它：直接等页面自己说完再量。
+  - **同一时间有另一个会话在改同一份代码**。1.9.1 是它在 2026-12-19 晚上打的（演示视频、“安全复核”在 `release/` 里），1.9.2 是这个会话接着做的。`scrollToEnd("instant")`、`.chat-restored`、`fmtPlanExpiry`、`aria-haspopup`、FileProvider 路径收窄（`file_paths.xml`、`native.ts` 的备份子目录）是它加的，都保留了。每次 Edit 之前重新 Read；版本号往上走，不回头覆盖它的产物。
+- **第三张证书**：见第十八节末尾。`keystore.properties` 指向 `shiguang-release-3.jks`，上一张的密码在 `keystore.release-2.properties`。
+- **文档和推广**：README 的界面表、功能一览和“最近更新”（加了“页头和模型设置”“安装包换了签名证书”两条）；使用指南里“界面是怎么排的”和“接入真实 AI”的开头；常见问题“换了证书或包名”一节改成三张证书的说法，写明换证书不保证一直干净、申诉才是长久之计，以及套餐用户要先解绑；构建说明的“签名”、发版说明的指纹；推广页和推广图「最近更新」改成 1.9.2，第一条换成拾光AI。
+- **验证**（2026-12-20，都在 1.9.2 的构建上）：`check` 1217 项全过；`walkthrough` 418 项、`walkthrough:native` 191 项全过。走查新查了：导航是 拾光AI / 计划 / 记账 / 设置、页头里没有标题、左边写着“本机规则 / 没有接模型”、右边是“模型设置”；刷新接回旧对话和从计划页切回来时，露出来的每一帧都贴着底部；320 宽下页头放得下；悬浮窗里的内容、关掉后回到对话、Esc 和安卓返回键只收起悬浮窗；开通卡密前后页头右边的变化。README 截图（20 张 + 门面图）、推广截图（24 个界面 × 2 种宽度）、推广图（11 张 + 分享封面）都重新生成，11 张推广图过了看图的审阅；推广页在 390 / 768 / 1280 / 1920 四种宽度下没有横向溢出、控制台报错和裂图。APK 1.9.2 双包（64 位 79,149,626 字节、32 位 55,334,919 字节），v1/v2/v3 签名有效，证书指纹 `07626e78…`；和 1.9.1 相比只有清单（版本号）和签名文件不同，网页文件和 `dist` 逐个相同；个人信息扫描只命中套餐的域名。
+
+**还没验证的**：真机上的样子（没有设备）——换证书后那台手机还报不报，要装上才知道；页头的两个胶囊、悬浮窗和“打开直接停在最新一条”在真机 WebView 上的表现（尤其是状态栏高度稍后才报回来的那一瞬间）也要装机看。
+
+## 三十四、1.10.0：预算和周期账单、留意和早晚简报、撤销、倒数日、习惯的热力图和成就
+
+用户此前让调研同类产品（小豆等）有什么功能值得加，列了 11 个；“按照你的建议开始做”做的是其中六个。用户没有给 AI 的 Key，所以这一版新添的都是本机规则，不经过模型；接真实模型的那几条路径没有新改动，也照旧没有用真 Key 测过。
+
+- **数据**：`shared/budget.ts`（`budgetSchema`、`recurringBillSchema`、`budgetView`、`dueDateOf`）、`shared/countdown.ts`（`countdownSchema`、`nextOccurrence`、`countdownDays`、`countdownLabel`），`core/budget.ts`、`core/countdown.ts`、`core/notices.ts`。预算、周期账单、倒数日各存在 `kv` 的一格（`budget`、`recurringBills`、`countdowns`），没有建新表；`shared/api.ts` 加了 `CommitRecord`、`Notice`、`BudgetState`；`web/src/shared.ts` 把两个新的 shared 文件一起转出去。选择性备份多出 `budget | bills | countdowns` 三项：预算和账单跟在“transactions”那一组里，倒数日跟在“events”里；旧备份里没有这些也能导入（`restoreBudget`、`restoreCountdowns` 收到 `undefined` 就不动）。
+- **每月预算和周期账单**：预算只算支出，`budgetView` 给出用掉的百分比、还能花多少、按剩下的天数每天还能花多少。周期账单是 名称 / 每月几号（1–28）/ 金额 / 分类，`lastPosted` 记着最近一次自动记账的月份。`api.applyRecurringBills()` 把“日子到了（`day <= 今天`）且这个月还没记”的账单各记一笔支出，备注以 `BILL_NOTE`（“周期账单：”）开头，返回记了几笔。它只在两个时刻跑：应用启动、页面重新可见（`App.tsx` 里监听 `visibilitychange`）——是“打开应用时自动记”，不是后台定时。新添一条账单时这个月的日子已经过了就不补记，表单里照实说。记账页合计下面是 `BudgetCard`（`ledger-budget`），点开是 `BudgetSheet`（`budget-bills`）。账单的分类画成颜色点加名字，不用 `CategoryTag`——它认的是日程的分类，会把“居家”写成“生活”。
+- **倒数日和纪念日**：`Countdown { title; date; yearly; note }`。每年都过的算到下一次，不重复的过了那天就停在原来那天。入口在「计划」右上角菜单的「倒数日」行（`PlanSection` 多了 `"countdown"`，`PlanDetail` 里画 `CountdownSection`：`countdown-list` / `countdown-item` / `countdown-days`），一行右边写着最近的一条；计划页在每日安排下面出 `CountdownStrip`（`day-countdowns`，最近的两条）；一项可以“加到日程”（生成一条不限时间的待办）。
+- **留意**（`buildNotices`）：只看本机的记录，按要紧程度排——半小时内刚自动记的周期账单 → 预算超了或用掉 80% 以上 → 连着打了 3 天以上、今天还没打的习惯（最多两条）→ 3 天内到期、这个月还没记的账单 → 倒数日就在今天或明天 → 今天还有 6 项以上有钟点的安排没做。阈值是文件开头的 `JUST_POSTED_MS`、`BUDGET_WARN_PERCENT`、`BUSY_DAY`、`BILL_SOON_DAYS`。计划页“今日安排”下面是 `NoticeCard`（`plan-notices`），每一行是一个按钮，点了去记账页，或者习惯、倒数日那一块。`useNotices` 每分钟重取一次。
+- **早晚简报**：`briefLines` 用同一份事实写两句话的全文。早上先说今天有几项安排、今天是或明天的日子、刚记的账、今天要付的账，再说习惯和预算，最多三句，最后一句是接下来能做的一件事；晚上说做完了几项、习惯打没打，提醒写总结。`native.ts` 里两条简报的标题没变，正文换成这两句；说的是哪一天由 `briefTarget` 定（那个点今天还没过就说今天，过了就说明天）。正文在登记提醒的时候写好，之后记录有变化会重新登记；通知发出去就不会再改（使用指南的已知限制里写了）。
+- **确认之后可以撤销**：`commitActions`（排程确认也走它）的返回值里多一个 `record: CommitRecord`，记着写了哪些 `eventIds`、`transactionIds`、`entryIds`、`habits`。`api.undoCommit(record)` 在一个事务里逐项撤：账目和日程要“还在、而且之后没改过”（`untouched`：`updatedAt <= createdAt`，且不是完成、跳过的状态）才删，改过的只计数不碰；身体记录和打卡撤掉对应的行和那一天。返回 `{ undone, kept }`，由 `undoWritten` 写进提示：全撤了是“已撤回 N 项”，有没动的是“撤回了 N 项；有 M 项之后改过，没有动”，早就不在了是“这几项已经不在了，没有可撤的”。`ActionsCard` 确认之后显示「撤销」；`PlanCard` 只对这次新建的日程显示（原来就有、只是定了时间的那些本来就在日程里，撤不回去）。只有 `kept === 0` 卡片才退回待确认，不然停在“已写入”——否则看着像没写进去。
+- **习惯的热力图和成就**：`HabitInsights.tsx` 里两张。`HabitHeatmap`（`habit-heatmap`）：近 12 周、从周一起，一天一格，深浅按这天打了几个习惯分四级，格子带 `data-level` 和 `data-date`，整张是一个 `role="img"`。`HabitAchievements`（`habit-achievements`）：卡片 `habit-milestone-<id>`，带 `data-reached`；成就是 `shared/habits.ts` 的 `habitMilestones`——第一次打卡、同时坚持三个习惯、连着 3 / 7 / 30 / 100 天、累计 100 / 500 次，做到了的写着哪一天做到的。没有习惯时两张都不画。
+- **测试和走查**：`test-core.ts` 加了预算、周期账单、倒数日、提醒和简报、备份带上新东西、撤销、里程碑几组，一共 1300 项。网页走查加了五步：记账页的预算和周期账单、计划页的倒数日和留意、习惯页的热力图和成就、确认之后撤销、周期账单到了日子自动记（截图 32–37）。应用内走查加了“早晚简报：正文照本机的记录写，确认后的卡片能撤”（`02b-native-undo.png`）。
+- **文档和推广**：使用指南加了“预算和周期账单”“倒数日和纪念日”“留意和早晚简报”“确认之后可以撤销”四节和功能表里的几行；隐私说明写了留意和简报只读本机的记录、备份里多了什么；常见问题加了“周期账单没有自动记，或者记重复了”“确认之后想反悔”，换证书那一节写明 1.10.0 用的还是第三张证书；构建说明的项目结构；README 的界面表、功能一览和“最近更新”（1.10.0 的六条，下面是 1.9 和 1.8.0）。推广页「最近更新」的标题改成 1.10.0，清单前面加这六条，下面放四台小手机（`.fresh`：预算、留意、倒数日、热力图）；推广图「最近更新」那张重画（清单换成这六条，更早的压成一段小字）。
+- **验证**（2026-12-21，都在 1.10.0 的最终构建上）：`check` 1300 项全过；`walkthrough` 469 项（47 步）、`walkthrough:native` 196 项全过。走查新查了：预算卡没设和设了以后的文字、超了以后的说法、不横向溢出；账单的添加、类别、列表里写着下次哪天、加进来不在账本里多记一笔、能改金额；倒数日的添加、每年重复、近的排前面、加到日程、删除，菜单那一行和计划页上的一行；点“留意”里的句子进到记账页或倒数日；热力图从 12 周前的周一起一天一格、深浅、390 和 320 宽不溢出，成就卡做到了的写着日期、没做到的写着差多少；卡片上撤销、对话里说“确认”之后也能撤、改过的不收回、日程加进去之后能撤；周期账单导入后打开就记、再打开不重复记、“留意”里说一声、不设预算回到入口、自动记的那一笔能改能删；早晚简报两句的全文（应用内走查）。README 截图 26 张、推广截图（28 个界面 × 2 种宽度）、推广图 11 张都从最终构建重新生成，11 张推广图过了看图的审阅；推广页在 390 / 768 / 1280 / 1920 下没有横向溢出、控制台报错、失败的请求，显示着的图都加载了，320 到 861 宽抽查过新加的那一段是两台一行。APK 1.10.0 双包（64 位 79,159,741 字节、32 位 55,345,036 字节），`versionCode` 32，权限、架构、入口和 1.9.2 相同；v1/v2/v3 签名有效，证书指纹 `07626e78…`；和 1.9.2 相比只有网页文件（10 个带哈希的脚本和样式、`index.html`）、清单（版本号）和签名文件不同，`classes.dex`、`resources.arsc` 和其余条目逐个相同；包里 24 个网页文件和 `dist` 逐个相同；个人信息扫描 0 命中（只搜到套餐接口的域名）。
+
+**这次踩的坑**：
+
+- **`Table.delete()` 的返回值在两种存储里不一样**。内存版返回删没删到；IndexedDB 版原来直接拿删除请求的结果（`undefined`）当返回值，在浏览器里永远是 `false`。走查里“撤销”弹的是“这几项已经不在了”，行其实已经删了。`store.idb.ts` 的 `delete` 改成先读一次再删（同一个事务里）；`undoCommit` 也不靠返回值（先 `get`，在就删、就算一项）。两套存储都走的逻辑，别拿 `delete` 的返回值当判断。
+- **走查的时钟会被钉死**。“今天的建议”那一步在同一个浏览器上下文里另开一页并 `clock.setFixedTime`，主页面从此也不走了，关掉那一页、`fastForward` 都不管用。要靠时间流逝的检查（比如自动记账要等 `createdAt` 落在过去）放到一个**新的 `browser.newContext`** 里跑，那里没有装假时钟；或者绕开时间（导入一份 `lastPosted` 为空的账单，看它记不记）。
+- **助手忙着的时候说的话会被丢掉**。`send()` 见 `busy` 就直接返回，卡片刚出现就 `say()` 的下一句没发出去。走查里用 `sayWhenIdle`：等页头上的“正在回答”没了再发。
+- **名字里带中文数字会被本机规则当成金额**（“撤销测试一 9”里的“九”），测试用的名字改用甲 / 乙 / 丙。已确认的卡片上不显示名字，按确认前数出来的序号找那一张（`dones().nth(index)`）。
+- **只撤回一部分时**，卡片原来直接退回“待确认”，看着像没写进去：现在只有 `kept === 0` 才退回去。
+- **同一句提示连弹两次**会触发 React 严格模式的报错，断言用 `.last()`。
+- **给看图的审阅写说明要照着代码写**：这次凭记忆把横版主视觉里两台手机的位置写反了，它照着说明报了一条“次要”的出入，图本身没问题（第三十二节记过一次同类的事）。
+- **推广页**：`.fresh` 在窄屏上原来按 `38vw` 算手机的宽，390 宽的屏幕上两台加间距正好比版心宽出一点，挤成一台一行；768 宽又是三台一行、剩一台。改成 `grid`，两列 `minmax(0, 210px)`，手机的宽用 `100cqw` 跟着格子走（`li` 上 `container-type: inline-size`，`.crop` 早就是这么写的）。「最近更新」的导语还写着“和 1.3 相比”（从 1.6.0 起就没改），换成“前六条是 1.10.0 新添的，后面是此前各版加上的”。**改版本号的时候把附近的“和 X 相比”一起搜一遍。**
+- **查“裂图”要先看这张图是不是根本不显示**。推广页有两组图按宽度二选一（页头两侧的手机、「过一天」里吸顶的那一块和每一步的小图），窄屏下隐藏的那一组永远不加载，`complete` 一直是 `false`。只数没有隐藏祖先的那一些。
+- **页面设了平滑滚动**，`scrollIntoView` 之后 150 毫秒截图停在半路上；要 `behavior: "instant"`。
+- **走查会卡住不报错**：第一遍跑到“自己的背景图”那一步导出备份的地方停了二十多分钟（`download.path()` 没有超时），那段时间这台机器上 PowerShell 也起不来；没查到原因，重新跑一遍 47 步全过。卡住时先看 `demo-shots` 里最后一张截图的时间，再用 `DEBUG=pw:api` 重跑，日志的最后一条调用就是停下的地方。
+- **在这个 shell 里 `wmic`、`tasklist` 的 `/参数` 会被当成路径改写**（`/value` 变成 `V:/alue`），要加 `MSYS_NO_PATHCONV=1`；要查一个进程是谁起的、命令行是什么，用 `wmic process where "ProcessId=…" get ProcessId,ParentProcessId,CommandLine /format:csv`（`/format:list` 的输出按空行切不开）。
+
+**还没验证的**：真机上的样子（没有设备）——周期账单“打开应用时自动记”在真机上回到前台的时机、早晚简报两条通知在各个系统上的显示（正文比以前长了）、预算和账单的悬浮窗、热力图在窄屏和大字号下挤不挤，都要装机看。接真实模型的行为照旧只用模拟的回应测过。
+
+## 三十五、1.10.1：卡密重装和换机不用再找人工解绑
+
+用户报告：同一个卡密，应用重装之后激活提示“已经绑定到其他设备上”。
+
+**原因**：设备的编号原来是应用自己生成的随机编号（`dev_` 开头，存在本机 kv 的 `planDevice`），密钥对在系统密钥库里。卸载重装时这两个都没了，服务器上那张卡还绑着旧的设备标记 → 激活被 409「这张卡密已经绑在别的设备上」拒绝。此前的唯一办法是后台解绑（卡密列表 → 设备 → 解绑），买家得找发行方。
+
+**做法**（服务端和客户端各一半，两边配合）：
+
+- **服务端**（`relay-site/app/relay.php` 的 `plan_activate` 绑定逻辑重写）：
+  - **同一台设备、公钥变了**（= 重装过，密钥对是新生成的）：直接换上新公钥，退掉旧公钥名下的凭证（旧私钥已不存在，那些凭证本来就废了）。没有间隔、不用找管理员。
+  - **换到另一台设备**：按「换机间隔」自助换绑——删掉这张卡其它的设备行和全部凭证、绑到新设备、记 `plan_cards.rebound_at`（`plan_ensure_column` 补列）。换绑后旧手机马上不能用（凭证没了，`ensurePlan` 换新被拒，`lastError` 写明原因，自动回本机规则）。间隔没到时拒绝并带 `rebindAfter`（秒），错误文案写清楚还要等多久；每一次自助换绑记审计「套餐自助换绑」。
+  - 间隔在后台设置：`plan_rebind_hours`，默认 24 小时（`PLAN_REBIND_HOURS_DEFAULT`），0 = 不许自助换机、维持旧行为。`relay_config()` 多了 `rebindHours`，`relay_save` 收 0–87600。「激活后 N 天有效」的卡换绑不顺延（`activated_at` 不动，原有的规矩）。
+- **后台**（`assets/relay.js`）：设置表单多「换机间隔（小时）」；「快速发卡」和设备弹层的说明改成新说法。
+- **客户端**：设备的编号改用安卓系统给这台应用的（`Settings.Secure.ANDROID_ID`；从 Android 8 起按应用签名分配，**重装不变**，恢复出厂或换签名证书才会变）。`PlanKeyPlugin` 加了 `deviceId()`，`native.ts` 用 `setPlanDeviceId` 换上；`core/plan.ts` 的 `deviceIdOf` 先用本机已存的编号（升级应用、没清数据的老用户不变），没有时用系统的（`android-` 前缀，服务端 `relay_valid_device` 认这种格式），读不到或不合式退回随机编号。
+- **老用户的影响**：升级应用（不清数据）编号不变、绑定照旧；卸载重装会换成系统编号，服务器上等于换了一台设备，走一次自助换绑——`rebound_at` 是 0，第一次直接成。
+- **测试**（`test-core.ts`）：假服务器照新规矩重写——绑定**按卡密记**（`bindings: Map<code, {device, reboundAt}>`），同设备重装直接换公钥，换设备按间隔；加了「套餐：重装和换机」一步：重装直接激活、换绑成功、旧手机被拒后 `lastError` 写明原因、间隔内被拒（说清楚还要几小时）、过了间隔成功、间隔 0 时提示找卖家、系统编号钩子读不到或不合式退回随机编号。**1311 项**。
+- **文档**：faq「买了卡密没收到，或者激活不了」拆成重装（直接重新激活）和换手机（自助换绑、急用联系）两种情况；guide 的套餐说明；privacy 里设备编号的说法（随机编号 → 系统按应用分配、重装不变）；README 的套餐条目和「最近更新」加了 1.10.1 一条；plan.html 的「包含」「说明」和设备编号说明；relay-site/README 的后台清单（第 4 条换机间隔、第 9 条重装和换机不用人工处理）和爱发电的方案说明模板。
+- **验证**（2026-12-21，1.10.1 的构建）：`check` 1311 项、`walkthrough` 469 项、`walkthrough:native` 196 项全过（假桥的 `PlanKey` 加了 `deviceId` 桩，回固定的 `0123456789abcdef`）。APK 双包（64 位 79,159,907 字节、32 位 55,345,197 字节），`versionCode` 33，权限、架构、入口和 1.10.0 相同；v1/v2/v3 签名有效，证书指纹 `07626e78…`；和 1.10.0 相比只有网页文件（9 个带哈希的脚本、`index.html`）、`classes.dex` 和 `assets/dexopt/baseline.prof`（新增了 deviceId 方法）、清单（版本号）和签名文件不同，`resources.arsc` 和其余条目逐个相同；包里 24 个网页文件和 `dist` 逐个相同；个人信息扫描 0 命中（只搜到套餐接口的域名）。
+
+**这次踩的坑**：
+
+- **假服务器最初把绑定写成全局一份**（`state.code`/`state.publicKey`），可云端备份的用例是一台手机一张卡密，多台手机一激活就乱了。改成按卡密记 `bindings`，和真服务器的 `plan_devices`（按 card_id）对齐。
+- **走查里设备编号的断言有两处**（激活时一处、对话请求一处），只改了第一处，跑出来 195/1 才补上第二处。改了编号格式，两边都要搜一遍 `/^dev_/`。
+- **换签名证书会让 ANDROID_ID 变**（它按应用签名算）：又多了一个不要轻易换证书的理由。现在这张证书（`07626e78…`）签的包，重装后编号不变。
+
+**还没验证的**：真机上重装后 ANDROID_ID 是否真的不变（理论上是；各家厂商没有逐一验证过）。**服务端的改动要部署到 api.ianit.top 才生效**（`app/relay.php` 必须传；`assets/relay.js` 是后台的换机间隔；`plan.html` 的文案一起传）。没部署时买家重装还是会被拒，只能后台解绑。README 的设置页截图里页脚还写着 1.10.0，下一版重新截图时一起换。

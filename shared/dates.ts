@@ -55,6 +55,12 @@ export function weekdayLabel(date: string): string {
   return WEEKDAYS[parseDateKey(date).getDay()];
 }
 
+/** 套餐时间来自带时区的接口，按手机本地时间显示，避免截取 UTC 日期导致跨日。 */
+export function fmtPlanExpiry(iso: string, withYear = false): string {
+  const d = new Date(iso);
+  return `${withYear ? d.getFullYear() + "年" : ""}${d.getMonth() + 1}月${d.getDate()}日 ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
 export function fmtDateCN(date: string): string {
   const d = parseDateKey(date);
   return `${d.getMonth() + 1}月${d.getDate()}日`;

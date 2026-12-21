@@ -1,9 +1,11 @@
-// "设置"页：AI 接入、助手记忆、个人画像、提醒、数据与备份、云端备份。
-import { useEffect, useRef, useState, type ReactNode } from "react";
+// "设置"页：AI 接入、助手记忆、个人画像、外观（主题和背景）、提醒、数据与备份、云端备份。
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, Bell, Brain, ChevronRight, CircleUserRound, CloudUpload, Database, KeyRound, MessagesSquare, Moon, Paintbrush, SlidersHorizontal, Download, Eye, EyeOff, FlaskConical, Mic, Trash2, Upload, X, BadgeCheck } from "lucide-react";
+import { Ban, Bell, Brain, Check, CircleUserRound, CloudUpload, Database, ImagePlus, KeyRound, MessagesSquare, Moon, Paintbrush, Pipette, SlidersHorizontal, Download, Eye, EyeOff, FlaskConical, Mic, Trash2, Upload, X, BadgeCheck } from "lucide-react";
 import { api } from "../api";
 import { saveBackup } from "../backup";
+import { BACKGROUND_URLS } from "../backgrounds";
+import { shrinkWallpaper } from "../wallpaper";
 import {
   allowMicrophone,
   hasVoice,
@@ -19,40 +21,62 @@ import { hearOnce, hearWithSystem, sayOnce } from "../voice";
 import { normalizeAiEndpoint, sameAiEndpoint } from "../../../core/ai/endpoint";
 import { defaultAsrModels, resolveVoiceInput, voiceUnavailableNote, type VoiceInput } from "../../../core/voice";
 import type { ParsedBackup } from "../../../core/transfer";
-import { useAddMemory, useBootstrap, useForgetAllMemories, useHabits, useMemories, useSaveSettings, keys } from "../hooks";
+import { useAddMemory, useBootstrap, useForgetAllMemories, useHabits, useMemories, useSaveSettings, useWallpaper, keys } from "../hooks";
 import type { BackupGroup, BootstrapResponse, ChatTheme, CloudBackupEntry, CloudVault, ImportPreview, MemoryKind, PlanPublic, SettingsUpdate, ThemeOption } from "../shared";
 import {
+  ACCENT_SWATCHES,
   BACKUP_GROUPS,
+  BACKGROUND_NAMES,
+  BACKGROUND_OPTIONS,
   DEFAULT_AI_BASE_URL,
   DEFAULT_AI_MODEL,
+  DEFAULT_ACCENT,
+  DEFAULT_PAPER,
   MEMORY_KINDS,
   MEMORY_KIND_LABELS,
   MEMORY_SOURCE_LABELS,
+  PAPER_SWATCHES_DARK,
+  PAPER_SWATCHES_LIGHT,
   PLAN_CATALOG,
+  THEME_NAMES,
+  THEME_OPTIONS,
   planBuyLink,
   WEEKDAYS,
+  appearanceLabel,
   categoryMeta,
+  defaultBackground,
+  deriveTheme,
   fmtDateCN,
+  fmtPlanExpiry,
   formatBackupKey,
+  isDarkPaper,
+  normalizeHex,
+  pairedBackground,
   parseBackupKey,
   yuan,
   type AiTestResponse,
   type AiProbeTarget,
+  type AppearanceSettings as AppearancePrefs,
+  type BuiltinBackground,
+  type ThemeVars,
 } from "../shared";
-import { Hint, HintText, toast, Button, Card, Field, Note, Select, Sheet, TextInput, TextArea, Toggle, useConfirm } from "../components/ui";
+import { GroupList, Hint, HintText, SubPageBack, toast, Button, Card, Field, Note, Select, Sheet, TextInput, TextArea, Toggle, useConfirm } from "../components/ui";
 import { DeviceModelSettings } from "../components/DeviceModelSettings";
 import { activePersona } from "../../../shared/personas";
 import { PersonaSettings } from "../components/PersonaSettings";
 
-/** 一个可以单独保存的设置区块，有改动时才出现保存按钮。这一块是干什么的写在问号里，不另起一行说明 */
-function SettingsCard({ title, description, dirty, saving, onSave, children }: { title: string; description?: ReactNode; dirty: boolean; saving: boolean; onSave: () => void; children: ReactNode }) {
+/** 一个可以单独保存的设置区块，有改动时才出现保存按钮。这一块是干什么的写在问号里，不另起一行说明。
+ *  untitled：放在弹层里用（弹层自己有标题），这里不再写一遍标题 */
+function SettingsCard({ title, description, dirty, saving, onSave, untitled = false, children }: { title: string; description?: ReactNode; dirty: boolean; saving: boolean; onSave: () => void; untitled?: boolean; children: ReactNode }) {
   return (
     <Card className="p-5">
-      <div className="flex items-center gap-1.5">
-        <h2 className="font-display text-[18px] font-semibold">{title}</h2>
-        {description && <Hint text={description} about={title} />}
-      </div>
-      <div className="mt-4 flex flex-col gap-4">{children}</div>
+      {!untitled && (
+        <div className="flex items-center gap-1.5">
+          <h2 className="font-display text-[18px] font-semibold">{title}</h2>
+          {description && <Hint text={description} about={title} />}
+        </div>
+      )}
+      <div className={`${untitled ? "" : "mt-4"} flex flex-col gap-4`}>{children}</div>
       {dirty && (
         <div className="mt-5 border-t border-line pt-4">
           <Button variant="accent" block onClick={onSave} loading={saving}>
@@ -216,14 +240,14 @@ function PlanSettings() {
         <div className="flex min-w-0 items-center gap-1.5 text-[14px] font-medium">
           <BadgeCheck className="size-4 shrink-0 text-accent" aria-hidden />
           拾光套餐
-          <Hint about="拾光套餐" text="不用自己填 Key，也不用注册账号。买一张卡密，在这台手机上激活，直接用拾光配套的模型接口。卡密和这台手机绑定，换手机要另外开通；每天能调用的次数有上限。" />
+          <Hint about="拾光套餐" text="不用自己填 Key，也不用注册账号。买一张卡密，在这台手机上激活，直接用拾光配套的模型接口。卡密和这台手机绑定：应用重装后用原卡密重新激活就行；换新手机可以自助换绑，两次换机要隔开一段时间，急用联系卖家解绑。每天能调用的次数有上限。" />
         </div>
         <span className={`shrink-0 rounded-full px-2 py-0.5 text-[11.5px] ${plan.active ? "bg-accent-soft text-accent-deep" : "bg-line/60 text-ink-soft"}`}>{status}</span>
       </div>
 
       {plan.active && (
         <p className="mt-1.5 text-[12px] text-ink-soft">
-          {plan.planName || "按月套餐"} · {fmtDateCN(plan.expiresAt.slice(0, 10))} 到期{plan.codeHint ? ` · 卡密 ${plan.codeHint}` : ""}
+          {plan.planName || "按月套餐"} · {fmtPlanExpiry(plan.expiresAt, true)} 到期{plan.codeHint ? ` · 卡密 ${plan.codeHint}` : ""}
           {" · "}今天已用 {plan.usedToday} 次{plan.dailyLimit > 0 ? ` / ${plan.dailyLimit} 次` : ""}
         </p>
       )}
@@ -281,7 +305,7 @@ function PlanSettings() {
               size="sm"
               variant="ghost"
               onClick={async () => {
-                if (!(await confirm({ title: "在这台手机上移除套餐？", message: "套餐记录会从这台手机删掉。卡密本身仍然有效，换手机要先联系客服解绑。", confirmText: "移除", danger: true }))) return;
+                if (!(await confirm({ title: "在这台手机上移除套餐？", message: "套餐记录会从这台手机删掉。卡密本身仍然有效，重装或换手机后用原卡密重新激活就行。", confirmText: "移除", danger: true }))) return;
                 await run("remove", () => api.removePlan(), "已经移除");
               }}
               loading={busy === "remove"}
@@ -312,7 +336,14 @@ function PlanSettings() {
 
 // ───────────── AI 接入 ─────────────
 
-function AiSettings() {
+/** 这一块的说明：设置页上在标题旁的问号里，助手页的弹层里在弹层标题旁 */
+export const AI_SETTINGS_HINT = "选择适合你的方式。记录保存在手机上，使用云端时会发送本次请求所需的内容。";
+
+/**
+ * sheet：在助手页的弹层里显示（弹层自己有标题和问号），这里不再写一遍标题。
+ * 助手页点页头的状态或“模型设置”打开的就是它，不用切到设置页。
+ */
+export function AiSettings({ sheet = false }: { sheet?: boolean }) {
   const bootstrap = useBootstrap();
   const { persist, saving } = usePersist();
   const ai = bootstrap.data?.settings.ai;
@@ -389,7 +420,7 @@ function AiSettings() {
   };
 
   return (
-    <SettingsCard title="AI 接入" description="选择适合你的方式。记录保存在手机上，使用云端时会发送本次请求所需的内容。" dirty={dirty} saving={saving} onSave={saveAll}>
+    <SettingsCard title="AI 接入" description={sheet ? undefined : AI_SETTINGS_HINT} untitled={sheet} dirty={dirty} saving={saving} onSave={saveAll}>
       <PlanSettings />
       <Field label="使用方式" hint={provider === "device" ? "已保存的云端 Key 不会用于本机模式。" : "没有 Key 时，自动模式使用本机规则。"}>
         <Select
@@ -749,43 +780,72 @@ function ProfileSettings() {
   );
 }
 
-// ───────────── 外观 ─────────────
+// ───────────── 外观：主题和背景 ─────────────
 
-/** 三个选项的小预览用的是固定的颜色，不跟着当前主题变：白底、黑底、一半一半 */
-const THEME_CHOICES: Array<{ value: ThemeOption; label: string; hint: string; paper?: string }> = [
-  { value: "light", label: "浅色", hint: "白底", paper: "#ffffff" },
-  { value: "dark", label: "深色", hint: "黑底", paper: "#0e0e10" },
-  { value: "system", label: "跟随系统", hint: "随手机的深浅设置" },
-];
+/** 每套主题下面的一句小字 */
+const THEME_HINTS: Record<ThemeOption, string> = {
+  light: "白底",
+  cream: "带背景图",
+  mint: "带背景图",
+  sky: "带背景图",
+  sakura: "带背景图",
+  lavender: "带背景图",
+  ocean: "带背景图",
+  leaf: "带背景图",
+  dark: "黑底",
+  system: "跟着手机变",
+  custom: "自己配色",
+};
 
-/** 预览里那几条“字”的横线 */
-function PreviewLines({ ink }: { ink: string }) {
+/**
+ * 一套主题的小样：一小块页面（底色、一张卡片、一行字、一个主色圆点），配了背景的连背景一起画。
+ * 外面套一层 data-theme，里面用的就是那套主题的变量，所以小样和真换上去的颜色一模一样
+ */
+function ThemeSwatch({ dataTheme, vars, background, className = "" }: { dataTheme: string; vars?: ThemeVars; background?: BuiltinBackground; className?: string }) {
   return (
-    <>
-      <div className="h-[7px] w-9 rounded-full" style={{ background: ink }} />
-      <div className="mt-2 h-[5px] w-14 rounded-full" style={{ background: ink, opacity: 0.3 }} />
-      <div className="mt-1.5 h-[5px] w-6 rounded-full" style={{ background: ink, opacity: 0.3 }} />
-    </>
+    <div data-theme={dataTheme} style={vars as CSSProperties | undefined} className={`relative h-[58px] overflow-hidden rounded-[8px] bg-paper ${className}`}>
+      {background && <img src={BACKGROUND_URLS[background]} alt="" className="absolute inset-0 size-full object-cover" />}
+      {background && <div className="absolute inset-0 bg-paper/55" />}
+      <div className="relative m-2 h-[42px] rounded-[7px] bg-card/90 p-2 shadow-card">
+        <div className="h-[6px] w-8 rounded-full bg-ink" />
+        <div className="mt-1.5 h-[4px] w-12 rounded-full bg-ink/30" />
+        <div className="absolute bottom-2 right-2 size-3 rounded-full bg-accent" />
+      </div>
+    </div>
   );
 }
 
-function ThemePreview({ option }: { option: (typeof THEME_CHOICES)[number] }) {
+/** 一排可以点的颜色，最后一个是“自己选”：点开系统给的取色器 */
+function SwatchPicker({ label, value, options, onChange }: { label: string; value: string; options: ReadonlyArray<string>; onChange: (hex: string) => void }) {
+  const current = value.toLowerCase();
+  const inList = options.some((hex) => hex.toLowerCase() === current);
   return (
-    <div className="flex h-[46px] overflow-hidden rounded-[8px] border border-ink/10">
-      {option.paper ? (
-        <div className="min-w-0 flex-1 p-1.5" style={{ background: option.paper }}>
-          <PreviewLines ink={option.value === "dark" ? "#f1f1f3" : "#18181b"} />
-        </div>
-      ) : (
-        <>
-          <div className="min-w-0 flex-1 bg-white p-1.5">
-            <PreviewLines ink="#18181b" />
-          </div>
-          <div className="min-w-0 flex-1 bg-[#0e0e10] p-1.5">
-            <PreviewLines ink="#f1f1f3" />
-          </div>
-        </>
-      )}
+    <div>
+      <div className="text-[13px] font-medium text-ink-soft">{label}</div>
+      <div role="radiogroup" aria-label={label} className="mt-2 flex flex-wrap gap-2">
+        {options.map((hex) => {
+          const on = hex.toLowerCase() === current;
+          return (
+            <button
+              key={hex}
+              type="button"
+              role="radio"
+              aria-checked={on}
+              aria-label={hex}
+              onClick={() => onChange(hex)}
+              className={`grid size-9 place-items-center rounded-full border-2 transition active:scale-95 ${on ? "border-ink" : "border-transparent"}`}
+            >
+              <span className="size-7 rounded-full" style={{ background: hex }} />
+            </button>
+          );
+        })}
+        <label className={`grid size-9 cursor-pointer place-items-center rounded-full border-2 ${inList ? "border-transparent" : "border-ink"}`}>
+          <span className="relative grid size-7 place-items-center rounded-full text-white" style={{ background: value }}>
+            <Pipette size={13} strokeWidth={2} />
+            <input type="color" aria-label={`自己选${label}`} value={current} onChange={(event) => onChange(event.target.value)} className="sr-only" />
+          </span>
+        </label>
+      </div>
     </div>
   );
 }
@@ -793,35 +853,159 @@ function ThemePreview({ option }: { option: (typeof THEME_CHOICES)[number] }) {
 function AppearanceSettings() {
   const bootstrap = useBootstrap();
   const { persist, saving } = usePersist();
-  const saved = bootstrap.data?.settings.appearance.theme ?? "light";
-  const [choice, setChoice] = useState<ThemeOption>(saved);
+  const wallpaper = useWallpaper();
+  const fileInput = useRef<HTMLInputElement>(null);
+  const [reading, setReading] = useState(false);
+  const saved = bootstrap.data?.settings.appearance ?? { theme: "light", accent: DEFAULT_ACCENT, paper: DEFAULT_PAPER, background: "none" };
+  const [choice, setChoice] = useState<AppearancePrefs>(saved);
+  const custom = deriveTheme(choice.accent, choice.paper);
+  const dirty =
+    choice.theme !== saved.theme ||
+    choice.background !== saved.background ||
+    (choice.theme === "custom" && (choice.accent !== saved.accent || choice.paper !== saved.paper));
+
+  // 选一套主题：纸白和几套浅色主题是“一整套”，连配好的背景一起换；深色、跟随系统和自定义没有配背景，背景保持原样
+  const pickTheme = (theme: ThemeOption) =>
+    setChoice((current) => {
+      const paired = defaultBackground(theme);
+      return { ...current, theme, background: theme === "light" || paired !== "none" ? paired : current.background };
+    });
+
+  /** 选好的图在手机上缩小、压过，存进本机；背景换成“自己的图”（点保存才真正用上） */
+  const readImage = async (file: File | undefined) => {
+    if (!file) return;
+    setReading(true);
+    try {
+      await api.setWallpaper(await shrinkWallpaper(file));
+      setChoice((current) => ({ ...current, background: "custom" }));
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "这张图用不了", "error");
+    } finally {
+      setReading(false);
+      if (fileInput.current) fileInput.current.value = "";
+    }
+  };
+
+  const save = async () => {
+    // 选了“自己的图”却还没有图：图还没存进去，照实说一声，先按“无”保存
+    const next = choice.background === "custom" && !wallpaper.data ? { ...choice, background: "none" as const } : choice;
+    if (next !== choice) toast("还没有选图片，背景先按“无”保存");
+    if (await persist({ appearance: next })) setChoice(next);
+  };
 
   return (
-    <SettingsCard
-      title="外观"
-      dirty={choice !== saved}
-      saving={saving}
-      onSave={() => persist({ appearance: { theme: choice } })}
-    >
+    <SettingsCard title="外观" dirty={dirty} saving={saving} onSave={() => void save()} description="选一套主题，连它配好的背景一起换；背景也可以单独换成别的，或者用自己的一张图。">
+      <input ref={fileInput} type="file" accept="image/*" aria-label="选择背景图片" className="sr-only" onChange={(event) => void readImage(event.target.files?.[0])} />
       <div role="radiogroup" aria-label="主题" className="grid grid-cols-3 items-stretch gap-2">
-        {THEME_CHOICES.map((option) => {
-          const on = choice === option.value;
+        {THEME_OPTIONS.map((theme) => {
+          const on = choice.theme === theme;
           return (
             <button
-              key={option.value}
+              key={theme}
               type="button"
               role="radio"
               aria-checked={on}
-              onClick={() => setChoice(option.value)}
-              className={`min-w-0 rounded-[16px] border p-2.5 text-left transition active:scale-[0.98] ${on ? "border-ink" : "border-line"}`}
+              aria-label={THEME_NAMES[theme]}
+              onClick={() => pickTheme(theme)}
+              className={`min-w-0 rounded-[16px] border p-2 text-left transition active:scale-[0.98] ${on ? "border-ink" : "border-line"}`}
             >
-              <ThemePreview option={option} />
-              <div className={`mt-2 text-[14px] ${on ? "font-semibold" : "font-medium"}`}>{option.label}</div>
-              <div className="text-[12px] leading-snug text-ink-faint">{option.hint}</div>
+              {theme === "system" ? (
+                <div className="relative h-[58px] overflow-hidden rounded-[8px]">
+                  <div className="absolute inset-y-0 left-0 w-1/2">
+                    <ThemeSwatch dataTheme="light" className="h-full rounded-none" />
+                  </div>
+                  <div className="absolute inset-y-0 right-0 w-1/2">
+                    <ThemeSwatch dataTheme="dark" className="h-full rounded-none" />
+                  </div>
+                </div>
+              ) : (
+                <ThemeSwatch
+                  dataTheme={theme === "custom" ? (isDarkPaper(choice.paper) ? "custom-dark" : "custom-light") : theme}
+                  vars={theme === "custom" ? custom : undefined}
+                  background={theme === "custom" || theme === "dark" ? undefined : pairedBackground(theme)}
+                />
+              )}
+              <div className={`mt-2 truncate text-[14px] ${on ? "font-semibold" : "font-medium"}`}>{THEME_NAMES[theme]}</div>
+              <div className="text-[12px] leading-snug text-ink-faint">{THEME_HINTS[theme]}</div>
             </button>
           );
         })}
       </div>
+
+      {choice.theme === "custom" && (
+        <div className="flex flex-col gap-4 rounded-[16px] bg-paper p-4" data-testid="custom-theme">
+          <SwatchPicker label="主色" value={choice.accent} options={ACCENT_SWATCHES} onChange={(accent) => setChoice((current) => ({ ...current, accent: normalizeHex(accent) ?? current.accent }))} />
+          <SwatchPicker label="底色" value={choice.paper} options={[...PAPER_SWATCHES_LIGHT, ...PAPER_SWATCHES_DARK]} onChange={(paper) => setChoice((current) => ({ ...current, paper: normalizeHex(paper) ?? current.paper }))} />
+        </div>
+      )}
+
+      <div className="text-[13px] font-medium text-ink-soft">背景</div>
+      <div role="radiogroup" aria-label="背景" className="grid grid-cols-4 gap-2">
+        {BACKGROUND_OPTIONS.map((background) => {
+          const on = choice.background === background;
+          const isCustom = background === "custom";
+          return (
+            <button
+              key={background}
+              type="button"
+              role="radio"
+              aria-checked={on}
+              aria-label={BACKGROUND_NAMES[background]}
+              onClick={() => {
+                setChoice((current) => ({ ...current, background }));
+                if (isCustom && !wallpaper.data) fileInput.current?.click();
+              }}
+              className={`min-w-0 rounded-[14px] border p-1.5 text-center transition active:scale-[0.98] ${on ? "border-ink" : "border-line"}`}
+            >
+              <div className="relative aspect-[3/4] overflow-hidden rounded-[9px] bg-paper">
+                {isCustom ? (
+                  wallpaper.data ? (
+                    <img src={wallpaper.data.dataUrl} alt="" className="absolute inset-0 size-full object-cover" />
+                  ) : (
+                    <div className="grid size-full place-items-center text-ink-faint">
+                      <ImagePlus size={20} strokeWidth={1.6} />
+                    </div>
+                  )
+                ) : background === "none" ? (
+                  <div className="grid size-full place-items-center text-ink-faint">
+                    <Ban size={18} strokeWidth={1.6} />
+                  </div>
+                ) : (
+                  <img src={BACKGROUND_URLS[background]} alt="" className="absolute inset-0 size-full object-cover" />
+                )}
+                {on && (
+                  <span className="absolute right-1 top-1 grid size-5 place-items-center rounded-full bg-ink text-card">
+                    <Check size={12} strokeWidth={3} />
+                  </span>
+                )}
+              </div>
+              <div className={`mt-1 truncate text-[12px] ${on ? "font-semibold" : "font-medium"}`}>{BACKGROUND_NAMES[background]}</div>
+            </button>
+          );
+        })}
+      </div>
+      {choice.background === "custom" && (
+        <div className="flex flex-wrap items-center gap-2">
+          <Button size="sm" variant="outline" onClick={() => fileInput.current?.click()} loading={reading}>
+            {wallpaper.data ? "换一张图" : "选一张图"}
+          </Button>
+          {wallpaper.data && (
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => {
+                void api
+                  .setWallpaper(null)
+                  .then(() => setChoice((current) => ({ ...current, background: current.background === "custom" ? "none" : current.background })))
+                  .catch((err: unknown) => toast(err instanceof Error ? err.message : "没删掉", "error"));
+              }}
+            >
+              移除
+            </Button>
+          )}
+          <span className="text-[12px] leading-relaxed text-ink-faint">自己选的图只存在这台手机上，不进备份。</span>
+        </div>
+      )}
     </SettingsCard>
   );
 }
@@ -1011,7 +1195,7 @@ function VoiceSettings() {
     <Card className="p-5" testId="voice-settings">
       <div className="flex items-center gap-1.5">
         <h2 className="font-display text-[18px] font-semibold">语音对话</h2>
-        <Hint about="语音对话" text="在 AI 助手点话筒进入全屏对话，不经过输入法。点「说完了」发送这一句，点「结束对话」退出并放弃还在录的内容。" />
+        <Hint about="语音对话" text="在拾光AI页点话筒进入全屏对话，不经过输入法。点「说完了」发送这一句，点「结束对话」退出并放弃还在录的内容。" />
       </div>
 
       {!hasVoice ? (
@@ -1870,7 +2054,7 @@ function ChatThemeSettings() {
       <HintText
         className="text-[12.5px] text-ink-soft"
         label="换的是哪些东西"
-        text="只换 AI 助手里消息的样子（气泡、头像、尾巴）。推荐和建议的便签、待确认的卡片、提醒设置都不变；换完回到助手页就能看到。"
+        text="只换拾光AI里消息的样子（气泡、头像、尾巴）。推荐和建议的便签、待确认的卡片、提醒设置都不变；换完回到拾光AI就能看到。"
       />
     </SettingsCard>
   );
@@ -1902,11 +2086,7 @@ export function SettingsPage({ current, onSelect }: { current: SettingsModule | 
     const Panel = MODULES[current].panel;
     return (
       <div className="flex flex-col gap-2" key={current}>
-        <div className="page-head">
-          <button onClick={() => onSelect(null)} aria-label="返回设置" className="-ml-2 flex min-h-11 w-fit items-center gap-1.5 px-2 text-[15px] font-medium text-accent-deep">
-            <ArrowLeft size={18} />设置
-          </button>
-        </div>
+        <SubPageBack label="设置" onClick={() => onSelect(null)} />
         <Panel />
       </div>
     );
@@ -1914,7 +2094,7 @@ export function SettingsPage({ current, onSelect }: { current: SettingsModule | 
   const { profile, assistant, reminders, appearance } = data.settings;
   const detail: Record<SettingsModule, string> = {
     profile: profile.name || "作息与目标",
-    appearance: { light: "浅色", dark: "深色", system: "跟随系统" }[appearance.theme],
+    appearance: appearanceLabel(appearance.theme, appearance.background),
     reminders: reminders.enabled ? "已开启" : "已关闭",
     // 套餐在用时先说套餐：这一栏显示的应该是此刻真正在用的那一个
     ai: data.plan?.active ? `套餐 · 还剩 ${data.plan.daysLeft} 天` : data.aiMode === "demo" ? "本机规则" : data.aiMode === "device" ? "本机模型" : data.aiModel,
@@ -1932,25 +2112,16 @@ export function SettingsPage({ current, onSelect }: { current: SettingsModule | 
         <h1 className="font-display text-[26px] font-semibold leading-tight">设置</h1>
       </div>
       {CATEGORIES.map(({ title, modules }) => (
-        <section key={title} aria-label={title}>
-          <h2 className="mb-2 px-2 text-[13px] font-medium text-ink-soft">{title}</h2>
-          <div className="glass-surface divide-y divide-line/70 overflow-hidden rounded-[20px] border">
-            {modules.map((key) => {
-              const { title: label, icon: Icon } = MODULES[key];
-              return (
-                <button key={key} aria-label={label} onClick={() => onSelect(key)}
-                  className="flex min-h-[54px] w-full items-center gap-3 px-4 text-left transition active:bg-paper-deep">
-                  <Icon size={19} strokeWidth={1.7} className="shrink-0 text-ink-soft" />
-                  <span className="shrink-0 text-[15px] font-medium">{label}</span>
-                  <span className="ml-auto min-w-0 truncate text-[13px] text-ink-soft">{detail[key]}</span>
-                  <ChevronRight className="-ml-1 shrink-0 text-ink-faint" size={16} />
-                </button>
-              );
-            })}
-          </div>
-        </section>
+        <GroupList
+          key={title}
+          title={title}
+          items={modules.map((key) => {
+            const { title: label, icon: Icon } = MODULES[key];
+            return { label, icon: <Icon size={19} strokeWidth={1.7} />, detail: detail[key], onClick: () => onSelect(key) };
+          })}
+        />
       ))}
-      <p className="text-center text-xs text-ink-soft">拾光 1.6.0 · 数据默认保存在本机</p>
+      <p className="text-center text-xs text-ink-soft">拾光 1.10.1 · 数据默认保存在本机</p>
     </div>
   );
 }

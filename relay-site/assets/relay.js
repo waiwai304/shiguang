@@ -103,12 +103,14 @@
             <small>是上限：客户端要得再多也只给到这个数。</small></label>
           <label>每张卡每天最多调用<input name="dailyLimit" type="number" min="0" max="1000000" placeholder="200">
             <small>0 表示不限；单张卡可以在「编辑卡密」里单独设。按北京时间的自然日算。</small></label>
+          <label>换机间隔（小时）<input name="rebindHours" type="number" min="0" max="87600" placeholder="24">
+            <small>卡密已绑在别的设备时，两次自助换机最少隔开的时间；0 是不许自助换机，只能在「卡密 → 设备」里解绑。重装应用不受它管：同一台手机重新激活直接生效。</small></label>
           <label>状态<select name="enabled"><option value="1">启用</option><option value="0">停用</option></select></label>
           <div class="row-actions"><button class="primary" id="relay-save">保存</button><button type="button" id="relay-test">测试连接</button></div>
         </form>
         <p class="muted small">客户端用卡密开通后拿到凭证，请求带上 <code>Authorization: Bearer &lt;凭证&gt;</code>、设备号和这台手机的签名，三样都对才转发。上游的 Key 只保存在服务器上，不会下发给客户端。</p>
       </div>
-      <div class="panel"><h2>快速发卡</h2><p class="muted">一个卡密绑定一台设备；换手机要在「卡密」里解绑后重新开通。</p>
+      <div class="panel"><h2>快速发卡</h2><p class="muted">一个卡密绑定一台设备。应用重装后用原卡密重新激活就行；换新手机按上面的「换机间隔」自助换绑，急用也可以在「卡密 → 设备」里解绑。</p>
         <form id="plan-quick" class="stack">
           <label>使用对象<input name="name" placeholder="客户或备注名" required maxlength="64"></label>
           <label>到期时间（北京时间）<input name="expires" type="datetime-local" required></label>
@@ -178,7 +180,7 @@
     <div class="row-actions"><button id="plan-code-copy">复制</button><button id="plan-code-copy-plain" hidden>复制卡密（一行一个）</button>
       <button id="plan-code-copy-lines" hidden>复制成完整的话</button><button class="primary" data-close="plan-code">完成</button></div></dialog>
   <dialog id="plan-devices"><div class="dialog-title"><h2 id="plan-devices-title">设备</h2><button type="button" data-close="plan-devices" aria-label="关闭">关闭</button></div>
-    <p class="muted small">设备标识由客户端生成的随机编号哈希而来，解绑后客户端需要重新激活。</p>
+    <p class="muted small">设备标识由安卓系统按应用生成，重装应用也不变；解绑后客户端需要重新激活。</p>
     <div class="table-wrap"><table><thead><tr><th>设备</th><th>首次</th><th>最近</th><th></th></tr></thead><tbody id="plan-device-rows"></tbody></table></div></dialog>`;
 
   const BACKUP_SECTION = `
@@ -254,6 +256,7 @@
     form.elements.temperature.value = config.temperature || '';
     form.elements.maxTokens.value = config.maxTokens || '';
     form.elements.dailyLimit.value = config.dailyLimit ?? '';
+    form.elements.rebindHours.value = config.rebindHours ?? '';
     form.elements.enabled.value = config.enabled ? '1' : '0';
     form.elements.key.value = '';
     form.elements.key.placeholder = config.hasKey ? '已保存 ' + (config.keyHint || '') + '，留空不修改' : '填入上游 API Key';
@@ -469,7 +472,7 @@
     button.disabled = true;
     try {
       const fields = {};
-      for (const name of ['base', 'key', 'publicBase', 'textModel', 'visionModel', 'temperature', 'maxTokens', 'dailyLimit', 'enabled']) {
+      for (const name of ['base', 'key', 'publicBase', 'textModel', 'visionModel', 'temperature', 'maxTokens', 'dailyLimit', 'rebindHours', 'enabled']) {
         fields[name] = form.elements[name].value;
       }
       await post('relay_save', fields);

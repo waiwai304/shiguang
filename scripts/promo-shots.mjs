@@ -4,6 +4,8 @@
 // 其中拆目标的步骤是脚本里写好的几句，由应用自己的界面排成待确认的待办。
 // 前置：先 npm run build 和 npm run shots（README 的界面是从那里转来的）。
 // 预览服务（127.0.0.1:5180）没开的话，脚本会自己起一个，截完关掉。运行：npm run promo:shots
+// 只重出其中几张（别的截图是带着入场动画截的，每重拍一次像素都会变一点，推广图也就跟着变）：
+//   npm run promo:shots -- only settings advice      流程照旧走一遍，只把点名的这几张写成文件
 import { spawn, spawnSync } from "node:child_process";
 import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -17,8 +19,11 @@ const README_SHOTS = path.join(ROOT, "docs", "images");
 const OUT = path.join(ROOT, "promo", "images", "app");
 const PHONE = { width: 390, height: 844 };
 const NOW = new Date("2026-12-12T09:41:00+08:00");
+/** `-- only a b`：只写出点名的这几张，其余的文件不动 */
+const onlyAt = process.argv.indexOf("only");
+const ONLY = onlyAt > 0 ? process.argv.slice(onlyAt + 1).filter((name) => /^[a-z-]+$/.test(name)) : null;
 /** README 里拍好的界面（npm run shots 生成），直接拿来转 */
-const FROM_README = ["today", "assistant", "ledger", "life-log", "habits", "report", "recall", "review", "daily-plan", "voice", "memory", "sticky-note", "dark", "health", "backup"];
+const FROM_README = ["plan", "assistant", "ledger", "life-log", "habits", "report", "recall", "review", "daily-plan", "voice", "memory", "sticky-note", "dark", "health", "backup", "budget", "countdown", "notices", "habit-heatmap"];
 /** 网页里用的宽度：780 是 2 倍图，390 给窄屏和小图用 */
 const WIDTHS = [780, 390];
 
@@ -28,8 +33,12 @@ const fail = (message) => {
 };
 
 await mkdir(OUT, { recursive: true });
-// 清掉上一次的产物和出错时留下的现场
-for (const name of await readdir(OUT)) if (name.endsWith(".webp") || name === "_fail.png") await rm(path.join(OUT, name), { force: true });
+// 清掉上一次的产物和出错时留下的现场（只重出几张的时候，别把其它的也清了）
+for (const name of await readdir(OUT)) {
+  if (!name.endsWith(".webp") && name !== "_fail.png") continue;
+  if (ONLY && !ONLY.includes(name.replace(/-\d+\.webp$/, ""))) continue;
+  await rm(path.join(OUT, name), { force: true });
+}
 
 // ───────────── 预览服务 ─────────────
 
@@ -57,8 +66,26 @@ const settings = async (page, name) => {
   await tab(page, "设置");
   await page.getByTestId("settings-index").getByRole("button", { name, exact: true }).click();
 };
-// 限定在底部导航里：助手页标题旁的问号写着「说明：AI 助手现在怎么回答」，不限定会撞名
-const assistant = (page) => page.locator('nav[aria-label="主导航"]').getByRole("button", { name: "AI 助手" }).click();
+/** “计划”页本身：停在里面点开的某一块上时先退回来（右上角的“更多”只在计划页本身上有） */
+const planHome = async (page) => {
+  await tab(page, "计划");
+  const back = page.getByRole("button", { name: "返回计划" });
+  if (await back.count()) await back.click();
+  await page.getByRole("button", { name: "更多", exact: true }).waitFor();
+};
+/** “计划”页里点进去的一块。身体数据、每日回顾、周报、回忆收在右上角的菜单里；习惯打卡、日记是计划页上的两张卡 */
+const planSection = async (page, name) => {
+  await planHome(page);
+  if (name === "习惯打卡") await page.getByTestId("today-habits").getByRole("button", { name: /^习惯打卡/ }).click();
+  else if (name === "日记") await page.getByTestId("plan-diary").getByRole("button", { name: /^日记/ }).click();
+  else {
+    await page.getByRole("button", { name: "更多", exact: true }).click();
+    await page.getByTestId("plan-menu").getByRole("button", { name, exact: true }).click();
+  }
+  await page.getByRole("button", { name: "返回计划" }).waitFor();
+};
+// 限定在底部导航里：助手页页头上也有“模型设置”之类的按钮，不限定时别的名字可能撞上
+const assistant = (page) => page.locator('nav[aria-label="主导航"]').getByRole("button", { name: "拾光AI", exact: true }).click();
 const input = (page) => page.getByPlaceholder("想做什么、想问什么");
 /** 助手页一直挂在文档里（切走时只是藏起来），所以找当前页面上的元素时要限定在看得见的那一块 */
 const shown = (page) => page.locator("main:visible");
@@ -101,14 +128,16 @@ const cleanTop = (anchor) =>
       }
     }
     if (!box) return 0;
-    // 整个页面在滚的时候，上沿就是视口顶上；否则是那个滚动容器自己的顶边
-    const edge = box === document.scrollingElement ? 0 : box.getBoundingClientRect().top;
-    // 上沿附近的每一行字各占多高（按文字节点一行一行地量，不是按整段）
+    // 整个页面在滚的时候，上沿就是视口顶上；否则是那个滚动容器自己的顶边。
+    // 页头是吸顶的、不透明：看得见的上沿其实是页头的底边，按它算，不然字会被页头拦腰盖住
+    const head = box.querySelector?.(".page-head");
+    const edge = head ? head.getBoundingClientRect().bottom : box === document.scrollingElement ? 0 : box.getBoundingClientRect().top;
+    // 上沿附近的每一行字各占多高（按文字节点一行一行地量，不是按整段）。页头里的字不跟着滚，不算
     const lines = [];
     for (const main of document.querySelectorAll("main")) {
       const walker = document.createTreeWalker(main, NodeFilter.SHOW_TEXT);
       for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-        if (!node.textContent.trim() || node.parentElement.getBoundingClientRect().width === 0) continue;
+        if (!node.textContent.trim() || node.parentElement.getBoundingClientRect().width === 0 || node.parentElement.closest(".page-head")) continue;
         const range = document.createRange();
         range.selectNodeContents(node);
         for (const rect of range.getClientRects()) if (rect.height > 0 && rect.height < 40 && rect.bottom > edge - 240 && rect.top < edge + 100) lines.push(rect);
@@ -147,7 +176,7 @@ const newPage = async (context) => {
   const page = await context.newPage();
   await page.clock.setFixedTime(NOW);
   await page.goto(BASE, { waitUntil: "networkidle" });
-  await page.getByText("今天还是一张白纸").waitFor({ timeout: 15_000 });
+  await input(page).waitFor({ timeout: 15_000 });
   return page;
 };
 /** 往前数几天的日期（按北京时间算） */
@@ -162,6 +191,13 @@ const snap = async (page, name, note = "") => {
   taken.set(name, await page.screenshot({ type: "png" }));
   console.log(`  ${name}${note ? `（${note}）` : ""}`);
 };
+/** 一块内容在截图里占的百分比（推广页和推广图按这组数从截图里把它裁出来）。padTop：便签顶上的胶带伸在卡片外面，往上多留一点 */
+const frameOf = (locator, padTop = 0) =>
+  locator.evaluate((element, pad) => {
+    const rect = element.getBoundingClientRect();
+    const f = (value) => Math.round(value * 100) / 100;
+    return `--l:${f((rect.left / innerWidth) * 100)};--t:${f(((rect.top - pad) / innerHeight) * 100)};--r:${f((rect.right / innerWidth) * 100)};--b:${f((rect.bottom / innerHeight) * 100)}`;
+  }, padTop);
 
 try {
   // ───────────── 网页里的界面 ─────────────
@@ -173,11 +209,34 @@ try {
   await tab(page, "设置");
   await page.getByTestId("settings-index").waitFor();
   await quiet(page);
+  // 页脚那一行（版本号）正好压在滚动区的下沿上，被切成半行、露在导航栏上面，截图里藏掉。
+  // 先等入场动画走完再量：列表是错开时间往上滑进来的，页脚排在最后一个，动画没走完时它还在下面几像素的地方，量着像没被切
+  await settle(page);
+  await page.evaluate(() => {
+    for (const footer of document.querySelectorAll('[data-testid="settings-index"] p')) {
+      const main = footer.closest("main");
+      if (!main) continue;
+      const edge = main.getBoundingClientRect().bottom;
+      const rect = footer.getBoundingClientRect();
+      if (rect.height > 0 && rect.top < edge - 1 && rect.bottom > edge + 1) footer.style.visibility = "hidden";
+    }
+  });
   await snap(page, "settings");
 
+  // 计划页的“今天的建议”便签：第一屏里它是安排卡下面的第二张，只露出一个头。推广页和推广图里从手机里抬出来的那张卡片
+  // 从这一张里裁（单独滚到它）。把取景打出来，对得上 promo/index.html 和 promo-posters.mjs 里写的那组数
+  await tab(page, "计划");
+  const advice = page.getByTestId("daily-plan");
+  await advice.waitFor({ timeout: 20_000 });
+  await quiet(page);
+  // 便签是带着缩放弹进来的：等它走完再滚、再量，不然每次量到的位置都不一样
+  await advice.evaluate((element) => Promise.all(element.getAnimations({ subtree: true }).map((animation) => animation.finished)));
+  await advice.evaluate((element) => element.scrollIntoView({ block: "center" }));
+  await snap(page, "advice", "计划页滚到建议便签");
+  console.log(`  取景（建议卡）：${await frameOf(advice, 14)}`);
+
   // 日记：先写几篇（两个组，一篇是以前补写的），拍一张列表，再拍一张写了一半的编辑器
-  await tab(page, "数据");
-  await page.getByRole("tab", { name: "日记", exact: true }).click();
+  await planSection(page, "日记");
   const diary = shown(page).getByTestId("diary");
   const write = async (title, group, text, before = 0, snapName) => {
     await diary.getByRole("button", { name: "写日记" }).click();
@@ -199,13 +258,13 @@ try {
   await snap(page, "diary");
 
   // 回忆：搜索框空着时是某一天的时间线
-  await page.getByRole("tab", { name: "回忆", exact: true }).click();
+  await planSection(page, "回忆");
   await page.getByLabel("搜索记录").waitFor();
   await quiet(page);
   await snap(page, "recall-day");
 
   // 月报
-  await page.getByRole("tab", { name: "周报", exact: true }).click();
+  await planSection(page, "周报");
   await page.getByRole("tab", { name: "按月", exact: true }).click();
   await page.getByTestId("report-card").waitFor({ timeout: 20_000 });
   await quiet(page);
@@ -219,7 +278,7 @@ try {
   const app = await newPage(appContext);
   await loadSamples(app);
 
-  await tab(app, "今天");
+  await tab(app, "计划");
   await app.getByText("今日安排").waitFor();
   await app.evaluate(() => window.__native.shareText("【提醒】明天上午 10 点到社区医院复诊，记得带卡。"));
   const sheet = app.getByRole("dialog", { name: "分享到拾光" });
@@ -303,12 +362,14 @@ try {
   // ───────────── 转成 WebP ─────────────
   console.log("转成 WebP");
   const sources = new Map();
-  for (const [name, png] of taken) sources.set(name, png);
+  for (const [name, png] of taken) if (!ONLY || ONLY.includes(name)) sources.set(name, png);
   for (const name of FROM_README) {
+    if (ONLY && !ONLY.includes(name)) continue;
     const file = path.join(README_SHOTS, `${name}.png`);
     if (!(await readFile(file).catch(() => null))) fail(`没有找到 ${file}。先运行 npm run shots。`);
     sources.set(name, await readFile(file));
   }
+  if (ONLY) for (const name of ONLY) if (!sources.has(name)) fail(`没有叫 ${name} 的界面。`);
   const converter = await browser.newPage();
   let total = 0;
   for (const [name, png] of sources) {

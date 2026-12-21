@@ -1,7 +1,7 @@
 // AI 助手：说几句话排一天、记一笔账、查这个月花了多少、问安排或身体数据；
 // 也可以直接点话筒用语音说（安卓应用里），或者上传手表截图识别数据、粘贴通知生成行程。
 // 要写入的内容一律先给出待确认的卡片。
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { VoiceConversation, type VoiceCaption } from "../components/VoiceConversation";
 import { cancelLocalModel } from "../local-model-native";
 import { DiaryPicker } from "../components/DiaryPicker";
@@ -12,9 +12,10 @@ import { api } from "../api";
 import { compressImage, toSourceImage } from "../images";
 import { useBootstrap, useIngestNotification } from "../hooks";
 import { useVoiceTalk, voiceEnabled } from "../voice";
-import { fmtDateCN, todayLocal, type AiMode, type ExtractResponse, type InboxItem, type PlanDraft, type ProposedAction, type UploadRef, type VisionResult } from "../shared";
-import { Hint, HintText, toast, Button, Sheet, TextArea, TextInput, useConfirm } from "../components/ui";
-import { ActionsCard, AnswerCard, NoticeCard, PlanCard, VisionCard } from "../components/AssistantCards";
+import { fmtDateCN, fmtPlanExpiry, todayLocal, type AiMode, type ExtractResponse, type InboxItem, type PlanDraft, type ProposedAction, type UploadRef, type VisionResult } from "../shared";
+import { HintText, toast, Button, Sheet, TextArea, TextInput, useConfirm } from "../components/ui";
+import { AI_SETTINGS_HINT, AiSettings } from "./SettingsPage";
+import { ActionsCard, AnswerCard, NoticeCard, PlanCard, VisionCard, type SavedCounts } from "../components/AssistantCards";
 
 /** 别的页面跳过来时想让助手直接开始做的事 */
 export type AssistantRequest = { kind: "plan"; text?: string; date?: string } | { kind: "vision" } | { kind: "notice" };
@@ -64,7 +65,7 @@ interface ActionsMessage extends Timed {
   degraded?: string;
   state: "ready" | "discarded" | "done";
   /** 在对话里说“确认”写进去的，或者卡片上报的保存结果 */
-  saved?: { events: number; transactions: number; entries: number; timed: boolean };
+  saved?: SavedCounts;
 }
 
 interface VisionMessage extends Timed {
@@ -157,11 +158,14 @@ export function AssistantPage({ active, intent, onIntentHandled }: { active: boo
   const [busy, setBusy] = useState(false);
   const [noticeOpen, setNoticeOpen] = useState(false);
   const [picker, setPicker] = useState(false);
+  /** 页头的状态和“模型设置”点开的弹层：模型设置的内容在悬浮窗里看，不切到设置页 */
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [scope, setScope] = useState<DiaryScope>();
   const privateMessages = useRef(new Set<number>());
   useEffect(() => {
     if (active) return;
     setPicker(false);
+    setSettingsOpen(false);
     setScope(undefined);
     const ids = privateMessages.current;
     privateMessages.current = new Set();
@@ -171,6 +175,10 @@ export function AssistantPage({ active, intent, onIntentHandled }: { active: boo
   const fileRef = useRef<HTMLInputElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
+  /** 接回来的旧对话要显示出来了：这一帧画出来之前先跳到最新的一条，不要让人看着它从头滑到底 */
+  const jumpToEnd = useRef(false);
+  /** 这一帧已经跳过底了，跟着的那个“平滑滚到底”就不再跑 */
+  const jumped = useRef(false);
   /** 缩略图用的临时地址，关掉卡片或离开页面时释放 */
   const objectUrls = useRef<string[]>([]);
   const live = useRef({ busy, messages });
@@ -228,7 +236,10 @@ export function AssistantPage({ active, intent, onIntentHandled }: { active: boo
           ];
         });
       // 接在前面：读到旧对话的时候，用户可能已经说上了新的一句
-      if (saved.length) setMessages((prev) => [...saved, ...prev]);
+      if (saved.length) {
+        jumpToEnd.current = true;
+        setMessages((prev) => [...saved, ...prev]);
+      }
     } catch {
       // 读不出旧对话不影响继续聊
     } finally {
@@ -284,18 +295,42 @@ export function AssistantPage({ active, intent, onIntentHandled }: { active: boo
   const scrollToEnd = (behavior: ScrollBehavior = "smooth") => {
     const scroller = endRef.current?.closest(".page-scroll") as HTMLElement | null;
     if (scroller) {
-      scroller.scrollTo({ top: scroller.scrollHeight, behavior });
+      if (behavior !== "instant") {
+        scroller.scrollTo({ top: scroller.scrollHeight, behavior });
+        return;
+      }
+      // “instant” 是较新的写法，老一点的安卓 WebView 不认识它会直接报错：报错就退回 “auto”（页面没有设平滑滚动，它也是一下子跳过去）
+      try {
+        scroller.scrollTo({ top: scroller.scrollHeight, behavior: "instant" });
+      } catch {
+        scroller.scrollTo({ top: scroller.scrollHeight });
+      }
       return;
     }
     endRef.current?.scrollIntoView({ behavior, block: "end" });
   };
+  // 接回来的旧对话很长。等页面画完再滚，人会先看见最上面那几句，再看着它一路滑到底；
+  // 所以在浏览器画这一帧之前就直接跳到最新的那条（一打开就是这样，没有滚动的过程）
+  useLayoutEffect(() => {
+    if (!jumpToEnd.current) return;
+    jumpToEnd.current = false;
+    jumped.current = true;
+    if (voiceStart === null) scrollToEnd("instant");
+  }, [messages, voiceStart]);
+
   useEffect(() => {
+    // 这一帧已经跳过底了，跟着的那个“平滑滚到底”就不再跑
+    if (jumped.current) {
+      jumped.current = false;
+      return;
+    }
     if (voiceStart === null) scrollToEnd();
   }, [messages, busy, voiceStart]);
 
-  // 这一页是藏着而不是卸掉的，重新显示时直接跳到最新的那条
-  useEffect(() => {
-    if (active) scrollToEnd("auto");
+  // 这一页是藏着而不是卸掉的：藏起来（display: none）时浏览器会把滚动位置清零，
+  // 重新显示时同样在画出来之前就跳到最新的那条
+  useLayoutEffect(() => {
+    if (active) scrollToEnd("instant");
   }, [active]);
 
   /** 把一句话交给助手。它自己判断是排程、记账、查数据还是闲聊，过程中的进展实时显示。返回这一轮回答的文字 */
@@ -356,7 +391,7 @@ export function AssistantPage({ active, intent, onIntentHandled }: { active: boo
             if (index < 0) return prev;
             const at = prev.length - 1 - index;
             if (ev.type === "cancelled") return prev.map((m, i) => (i === at ? { ...m as ActionsMessage, state: "discarded" } : m));
-            return prev.map((m, i) => (i === at ? ({ ...(m as ActionsMessage), state: "done", saved: { events: ev.events, transactions: ev.transactions, entries: ev.entries, timed: ev.timed } } as Message) : m));
+            return prev.map((m, i) => (i === at ? ({ ...(m as ActionsMessage), state: "done", saved: { events: ev.events, transactions: ev.transactions, entries: ev.entries, timed: ev.timed, record: ev.record } } as Message) : m));
           });
         } else if (ev.type === "error") {
           failed = true;
@@ -452,44 +487,58 @@ export function AssistantPage({ active, intent, onIntentHandled }: { active: boo
     }
   };
 
-  const modeLabel = aiMode === "demo" ? "本机规则" : aiMode === "device" ? "本机模型" : modelName || "已连接";
+  /** 页头左边：助手此刻的状态，和它用的是哪一个模型 */
+  const statusLabel = busy ? "正在回答" : aiMode === "live" ? "云端模型" : aiMode === "device" ? "本机模型" : "本机规则";
+  const modelLabel = aiMode === "demo" ? "没有接模型" : modelName || (aiMode === "device" ? "Qwen3" : "已连接");
+  /** 页头右边：开通了卡密就显示到期时间，没有卡密是“模型设置” */
+  const plan = bootstrap.data?.plan;
+  const [expiryDate, expiryTime] = plan?.expiresAt ? fmtPlanExpiry(plan.expiresAt).split(" ") : [];
+  const expiryLabel = plan?.expired ? "已到期" : "到期";
   /** 消息样式（设置 → 对话主题）：页面根节点带上 chat-* ，CSS 按这个换气泡的样子 */
   const chatTheme = bootstrap.data?.settings.assistant.chatTheme ?? "wechat";
-  const modeHint =
-    aiMode === "demo"
-      ? "现在由本机的规则理解你的话，不联网。规则能排程、记账、查安排和身体数据；识图只给示例。想让它更灵活，在设置里接入模型。"
-      : aiMode === "device"
-        ? `用的是装在这台手机上的本机模型${modelName ? `（${modelName}）` : ""}，不联网。`
-        : "用的是你填的模型接口。每次回答之前，会先读一遍这台手机上的安排、身体数据和账目，只取和这句话有关的部分，连同这句话一起发给它；不填 Key 时这些都不会离开手机。";
 
   /** 还显示着的那几条（丢掉的卡片不算），算时间和头像要用 */
   const shown = messages.filter((m) => !("state" in m && m.state === "discarded"));
 
   return (
     <div className={`flex flex-1 flex-col gap-3 chat-${chatTheme}`}>
-      {/* 页头吸顶：标题和现在用的回答方式一直看得见；聊天的内容从页头下面滚过去 */}
-      <header className="page-head flex items-center justify-between gap-3">
-        <div className="flex min-w-0 items-center gap-2">
-          <h1 className="font-sans text-[26px] font-bold leading-tight tracking-tight">AI 助手</h1>
-          <span className="inline-flex min-w-0 items-center gap-1.5 rounded-full bg-paper-deep px-2.5 py-1 text-[12px] text-ink-soft">
-            <span className="size-1.5 shrink-0 rounded-full" style={{ background: aiMode === "live" ? "var(--color-good)" : "var(--color-warn)" }} />
-            <span className="truncate">{modeLabel}</span>
-            <Hint about="AI 助手现在怎么回答" text={modeHint} />
+      {/* 页头吸顶，不放大标题：左边是助手此刻的状态和用的模型，右边是卡密的到期时间（没有卡密时是“模型设置”），
+          点哪一边都是在悬浮窗里打开模型设置，不离开这一页；聊天的内容从页头下面滚过去 */}
+      <header className="page-head flex items-center justify-between gap-2">
+        <button
+          type="button"
+          aria-haspopup="dialog"
+          onClick={() => setSettingsOpen(true)}
+          className="flex min-w-0 items-center gap-2 rounded-full bg-paper-deep py-1.5 pl-3 pr-3.5 text-left transition active:bg-paper"
+        >
+          <span
+            aria-hidden="true"
+            className={`size-2 shrink-0 rounded-full ${busy ? "animate-pulse" : ""}`}
+            style={{ background: aiMode === "live" ? "var(--color-good)" : "var(--color-warn)" }}
+          />
+          <span className="flex min-w-0 flex-col gap-1 leading-none">
+            <span className="truncate text-[13.5px] font-semibold text-ink">{statusLabel}</span>
+            <span className="truncate text-[11.5px] text-ink-soft">{modelLabel}</span>
           </span>
-        </div>
+        </button>
         <div className="flex shrink-0 items-center gap-2">
           {messages.length > 0 && (
             <button
               onClick={() => void clearConversation()}
               aria-label="清空对话"
               title="清空这段对话"
-              className="grid size-9 place-items-center rounded-full border border-line bg-card text-ink-soft transition active:bg-paper"
+              className="grid size-9 shrink-0 place-items-center rounded-full border border-line bg-card text-ink-soft transition active:bg-paper"
             >
               <Trash2 className="size-4" />
             </button>
           )}
-          <button onClick={() => setTab("settings", "ai")} className="shrink-0 rounded-full border border-line bg-card px-3 py-1.5 text-[12px] text-ink-soft">
-            {aiMode === "demo" ? "接入真实 AI" : "模型设置"}
+          <button
+            type="button"
+            aria-haspopup="dialog"
+            onClick={() => setSettingsOpen(true)}
+            className={`min-h-10 shrink-0 rounded-full border border-line bg-card px-2.5 py-1 text-[12px] whitespace-nowrap ${expiryDate ? "text-accent-deep" : "text-ink-soft"}`}
+          >
+            {expiryDate ? <>{expiryDate}<br />{expiryTime}{expiryLabel}</> : "模型设置"}
           </button>
         </div>
       </header>
@@ -615,7 +664,7 @@ export function AssistantPage({ active, intent, onIntentHandled }: { active: boo
               </>
             );
             return (
-              <div key={m.id}>
+              <div key={m.id} className={m.at ? undefined : "chat-restored"}>
                 {time && <div className="chat-time">{time}</div>}
                 <div className={row}>{body}</div>
               </div>
@@ -708,12 +757,16 @@ export function AssistantPage({ active, intent, onIntentHandled }: { active: boo
       {active && picker && bootstrap.data && (
         <DiaryPicker bootstrap={bootstrap.data} selection={scope} onClose={() => setPicker(false)}
           onChange={(next) => { setScope(next); setPicker(false); }}
-          onWrite={() => { setSection("diary"); setTab("health"); }} />
+          onWrite={() => { setSection("diary"); setTab("plan"); }} />
       )}
       {active && voiceStart !== null && (
         <VoiceConversation diaryCount={scope?.entries.length} voice={voice} captions={captions} device={aiMode === "device"} onEnd={closeVoice} />
       )}
       <NoticeSheet open={noticeOpen} onClose={() => setNoticeOpen(false)} onResult={handleNoticeResult} />
+      {/* 模型设置放在悬浮窗里：不离开这一页，改完关掉就能接着聊 */}
+      <Sheet open={settingsOpen} onClose={() => setSettingsOpen(false)} title="模型设置" hint={AI_SETTINGS_HINT}>
+        <AiSettings sheet />
+      </Sheet>
     </div>
   );
 }

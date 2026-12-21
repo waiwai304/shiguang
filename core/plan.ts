@@ -58,11 +58,27 @@ export function planServiceReady(): boolean {
   return platformOk && planConfigured();
 }
 
-/** 这台手机的编号：第一次用时生成，之后一直不变。卡密在服务端和它绑定 */
+/** 安卓应用里由系统给这台应用的设备编号（重装也不变）；网页和测试里没有这个钩子，用随机编号 */
+let nativeDeviceId: (() => Promise<string>) | null = null;
+
+/** 安卓应用启动时换上：读系统的设备编号，应用重装它也不变 */
+export function setPlanDeviceId(get: (() => Promise<string>) | null): void {
+  nativeDeviceId = get;
+}
+
+/** 这台手机的编号：安卓上用系统给这台应用的设备编号——重装应用它也不变，卡密不用解绑就能重新激活；
+ *  其它环境第一次用时生成一个随机的，之后一直不变。卡密在服务端和它绑定 */
 export async function deviceIdOf(store: Store): Promise<string> {
   const saved = text(await store.kv.get(DEVICE_KEY), 64);
   if (saved) return saved;
-  const id = newId("dev");
+  let fromSystem = "";
+  try {
+    fromSystem = nativeDeviceId ? text(await nativeDeviceId(), 64) : "";
+  } catch {
+    fromSystem = "";
+  }
+  // 服务端只认字母数字下划线连字符，记录里这格最多 64 个字（带 android- 前缀）；不合式就用随机的
+  const id = /^[A-Za-z0-9_-]{8,56}$/.test(fromSystem) ? `android-${fromSystem}` : newId("dev");
   await store.kv.set(DEVICE_KEY, id);
   return id;
 }

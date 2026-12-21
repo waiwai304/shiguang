@@ -174,7 +174,7 @@ export function describeInsight(i: Insight): string {
   }
 
   if (i.patterns.completion.total) sections.push(`【过去 ${HISTORY_DAYS} 天里的规律】\n${describePatterns(i.patterns)}`);
-  if (i.inboxPending) sections.push(`【待确认】有 ${i.inboxPending} 条事项还没处理，在「今天」页的“待确认的通知”里，用户问起时可以提醒一句`);
+  if (i.inboxPending) sections.push(`【待确认】有 ${i.inboxPending} 条事项还没处理，在「计划」页的“待确认的通知”里，用户问起时可以提醒一句`);
   if (i.memory.length) sections.push(`【关于用户，他自己说过的】这些是长期的，回答和排建议时都要遵守\n${describeMemories(i.memory)}`);
   // 更早对话的摘要不写在这里：助手会把它单独放在最近几轮对话的前面，离对话近一些
   if (i.taste.samples >= 3) sections.push(`【用户对助手给过的建议的取舍】\n${describeTaste(i.taste)}`);

@@ -9,7 +9,11 @@ import { LiveEngine } from "./ai/live";
 import type { SourceImage } from "./vision";
 import { analyzeImages } from "./vision";
 import { changeHabit, loadHabitLog, type HabitChange } from "./habit-log";
-import type { HabitLog } from "../shared/habits";
+import { habitKey, type HabitLog } from "../shared/habits";
+import { applyRecurringBills, deleteBill, loadBills, loadBudget, saveBill, saveBudget } from "./budget";
+import { countdownViews, deleteCountdown, loadCountdowns, saveCountdown } from "./countdown";
+import { buildNotices } from "./notices";
+import type { CountdownView } from "../shared/countdown";
 import { lifeReply } from "./agent/life-log";
 import { commitBatch, runAgent } from "./agent";
 import { createReview, getReview, listReviews } from "./review";
@@ -54,6 +58,8 @@ import type {
   AiTestResponse,
   BackupGroup,
   BootstrapResponse,
+  BudgetState,
+  CommitRecord,
   DailyRecommendation,
   DayDetail,
   ExportBundle,
@@ -63,6 +69,7 @@ import type {
   LedgerMonthTotal,
   LedgerSummary,
   MemoryInput,
+  Notice,
   PlanStreamEvent,
   ProposedAction,
   PublicSettings,
@@ -74,7 +81,8 @@ import type {
   TrendPoint,
   VisionResponse,
 } from "../shared/api";
-import type { Category, ChatTurn, DailyPlanRecord, EventItem, HealthRecord, InboxItem, MemoryItem, PlanDraft, Review, Settings, SettingsUpdate, Transaction } from "../shared/schemas";
+import type { Category, ChatTurn, DailyPlanRecord, EventItem, HealthRecord, InboxItem, MemoryItem, PlanDraft, Review, Settings, SettingsUpdate, Transaction, Wallpaper } from "../shared/schemas";
+import { loadWallpaper, saveWallpaper } from "./wallpaper";
 
 export interface LedgerResponse {
   from: string;
@@ -117,6 +125,23 @@ export interface LocalApi {
   updateTransaction(id: string, patch: unknown): Promise<Transaction>;
   deleteTransaction(id: string): Promise<void>;
 
+  // ───────────── 预算、周期账单、倒数日、本机规则的提醒 ─────────────
+  budget(): Promise<BudgetState>;
+  /** monthlyCents 为 0 是取消预算 */
+  setBudget(monthlyCents: number): Promise<BudgetState>;
+  /** 加一条周期账单；给了 id 是改那一条 */
+  saveBill(input: unknown, id?: string): Promise<BudgetState>;
+  deleteBill(id: string): Promise<BudgetState>;
+  /** 到了日子的周期账单自动记进账本。应用打开时调一次，返回记了几笔 */
+  applyRecurringBills(): Promise<number>;
+  countdowns(): Promise<CountdownView[]>;
+  saveCountdown(input: unknown, id?: string): Promise<CountdownView[]>;
+  deleteCountdown(id: string): Promise<CountdownView[]>;
+  /** 今天值得留意的事：只看本机的记录，不读通知 */
+  notices(): Promise<Notice[]>;
+  /** 把一次确认写进去的东西撤掉。之后改过的那几条不动，数在 kept 里 */
+  undoCommit(record: CommitRecord): Promise<{ undone: number; kept: number }>;
+
   // ───────────── 回忆 ─────────────
 
   /** 在日程、待办、账目和每日总结里找关键词。diary 为真时连日记一起找，只能由用户在“回忆”页里自己打开 */
@@ -138,7 +163,7 @@ export interface LocalApi {
   /** 清空对话记录。助手记下的偏好、行程、账目这些数据不受影响 */
   clearChat(): Promise<void>;
   /** 用户确认后，把待确认的操作写进去 */
-  commitActions(actions: ProposedAction[], original?: ProposedAction[]): Promise<{ events: EventItem[]; transactions: Transaction[]; entries: number }>;
+  commitActions(actions: ProposedAction[], original?: ProposedAction[]): Promise<{ events: EventItem[]; transactions: Transaction[]; entries: number; record: CommitRecord }>;
   /** 用户不要这一批了：清掉“对话里说确认”要用的记录 */
   discardPendingActions(actions?: ProposedAction[]): Promise<void>;
   /**
@@ -171,6 +196,13 @@ export interface LocalApi {
 
   updateSettings(patch: SettingsUpdate): Promise<PublicSettings>;
   testAi(target?: AiProbeTarget): Promise<AiTestResponse>;
+
+  // ───────────── 自己选的背景图（只在本机，不进备份） ─────────────
+
+  /** 存着的背景图；没选过是 null */
+  wallpaper(): Promise<Wallpaper | null>;
+  /** 换一张；传 null 是删掉 */
+  setWallpaper(image: Wallpaper | null): Promise<Wallpaper | null>;
 
   // ───────────── 套餐（按月订阅的云端模型） ─────────────
 
@@ -217,6 +249,17 @@ export interface LocalApi {
   exportSelectedBundle(includeKey: boolean, groups: readonly BackupGroup[]): Promise<{ bundle: SelectiveExportBundle; fileName: string }>;
   readBackup(text: string): Promise<ParsedBackup>;
   importBackup(parsed: ParsedBackup, mode: "merge" | "replace", groups?: readonly BackupGroup[]): Promise<ImportSummary>;
+}
+
+/** 预算和周期账单一起读出来 */
+async function budgetStateOf(store: Store): Promise<BudgetState> {
+  const [budget, bills] = await Promise.all([loadBudget(store), loadBills(store)]);
+  return { monthlyCents: budget.monthlyCents, bills };
+}
+
+/** 倒数日排好序给页面看 */
+async function countdownStateOf(store: Store): Promise<CountdownView[]> {
+  return countdownViews(await loadCountdowns(store), todayLocal());
 }
 
 /** 返回给界面时抹掉 Key 本身 */
@@ -422,6 +465,94 @@ export function createLocalApi(storePromise: Promise<Store>): LocalApi {
       await dataChanged();
     },
 
+    // ───────────── 预算、周期账单、倒数日、本机规则的提醒 ─────────────
+
+    budget: async () => budgetStateOf(await storePromise),
+
+    async setBudget(monthlyCents) {
+      await saveBudget(await storePromise, monthlyCents);
+      await dataChanged();
+      return budgetStateOf(await storePromise);
+    },
+
+    async saveBill(input, id) {
+      await saveBill(await storePromise, input, id);
+      await dataChanged();
+      return budgetStateOf(await storePromise);
+    },
+
+    async deleteBill(id) {
+      await deleteBill(await storePromise, id);
+      await dataChanged();
+      return budgetStateOf(await storePromise);
+    },
+
+    async applyRecurringBills() {
+      const posted = await applyRecurringBills(await storePromise);
+      if (posted.length) await dataChanged();
+      return posted.length;
+    },
+
+    countdowns: async () => countdownStateOf(await storePromise),
+
+    async saveCountdown(input, id) {
+      await saveCountdown(await storePromise, input, id);
+      await dataChanged();
+      return countdownStateOf(await storePromise);
+    },
+
+    async deleteCountdown(id) {
+      await deleteCountdown(await storePromise, id);
+      await dataChanged();
+      return countdownStateOf(await storePromise);
+    },
+
+    notices: async () => buildNotices(await storePromise),
+
+    async undoCommit(record) {
+      const store = await storePromise;
+      const result = await store.atomicWrite(async (db) => {
+        let undone = 0;
+        let kept = 0;
+        // 之后改过的（勾了完成、改过金额）就不动了：撤销只收回原样没动的那几条。
+        // 修改时间和创建时间可能落在同一毫秒里，所以日程再看一眼状态
+        const untouched = (row: { createdAt: string; updatedAt: string; status?: string }) => row.updatedAt <= row.createdAt && row.status !== "done" && row.status !== "skipped";
+        for (const id of record.transactionIds) {
+          const row = await db.ledger.get(id);
+          if (!row) continue;
+          if (!untouched(row)) kept += 1;
+          else {
+            await db.ledger.delete(id);
+            undone += 1;
+          }
+        }
+        for (const id of record.eventIds) {
+          const row = await db.events.get(id);
+          if (!row) continue;
+          if (!untouched(row)) kept += 1;
+          else {
+            await db.events.delete(id);
+            undone += 1;
+          }
+        }
+        // 行在就删、就算一项：不靠 delete 的返回值（手机上的存储和内存实现给的不一样）
+        for (const id of record.entryIds) {
+          if (!(await db.healthRecords.get(id))) continue;
+          await db.healthRecords.delete(id);
+          undone += 1;
+        }
+        for (const habit of record.habits) {
+          const item = (await loadHabitLog(db)).find((row) => habitKey(row.title) === habitKey(habit.title));
+          if (!item?.dates.includes(habit.date)) continue;
+          await changeHabit(db, { type: "check", title: item.title, date: habit.date, done: false });
+          undone += 1;
+        }
+        return { undone, kept };
+      });
+      await dataChanged();
+      return result;
+    },
+
     search: async (query, options = {}) => searchRecords(await storePromise, query, { diary: options.diary === true }),
     timeline: async (date) => dayTimeline(await storePromise, dayOf(date)),
     report: async (kind, anchor) => buildReport(await storePromise, await aiSettings(await storePromise), kind, dayOf(anchor)),
@@ -459,14 +590,14 @@ export function createLocalApi(storePromise: Promise<Store>): LocalApi {
       }
       if (pending && isConfirmText(trimmed)) {
         emit({ type: "status", text: "正在把待确认的内容写进去" });
-        const { events, transactions, entries } = await store.atomicWrite(async (db) => {
+        const { events, transactions, entries, record } = await store.atomicWrite(async (db) => {
           if ((await loadPendingActions(db))?.id !== pending.id) throw new Error("待确认内容已经变化，请重新查看");
           const saved = await commitBatch(db, pending.actions);
           await clearPendingActions(db);
           return saved;
         });
         await dataChanged();
-        emit({ type: "confirmed", events: events.length, transactions: transactions.length, entries, timed: events.some((e) => !e.untimed) });
+        emit({ type: "confirmed", events: events.length, transactions: transactions.length, entries, timed: events.some((e) => !e.untimed), record });
         const answer = await savedActionsAnswer(store, pending.actions, transactions, events);
         emit({ type: "answer", text: answer, aiMode: pending.mode });
         await appendChat(store, { id: newId("ch"), at: nowIso(), user: trimmed, assistant: answer, mode: pending.mode, produced: [] });
@@ -662,6 +793,14 @@ export function createLocalApi(storePromise: Promise<Store>): LocalApi {
       // 保存后通知原生层重新登记系统提醒。
       await dataChanged();
       return toPublicSettings(settings);
+    },
+
+    wallpaper: async () => loadWallpaper(await storePromise),
+
+    async setWallpaper(image) {
+      const saved = await saveWallpaper(await storePromise, image);
+      await dataChanged();
+      return saved;
     },
 
     async testAi(target): Promise<AiTestResponse> {

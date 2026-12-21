@@ -2,6 +2,7 @@
 // AI 的输出先经过这里的宽松归一化，再进入数据库，避免模型格式抖动影响业务。
 import { z } from "zod";
 import { normalizeDateInput, normalizeTimeInput, todayLocal } from "./dates";
+import { BACKGROUND_OPTIONS, DEFAULT_ACCENT, DEFAULT_PAPER, THEME_OPTIONS, type BackgroundId, type ThemeId } from "./themes";
 
 // ───────────── 分类 ─────────────
 
@@ -99,20 +100,51 @@ export const reminderSettingsSchema = z.object({
 });
 export type ReminderSettings = z.output<typeof reminderSettingsSchema>;
 
-// ───────────── 外观（主题） ─────────────
+// ───────────── 外观（主题和背景） ─────────────
 
-export const THEME_OPTIONS = ["light", "dark", "system"] as const;
-export type ThemeOption = (typeof THEME_OPTIONS)[number];
+/** 用哪一套主题。名单在 shared/themes.ts；这里再导出一次，外面照旧从 schemas 拿 */
+export type ThemeOption = ThemeId;
+const HEX_6 = /^#[0-9a-f]{6}$/;
 
 /** AI 助手的消息样式，设置 → 对话主题里选 */
 export const chatThemeSchema = z.enum(["wechat", "classic", "qq", "plain"]);
 export type ChatTheme = z.infer<typeof chatThemeSchema>;
 
+/**
+ * 外观设置：改设置、读备份时用它。没写的字段落回默认（旧版本的备份里只有 theme 一项），
+ * 写了却不认识的值会被拦下
+ */
 export const appearanceSchema = z.object({
-  /** light 白色主题；dark 黑色背景的深色主题；system 跟随系统 */
+  /** 用哪一套主题 */
   theme: z.enum(THEME_OPTIONS).default("light"),
+  /** 自定义主题的主色和底色（#rrggbb），只在 theme 是 custom 时用 */
+  accent: z.string().regex(HEX_6).default(DEFAULT_ACCENT),
+  paper: z.string().regex(HEX_6).default(DEFAULT_PAPER),
+  /** 背景图：none 不用；custom 是自己选的图（图本身另存，见 core/wallpaper.ts，不进备份） */
+  background: z.enum(BACKGROUND_OPTIONS).default("none"),
 });
 export type AppearanceSettings = z.output<typeof appearanceSchema>;
+export type BackgroundOption = BackgroundId;
+
+/** 存着的值不认识（比如从新版本退回来、手工改过）就当没写，落到默认值上：外观不值得让整份设置读不出来 */
+const oneOf = <T extends string>(value: unknown, options: readonly T[]): T | undefined => (options.includes(value as T) ? (value as T) : undefined);
+const hexOrUndefined = (value: unknown): string | undefined => (typeof value === "string" && HEX_6.test(value) ? value : undefined);
+/** default 要写在内层：外层 input 不是 undefined 时，外层的 default 不会管预处理出来的 undefined */
+export const storedAppearanceSchema = appearanceSchema.extend({
+  theme: z.preprocess((value: unknown) => oneOf(value, THEME_OPTIONS), z.enum(THEME_OPTIONS).default("light")),
+  accent: z.preprocess(hexOrUndefined, z.string().regex(HEX_6).default(DEFAULT_ACCENT)),
+  paper: z.preprocess(hexOrUndefined, z.string().regex(HEX_6).default(DEFAULT_PAPER)),
+  background: z.preprocess((value: unknown) => oneOf(value, BACKGROUND_OPTIONS), z.enum(BACKGROUND_OPTIONS).default("none")),
+});
+
+/** 自己选的背景图：在手机上缩小、压过，以 data 地址存在本机 */
+export const wallpaperSchema = z.object({
+  dataUrl: z.string().startsWith("data:image/"),
+  width: z.number().int().positive().max(20_000),
+  height: z.number().int().positive().max(20_000),
+  setAt: z.string(),
+});
+export type Wallpaper = z.output<typeof wallpaperSchema>;
 
 // ───────────── 助手（记忆与每日推荐） ─────────────
 
@@ -163,6 +195,8 @@ export const settingsSchema = z.object({
   assistant: assistantSettingsSchema.prefault({}),
 });
 export type Settings = z.output<typeof settingsSchema>;
+/** 读存在本机的设置时用它：外观里不认识的值落回默认，别的照旧严格 */
+export const storedSettingsSchema = settingsSchema.extend({ appearance: storedAppearanceSchema.prefault({}) });
 
 /** 两层以内的"部分字段"：每一层都可以只写要改的字段 */
 type DeepPartial<T> = { [K in keyof T]?: T[K] extends object ? Partial<T[K]> : T[K] };
@@ -529,7 +563,7 @@ export type MemoryKind = (typeof MEMORY_KINDS)[number];
 export const planFeedbackSchema = z.object({
   id: z.string(),
   at: z.string(),
-  /** 来自对话里的计划草案，还是今天页的每日推荐 */
+  /** 来自对话里的计划草案，还是计划页的每日推荐 */
   source: z.enum(["plan", "daily"]).default("plan"),
   items: z.array(
     z.object({

@@ -73,10 +73,37 @@ const settings = async (name) => {
   await tab("设置");
   await page.getByTestId("settings-index").getByRole("button", { name, exact: true }).click();
 };
-// 限定在底部导航里：助手页标题旁的问号写着「说明：AI 助手现在怎么回答」，不限定会撞名
-const assistant = () => page.locator('nav[aria-label="主导航"]').getByRole("button", { name: "AI 助手" }).click();
+/** “计划”页本身：停在里面点开的某一块上时先退回来，翻到别的日子时回到今天（右上角的“更多”只在计划页本身上有） */
+const planHome = async () => {
+  await tab("计划");
+  const back = page.getByRole("button", { name: "返回计划" });
+  if (await back.count()) await back.click();
+  const more = page.getByRole("button", { name: "更多", exact: true });
+  await more.waitFor();
+  const today = page.getByRole("button", { name: "回到今天", exact: true });
+  if (await today.count()) {
+    await today.click();
+    await today.waitFor({ state: "detached" });
+  }
+};
+/** “计划”页里点进去的一块。身体数据、每日回顾、周报、回忆收在右上角的菜单里；习惯打卡、日记是计划页上的两张卡 */
+const planSection = async (name) => {
+  await planHome();
+  if (name === "习惯打卡") await page.getByTestId("today-habits").getByRole("button", { name: /^习惯打卡/ }).click();
+  else if (name === "日记") await page.getByTestId("plan-diary").getByRole("button", { name: /^日记/ }).click();
+  else {
+    await page.getByRole("button", { name: "更多", exact: true }).click();
+    await page.getByTestId("plan-menu").getByRole("button", { name, exact: true }).click();
+  }
+  await page.getByRole("button", { name: "返回计划" }).waitFor();
+};
+// 限定在底部导航里：页头上有“模型设置”按钮，不限定时别的名字可能撞上
+const assistant = () => page.locator('nav[aria-label="主导航"]').getByRole("button", { name: "拾光AI", exact: true }).click();
 const input = () => page.getByPlaceholder("想做什么、想问什么");
 const shown = () => page.locator("main:visible");
+/** 助手页页头：左边是状态和模型，右边是卡密到期时间或“模型设置” */
+const head = () => shown().locator(".page-head");
+const modelSheet = () => page.getByRole("dialog", { name: "模型设置" });
 const say = async (text) => {
   await input().fill(text);
   await input().press("Enter");
@@ -129,7 +156,12 @@ const waitForCall = (pluginId, methodName, more = 0) =>
 await page.goto(BASE, { waitUntil: "networkidle" });
 
 await step("在应用里启动", async () => {
-  await page.getByText("今天还是一张白纸").waitFor({ timeout: 15_000 });
+  // 一打开就是拾光AI（首页）
+  await input().waitFor({ timeout: 15_000 });
+  await shown().getByText("想做什么，直接说。").waitFor();
+  check(true, "在应用里一打开就是拾光AI");
+  const labels = (await page.locator('nav[aria-label="主导航"]').getByRole("button").evaluateAll((list) => list.map((b) => b.getAttribute("aria-label") || b.innerText.trim()))).join(" ");
+  check(labels === "拾光AI 计划 记账 设置", "底部导航从左到右是：拾光AI、计划、记账、设置", labels);
   await page.waitForTimeout(800);
   check((await page.evaluate(() => window.Capacitor.getPlatform())) === "android", "页面认得出自己在安卓应用里");
   // 应用是 edge-to-edge 的：问过原生之后，页面顶上要给状态栏留出空（真机上有的 WebView 里 env() 是 0）
@@ -185,8 +217,38 @@ await step("排一件事 → 登记成系统提醒", async () => {
   check(new Date(meeting.schedule?.at).getTime() > Date.now(), "提醒时间是将来");
 });
 
+await step("早晚简报：正文照本机的记录写，确认后的卡片能撤", async () => {
+  // 先给今天记一条待办：简报里“今天有几项安排”说的就是它（明天那次也带着它：没做完的待办会顺延）
+  await assistant();
+  await say("记一个待办：下班取快递");
+  const plan = shown().getByTestId("plan-card").last();
+  await plan.waitFor({ timeout: 20_000 });
+  await plan.getByRole("button", { name: /确认，加入 \d+ 项/ }).click();
+  await page.getByText(/项已加入 .*的待办/).last().waitFor();
+  // 数据变化后有半秒的防抖，再留出写入的时间
+  await page.waitForTimeout(1500);
+  const notifications = last(await calls(), "LocalNotifications", "schedule")?.options.notifications ?? [];
+  const morning = notifications.find((n) => n.title === "早上好") ?? {};
+  const evening = notifications.find((n) => n.title === "该写今天的总结了") ?? {};
+  // 这一步几点跑都有：简报说的是今天还是明天，看的是早上那个点过没过；两种情况下都只有这一条待办
+  check(/^今天有 1 项安排，打开看看先做哪一件$/.test(morning.body ?? ""), "早间简报写着今天有几项安排，最后一句说打开看看", morning.body);
+  check(/^今天的安排做完了 0 项，还有 1 项。花一分钟写写今天的总结$/.test(evening.body ?? ""), "晚间提醒先说今天做完了多少，再说写总结", evening.body);
+  check(morning.schedule?.on && evening.schedule?.on, "两条还是每天重复登记", notifications.filter((n) => n.schedule?.on).length);
+
+  // 确认之后卡片上有“撤销”：点一下，这条待办就收回来了
+  const done = shown().getByTestId("plan-done").last();
+  check((await done.getByRole("button", { name: "撤销" }).count()) === 1, "日程加进去之后，便签上有“撤销”");
+  await shot("02b-native-undo");
+  await done.getByRole("button", { name: "撤销" }).click();
+  await page.getByText("已撤回 1 项").last().waitFor();
+  await tab("计划");
+  // 撤回来之后今天又是空的：安排卡的两种样子（有安排 / 一张白纸）用的是同一个 testid
+  await page.getByTestId("day-schedule").waitFor();
+  check((await page.getByTestId("day-schedule").getByText("下班取快递", { exact: true }).count()) === 0, "撤回来之后，今天的安排里没有这条待办");
+});
+
 await step("提醒面板：系统通知已开启，测试提醒交给系统", async () => {
-  await tab("今天");
+  await tab("计划");
   await page.getByRole("button", { name: "提醒设置" }).click();
   const dialog = page.getByRole("dialog", { name: "提醒" });
   await dialog.getByText("系统通知已开启").waitFor();
@@ -226,7 +288,7 @@ await step("手动粘贴通知仍可识别为待确认事项", async () => {
   check((await dialog.getByPlaceholder(/把通知正文贴到这里/).count()) === 1, "输入框的提示写了把通知正文贴在这里");
   await dialog.getByPlaceholder("把通知正文贴到这里，例如：明天下午 3 点在 3 楼会议室开项目周会").fill("【会议通知】周五下午 3 点在 3 楼会议室开项目周会，请准时参加。");
   await dialog.getByRole("button", { name: "识别里面要做的事" }).click();
-  await tab("今天");
+  await tab("计划");
   await page.getByText("1 条通知待确认").waitFor({ timeout: 20_000 });
   check(true, "粘贴的通知进了待确认");
 });
@@ -255,6 +317,16 @@ await step("关掉提醒：只取消自己登记的那几条", async () => {
 });
 
 await step("返回键", async () => {
+  await planSection("身体数据");
+  await emit("App", "backButton");
+  await page.getByRole("button", { name: "更多", exact: true }).waitFor();
+  check(true, "计划页的二级页面按返回：先退回计划页");
+  // 菜单开着时按返回：只收起菜单
+  await page.getByRole("button", { name: "更多", exact: true }).click();
+  await page.getByRole("dialog", { name: "更多" }).waitFor();
+  await emit("App", "backButton");
+  await page.getByRole("dialog", { name: "更多" }).waitFor({ state: "detached" });
+  check(true, "菜单开着时按返回：只收起菜单，还停在计划页");
   await settings("个人画像");
   await emit("App", "backButton");
   await page.getByTestId("settings-index").waitFor();
@@ -263,16 +335,27 @@ await step("返回键", async () => {
   await page.getByRole("heading", { name: "记账", exact: true }).waitFor();
   const before = count(await calls(), "App", "minimizeApp");
   await emit("App", "backButton");
+  await input().waitFor();
+  check(count(await calls(), "App", "minimizeApp") === before, "在记账页按返回：回到助手（首页），不退出");
+  await planHome();
   await page.getByText("条通知待确认").waitFor();
-  check(count(await calls(), "App", "minimizeApp") === before, "在别的页按返回：回到今天页，不退出");
   await page.getByRole("button", { name: "提醒设置" }).click();
   await page.getByRole("dialog", { name: "提醒" }).waitFor();
   await emit("App", "backButton");
   await page.getByRole("dialog", { name: "提醒" }).waitFor({ state: "detached" });
   check(count(await calls(), "App", "minimizeApp") === before, "有弹层时按返回：只关弹层");
   await emit("App", "backButton");
+  await input().waitFor();
+  check(count(await calls(), "App", "minimizeApp") === before, "在计划页按返回：回到拾光AI（首页），不退出");
+  // 模型设置的悬浮窗开着时按返回：只收起它，不离开这一页
+  await head().getByRole("button", { name: "模型设置", exact: true }).click();
+  await modelSheet().waitFor();
+  await emit("App", "backButton");
+  await modelSheet().waitFor({ state: "detached" });
+  check(await input().isVisible() && count(await calls(), "App", "minimizeApp") === before, "模型设置的悬浮窗开着时按返回：只收起悬浮窗，还停在拾光AI 上");
+  await emit("App", "backButton");
   await waitForCall("App", "minimizeApp", before);
-  check(true, "在今天页按返回：退到后台");
+  check(true, "在拾光AI（首页）按返回：退到后台");
 });
 
 await step("导出备份走系统分享", async () => {
@@ -284,7 +367,7 @@ await step("导出备份走系统分享", async () => {
   const list = (await calls()).slice(before);
   const write = last(list, "Filesystem", "writeFile");
   const share = last(list, "Share", "share");
-  check(/^拾光备份-\d{4}-\d{2}-\d{2}-\d{4}\.json$/.test(write?.options.path ?? ""), "先写进应用的缓存目录", write?.options.path);
+  check(write?.options.recursive === true && /^exports\/拾光备份-\d{4}-\d{2}-\d{2}-\d{4}\.json$/.test(write?.options.path ?? ""), "先写进应用的缓存目录", write?.options.path);
   const bundle = (() => {
     try {
       return JSON.parse(write?.options.data ?? "");
@@ -379,7 +462,9 @@ await step("助手：模型自己调工具（经原生通道）", async () => {
   const prompt = String(first[0]?.content ?? "");
   // 这一段走查没有历史数据，所以提示词里不该有“过往的规律”那一节：没有的数据不列
   check(prompt.includes("【今天的安排】") && prompt.includes("【身体】") && !prompt.includes("【过去 28 天里的规律】"), "发给模型的提示词里有本机的数据；没有数据的那部分不编", prompt.slice(0, 200));
-  check(first.slice(1, -1).map((m) => m.role).join() === "user,assistant", "带上了这一轮之前聊过的内容", first.map((m) => m.role));
+  // 前面“早晚简报”那一步也聊过一轮（记了一条待办），所以历史不止一对；每一轮都是“用户、助手”成对带上
+  const historyRoles = first.slice(1, -1).map((m) => m.role);
+  check(historyRoles.length >= 2 && historyRoles.every((role, i) => role === (i % 2 === 0 ? "user" : "assistant")), "带上了这一轮之前聊过的内容", historyRoles);
   await shot("08-native-agent-tools");
   await page.getByRole("button", { name: "确认，保存 1 项" }).click();
   await page.getByText(/已保存：1 笔账已写入账本/).waitFor();
@@ -456,7 +541,7 @@ await step("今天的建议：真实模型经原生通道排，确认后登记�
   await settings("数据与备份");
   await page.getByRole("button", { name: "载入示例数据" }).click();
   await page.getByText("示例数据已载入").waitFor();
-  await tab("今天");
+  await tab("计划");
   const card = page.getByTestId("daily-plan");
   await card.waitFor({ timeout: 30_000 });
   // 第一版显示之后，才把第二版的回复装进假桥。20:30 这会儿今天还没有别的安排，不会被挪。
@@ -652,7 +737,7 @@ await step("语音对话：没填 Key 也能说，用安装包里带的离线识
 
   // 助手页：没接模型也有话筒；点一下，原生层用离线引擎边录边认
   await assistant();
-  await shown().getByRole("heading", { name: "AI 助手" }).waitFor({ timeout: 20_000 });
+  await head().waitFor({ timeout: 20_000 });
   const mic = page.getByTestId("voice-mic");
   await mic.waitFor({ timeout: 10_000 });
   check(true, "没填 Key 时输入框旁边也有话筒");
@@ -826,9 +911,9 @@ await step("本机模型：取消、校验、安装、离线聊天和删除", as
   await page.locator(".z-\\[90\\]").waitFor({ state: "detached", timeout: 6000 });
   await card.scrollIntoViewIfNeeded();
   await shot("17-native-device-model");
-  await tab("数据");
+  await planSection("身体数据");
   await shown().getByRole("button", { name: "手动录入", exact: true }).waitFor();
-  check(!await shown().getByRole("button", { name: "上传截图识别" }).count(), "数据页本机模式保留手动录入并移除识图入口");
+  check(!await shown().getByRole("button", { name: "上传截图识别" }).count(), "计划页里的身体数据：本机模式保留手动录入，去掉了识图入口");
   await settings("AI 接入");
   await card.getByText(/正在使用/).waitFor({ timeout: 8000 });
   check(!await shown().getByPlaceholder("例如智谱开放平台的 API Key").count(), "选用本机模型后隐藏云端凭据与探针");
@@ -868,8 +953,7 @@ await step("本机模型：取消、校验、安装、离线聊天和删除", as
   await endVoice();
   await page.getByText(/3 项生活记录已保存/).first().waitFor();
   check(count(await calls(), "LocalModel", "generate") === generated, "本地语音记录与确认不需要调用模型");
-  await tab("数据");
-  await page.getByRole("tab", { name: "习惯打卡" }).click();
+  await planSection("习惯打卡");
   await page.getByRole("button", { name: "阅读 · 今天" }).waitFor();
   check(true, "语音确认后可在打卡页看到结果");
   await assistant();
@@ -877,8 +961,7 @@ await step("本机模型：取消、校验、安装、离线聊天和删除", as
   await page.getByText("可以在窗边坐一会儿。").nth(1).waitFor({ timeout: 8000 });
   const request = last(await calls(), "LocalModel", "generate").options;
   check(request.prompt === "陪我聊聊窗外的风景" && request.system.includes("拾光") && !JSON.stringify(request).includes("test-key"), "对话带上下文，原生模型不接收云端 Key");
-  await tab("数据");
-  await page.getByRole("tab", { name: "日记", exact: true }).click();
+  await planSection("日记");
   await shown().getByRole("button", { name: "写日记", exact: true }).click();
   const editor = page.getByRole("dialog", { name: "写日记" });
   await editor.getByRole("textbox", { name: "日记正文" }).fill("路过海棠树，捡到一片落叶。");
@@ -916,9 +999,9 @@ await step("本机模型：取消、校验、安装、离线聊天和删除", as
   check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "手机宽度下没有横向溢出");
 });
 
-/** 今天页上还剩几条通知待确认（没这块提示就是 0）。切回今天页时日期会回到今天 */
+/** 计划页上还剩几条通知待确认（没这块提示就是 0）。从别的日子或二级页面回到计划页本身 */
 const pendingInbox = async () => {
-  await tab("今天");
+  await planHome();
   await page.locator("main:visible h1").waitFor();
   await page.waitForTimeout(400);
   const found = (await bodyText()).match(/(\d+) 条通知待确认/);
@@ -943,20 +1026,19 @@ await step("分享到拾光：应用开着的时候，别的应用又分享来�
   await sheet.getByText("到社区医院复诊", { exact: true }).waitFor({ timeout: 20_000 });
   text = await sheet.innerText();
   check(text.includes("别的应用分享 · 今天"), "来路只写“别的应用分享”，不记是哪个应用", text.slice(0, 300));
-  check(text.includes("认出的事项留在「今天」页的待确认里"), "说清楚认出的事项去了哪里", text);
+  check(text.includes("认出的事项留在「计划」页的待确认里"), "说清楚认出的事项去了哪里", text);
   await sheet.getByRole("button", { name: "加入日程", exact: true }).click();
   await sheet.getByText(/已加入 .* 的日程/).first().waitFor({ timeout: 10_000 });
   await sheet.getByRole("button", { name: "关闭", exact: true }).click();
   await sheet.waitFor({ state: "detached" });
   check((await pendingInbox()) === pendingBefore, "在这里加进了日程，待确认的条数不变");
-  await tab("今天");
+  await tab("计划");
   await page.getByRole("button", { name: "后一天" }).click();
   await page.locator("main:visible").getByText("到社区医院复诊").first().waitFor();
   check(true, "明天多了一件事");
 
   // 不带时间的：认不出事项就不留底，可以存成日记
-  await tab("数据");
-  await page.getByRole("tab", { name: "日记", exact: true }).click();
+  await planSection("日记");
   await shown().getByTestId("diary").waitFor();
   const diariesBefore = await shown().getByTestId("diary").getByText("无标题日记").count();
   await page.evaluate(() => window.__native.shareText("今晚的落日很好看，风也温柔。"));
@@ -986,8 +1068,7 @@ await step("分享到拾光：应用开着的时候，别的应用又分享来�
   await sheet.waitFor({ state: "detached" });
   check(count(await calls(), "App", "minimizeApp") === minimize, "按返回键只关掉这张卡，没有退到后台");
   check((await pendingInbox()) === pendingBefore, "关掉就丢掉，收件箱里没有多出东西");
-  await tab("数据");
-  await page.getByRole("tab", { name: "日记", exact: true }).click();
+  await planSection("日记");
   check((await shown().getByTestId("diary").getByText("无标题日记").count()) === diariesBefore + 1, "日记也没有多出来");
   check((await page.evaluate(() => window.__native.flags.sharedText)) === null, "假桥里启动时那一段仍是空的");
 });
@@ -1030,8 +1111,10 @@ await step("分享到拾光：应用是被“分享”这个动作打开的", as
     await shared.screenshot({ path: path.join(OUT, "18b-native-share-cold.png") });
     await sheet.getByRole("button", { name: "关闭", exact: true }).click();
     await sheet.waitFor({ state: "detached" });
+    // 应用一打开先到助手；待确认的提示在计划页上
+    await shared.locator('nav[aria-label="主导航"]').getByRole("button", { name: "计划", exact: true }).click();
     await shared.getByText("1 条通知待确认").waitFor({ timeout: 10_000 });
-    check(true, "没在这里处理的，留在「今天」页的待确认里");
+    check(true, "没在这里处理的，留在「计划」页的待确认里");
     check(errors.length === 0, "冷启动没有页面异常", errors.slice(0, 3));
   } finally {
     await cold.close();
@@ -1047,6 +1130,10 @@ await step("拾光套餐：卡密激活，之后每个请求都带设备号和�
     Object.assign(window.__native.flags, { planFake: true, planLimit: 200, planUsed: 0, plan429: false });
     window.__native.flags.planCalls = [];
   });
+  // 没有卡密时，拾光AI 页头的右边是“模型设置”
+  await assistant();
+  await head().getByRole("button", { name: "模型设置", exact: true }).waitFor({ timeout: 10_000 });
+  check(!(await head().getByRole("button", { name: /到期/ }).count()), "没有卡密时，页头右边是“模型设置”，不显示到期时间", (await head().innerText()).replace(/\s+/g, " "));
   await settings("AI 接入");
   await page.getByRole("textbox", { name: "卡密" }).fill("SG-WALKTHROUGH-0001");
   await page.getByRole("button", { name: "激活", exact: true }).click();
@@ -1062,13 +1149,26 @@ await step("拾光套餐：卡密激活，之后每个请求都带设备号和�
   check((await mode.inputValue()) === "auto", "使用方式切回自动并保存了", await mode.inputValue());
 
   const activated = await page.evaluate(() => window.__native.flags.planActivate);
-  check(activated?.code === "SG-WALKTHROUGH-0001" && /^dev_/.test(String(activated?.deviceId ?? "")), "激活时带上卡密和设备编号", activated?.deviceId);
+  check(activated?.code === "SG-WALKTHROUGH-0001" && /^android-[0-9a-f]{16}$/.test(String(activated?.deviceId ?? "")), "激活时带上卡密和设备编号（来自系统，重装不变）", activated?.deviceId);
   check(String(activated?.publicKey ?? "").length > 40, "激活时把设备公钥交给服务器", String(activated?.publicKey ?? "").slice(0, 24));
   const usedCalls = await page.evaluate(() => window.__native.flags.planCalls.length);
   check(usedCalls === 0, "激活本身不调模型");
   await page.getByText(/今天已用 \d+ 次 \/ 200 次/).waitFor({ timeout: 10_000 });
   check(true, "设置里显示今天用了多少、每天上限");
   await shot("20-native-plan");
+
+  // 开通之后，拾光AI 页头的右边换成卡密的到期时间，左边是云端模型；点开是同一个悬浮窗
+  await assistant();
+  await head().getByRole("button", { name: /\d{1,2}月\d{1,2}日\s*\d{2}:\d{2}到期/ }).waitFor({ timeout: 10_000 });
+  const planHead = (await head().innerText()).replace(/\s+/g, " ");
+  check(planHead.includes("云端模型"), "开通卡密后，页头左边写着云端模型", planHead);
+  check(/日\s*\d{2}:\d{2}到期/.test(planHead), "开通卡密后，页头右边显示到期时间", planHead);
+  await head().getByRole("button", { name: /到期/ }).click();
+  await modelSheet().waitFor();
+  check((await modelSheet().innerText()).includes("已开通"), "点到期时间打开的悬浮窗里是套餐和模型的设置", planHead);
+  await shot("20b-native-plan-sheet");
+  await modelSheet().getByRole("button", { name: "关闭", exact: true }).click();
+  await modelSheet().waitFor({ state: "detached" });
 
   // 说一句话：请求要带上设备号和签名，服务器（假桥）验过才对
   const httpBefore = count(await calls(), "CapacitorHttp", "request");
@@ -1084,7 +1184,7 @@ await step("拾光套餐：卡密激活，之后每个请求都带设备号和�
   });
   const call = planCalls.at(-1);
   check(/^Bearer tk_/.test(String(call?.auth ?? "")), "带的是套餐给的访问凭证", String(call?.auth ?? "").slice(0, 16));
-  check(/^dev_/.test(String(call?.device ?? "")), "带上了设备编号", call?.device);
+  check(/^android-[0-9a-f]{16}$/.test(String(call?.device ?? "")), "带上了设备编号（来自系统，重装不变）", call?.device);
   check(call?.ok === true, "签名对得上发出去的内容（假桥用同一个公钥验过）", call?.signature?.slice(0, 16));
   check(String(call?.nonce ?? "").length === 32, "每个请求一个随机数，防重放", call?.nonce);
 

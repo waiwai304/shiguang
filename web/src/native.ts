@@ -4,9 +4,10 @@
 //   · 备份用系统的分享面板导出
 import { Capacitor, registerPlugin, type PluginListenerHandle } from "@capacitor/core";
 import { AiHttpError, setNativeHttp } from "../../core/ai/client";
-import { setPlanPlatform } from "../../core/plan";
+import { setPlanDeviceId, setPlanPlatform } from "../../core/plan";
 import { setPlanSigner } from "../../core/plan/signer";
 import { listEvents } from "../../core/events";
+import { briefLines } from "../../core/notices";
 import { loadSettings } from "../../core/settings";
 import type { SpeechRequest, SpeechResponse } from "../../core/voice";
 import { openIdbStore } from "../../core/store.idb";
@@ -52,6 +53,8 @@ interface PlanKeyPlugin {
   publicKey(): Promise<{ publicKey: string }>;
   /** 对一段文字签名，回 base64 的 DER 签名 */
   sign(options: { data: string }): Promise<{ signature: string }>;
+  /** 系统给这台应用的设备编号（ANDROID_ID）：应用重装它也不变，卡密不用解绑就能重新激活 */
+  deviceId(): Promise<{ deviceId: string }>;
 }
 
 const PlanKey = registerPlugin<PlanKeyPlugin>("PlanKey");
@@ -94,6 +97,14 @@ async function setup(): Promise<void> {
   setPlanSigner({
     publicKey: async () => (await PlanKey.publicKey()).publicKey,
     sign: async (data) => (await PlanKey.sign({ data })).signature,
+  });
+  // 设备编号用系统给这台应用的（重装不变，卡密不用解绑就能重新激活）；读不到就退回应用自己生成的随机编号
+  setPlanDeviceId(async () => {
+    try {
+      return (await PlanKey.deviceId()).deviceId;
+    } catch {
+      return "";
+    }
   });
 
   // ───────────── 模型请求 ─────────────
@@ -164,14 +175,26 @@ async function setup(): Promise<void> {
         }),
       );
       const r = settings.reminders;
-      const pendingToday = upcoming.filter((e) => e.date === today).length;
+      // 早晚简报说的是哪一天的事：那个点今天还没过就说今天，已经过了就说明天。
+      // 简报由系统每天按时发，内容在重排的这时候按本机的记录写好；每次数据有变化、回到前台都会重排一遍
+      const nowDate = new Date(now);
+      const briefTarget = (time: string) => {
+        const at = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate(), ...hhmm(time), 0, 0);
+        if (at.getTime() > now) return { date: today, at: at.getTime() };
+        at.setDate(at.getDate() + 1);
+        return { date: addDays(today, 1), at: at.getTime() };
+      };
       if (r.morningBrief) {
         const [hour, minute] = hhmm(r.morningBriefTime);
-        reminders.push({ id: idFor("brief:morning"), title: "早上好", body: pendingToday ? `今天有 ${pendingToday} 项安排，打开看看先做哪一件` : "今天还没有安排，想说点什么可以直接告诉我", schedule: { on: { hour, minute }, allowWhileIdle: true } });
+        const target = briefTarget(r.morningBriefTime);
+        const lines = await briefLines(store, target.date, target.at);
+        reminders.push({ id: idFor("brief:morning"), title: "早上好", body: lines.morning, schedule: { on: { hour, minute }, allowWhileIdle: true } });
       }
       if (r.eveningReview) {
         const [hour, minute] = hhmm(r.eveningReviewTime);
-        reminders.push({ id: idFor("brief:evening"), title: "该写今天的总结了", body: "花一分钟看看今天做得怎么样，我再给你明天怎么安排的建议", schedule: { on: { hour, minute }, allowWhileIdle: true } });
+        const target = briefTarget(r.eveningReviewTime);
+        const lines = await briefLines(store, target.date, target.at);
+        reminders.push({ id: idFor("brief:evening"), title: "该写今天的总结了", body: lines.evening, schedule: { on: { hour, minute }, allowWhileIdle: true } });
       }
     }
     const keep = new Set(reminders.map((n) => n.id));
@@ -204,7 +227,7 @@ async function setup(): Promise<void> {
 
   setBackupFileIO({
     share: async (fileName, text) => {
-      const { uri } = await Filesystem.writeFile({ path: fileName, data: text, directory: Directory.Cache, encoding: Encoding.UTF8 });
+      const { uri } = await Filesystem.writeFile({ path: `exports/${fileName}`, recursive: true, data: text, directory: Directory.Cache, encoding: Encoding.UTF8 });
       try {
         await Share.share({ title: fileName, files: [uri], dialogTitle: "把备份存到哪里" });
       } catch (err) {
@@ -229,7 +252,7 @@ async function setup(): Promise<void> {
     }, 500);
   });
   await AppPlugin.addListener("resume", onResumed).catch(() => undefined);
-  // 注册了监听之后 Capacitor 不再自己处理返回键，交给页面决定：先关弹层，再回今天页，最后才退出
+  // 注册了监听之后 Capacitor 不再自己处理返回键，交给页面决定：先关弹层，再退回上一级页面，最后才退出
   await AppPlugin.addListener("backButton", () => document.dispatchEvent(new CustomEvent("shiguang:back"))).catch(() => undefined);
 
   onResumed();

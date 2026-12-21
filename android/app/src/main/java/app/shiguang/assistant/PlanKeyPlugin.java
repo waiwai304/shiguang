@@ -1,6 +1,7 @@
 package app.shiguang.assistant;
 
 import android.os.Build;
+import android.provider.Settings;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
 import android.util.Base64;
@@ -26,7 +27,7 @@ import java.util.concurrent.Executors;
  * 套餐用的设备密钥对：一对 P-256 的密钥，私钥留在系统的密钥库里，导不出来。
  *
  * 服务端只认激活过的那台手机，靠的就是它：每个带凭证的请求都要用私钥签名，把应用的数据整个拷走也拿不到私钥。
- * 密钥在第一次用到时生成；清掉应用数据会连密钥一起删掉（之后要重新激活，和以前一样）。
+ * 密钥在第一次用到时生成；卸载、重装或清掉应用数据会连密钥一起删掉（之后重新激活，服务端会认出新公钥）。
  */
 @CapacitorPlugin(name = "PlanKey")
 public class PlanKeyPlugin extends Plugin {
@@ -64,6 +65,16 @@ public class PlanKeyPlugin extends Plugin {
                 call.reject("签名失败", error);
             }
         });
+    }
+
+    /** 系统给这台应用的设备编号（ANDROID_ID）：应用重装它也不变，卡密重装后不用解绑就能重新激活。
+     *  从 Android 8 起每个应用一份，恢复出厂才会变 */
+    @PluginMethod
+    public void deviceId(PluginCall call) {
+        String id = Settings.Secure.ANDROID_ID;
+        JSObject result = new JSObject();
+        result.put("deviceId", id == null ? "" : id);
+        call.resolve(result);
     }
 
     /** 取这对密钥；没有就生成一对。能放进 StrongBox（单独的安全芯片）就放，放不进去用普通的 */

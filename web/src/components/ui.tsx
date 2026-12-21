@@ -18,7 +18,7 @@ import {
   type TextareaHTMLAttributes,
 } from "react";
 import { createPortal } from "react-dom";
-import { Check, ChevronDown, X } from "lucide-react";
+import { ArrowLeft, Check, ChevronDown, ChevronRight, X } from "lucide-react";
 import { CATEGORY_META, categoryLabel, type Category } from "../shared";
 import { Hint, HintText } from "./Hint";
 
@@ -59,6 +59,63 @@ export function CategoryTag({ category, className = "" }: { category: Category |
       <span className="size-1.5 rounded-full" style={{ background: meta?.color ?? "var(--color-other)" }} />
       {categoryLabel(category)}
     </span>
+  );
+}
+
+/**
+ * 二级页面（设置里的模块、“计划”页里的某一块）的页头：只有“返回”一件事，吸在顶上。
+ * label 是要回去的那一页；读屏和走查用“返回 + label”这个名字找到它
+ */
+export function SubPageBack({ label, onClick }: { label: string; onClick: () => void }) {
+  return (
+    <div className="page-head">
+      <button onClick={onClick} aria-label={`返回${label}`} className="-ml-2 flex min-h-11 w-fit items-center gap-1.5 px-2 text-[15px] font-medium text-accent-deep">
+        <ArrowLeft size={18} />
+        {label}
+      </button>
+    </div>
+  );
+}
+
+/** 二级页面自己的标题行：左边是这一块叫什么，右边放这一块最常用的那一个（组）操作 */
+export function SectionHead({ title, hint, about, action }: { title: string; hint?: ReactNode; about?: string; action?: ReactNode }) {
+  return (
+    <div className="flex items-center justify-between gap-2">
+      <h2 className="flex items-center gap-1.5 font-display text-[20px] font-semibold leading-tight tracking-wide">
+        {title}
+        {hint && <Hint text={hint} about={about ?? title} />}
+      </h2>
+      {action && <div className="flex shrink-0 items-center gap-2">{action}</div>}
+    </div>
+  );
+}
+
+/**
+ * 分组列表（照系统设置的样子）：相关的几项排在一组，一行是“图标 + 名字 + 现在的情况 ›”。
+ * 一级页面用它列出下面的二级页面：先看到每一块现在是什么情况，点进去才是细节
+ */
+export interface GroupItem {
+  label: string;
+  detail?: ReactNode;
+  icon?: ReactNode;
+  onClick: () => void;
+}
+
+export function GroupList({ title, items, testId }: { title: string; items: GroupItem[]; testId?: string }) {
+  return (
+    <section aria-label={title} data-testid={testId}>
+      <h2 className="mb-2 px-2 text-[13px] font-medium text-ink-soft">{title}</h2>
+      <div className="glass-surface divide-y divide-line/70 overflow-hidden rounded-[20px] border">
+        {items.map((item) => (
+          <button key={item.label} aria-label={item.label} onClick={item.onClick} className="flex min-h-[54px] w-full items-center gap-3 px-4 text-left transition active:bg-paper-deep">
+            {item.icon && <span className="shrink-0 text-ink-soft">{item.icon}</span>}
+            <span className="shrink-0 text-[15px] font-medium">{item.label}</span>
+            <span className="ml-auto min-w-0 truncate text-[13px] text-ink-soft">{item.detail}</span>
+            <ChevronRight className="-ml-1 shrink-0 text-ink-faint" size={16} />
+          </button>
+        ))}
+      </div>
+    </section>
   );
 }
 
@@ -115,7 +172,7 @@ type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
 export function Button({ variant = "ink", size = "md", loading = false, block = false, className = "", children, disabled, ...rest }: ButtonProps) {
   const tones: Record<string, string> = {
     ink: "bg-ink text-card hover:bg-ink-deep active:bg-ink-press",
-    accent: "bg-accent text-white hover:bg-accent-deep active:bg-accent-deep",
+    accent: "bg-accent text-accent-ink hover:bg-accent-deep active:bg-accent-deep",
     outline: "border border-ink/20 bg-transparent text-ink active:bg-paper-deep",
     ghost: "bg-transparent text-ink-soft hover:bg-paper-deep hover:text-ink",
     danger: "bg-danger-soft text-accent-deep active:bg-danger-soft-deep",
@@ -167,8 +224,8 @@ export function ProgressRing({ percent, size = 96, stroke = 8, color = "var(--co
 
 // ───────────── 底部弹层 ─────────────
 
-/** bare：里面的内容自带标题时，这里不再重复一遍，只留关闭按钮 */
-export function Sheet({ open, onClose, title, bare = false, children }: { open: boolean; onClose: () => void; title: string; bare?: boolean; children: ReactNode }) {
+/** bare：里面的内容自带标题时，这里不再重复一遍，只留关闭按钮。hint：标题旁那个问号里的说明 */
+export function Sheet({ open, onClose, title, hint, bare = false, children }: { open: boolean; onClose: () => void; title: string; hint?: string; bare?: boolean; children: ReactNode }) {
   const panel = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!open) return;
@@ -189,8 +246,13 @@ export function Sheet({ open, onClose, title, bare = false, children }: { open: 
       <div className="glass-surface relative w-full max-w-[460px] animate-slide-up rounded-t-[28px] border px-5 pt-3 pb-safe sm:rounded-[28px]">
         <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-line" />
         <div className="mb-4 flex items-center justify-between">
-          {bare ? <span /> : <h3 className="font-display text-[18px] font-semibold">{title}</h3>}
-          <button onClick={onClose} aria-label="关闭" className="-mr-2 grid size-9 place-items-center rounded-full text-ink-soft hover:bg-paper-deep">
+          {bare ? <span /> : (
+            <div className="flex min-w-0 items-center gap-1.5">
+              <h3 className="font-display text-[18px] font-semibold">{title}</h3>
+              {hint && <Hint text={hint} about={title} />}
+            </div>
+          )}
+          <button onClick={onClose} aria-label="关闭" className="-mr-2 grid size-9 shrink-0 place-items-center rounded-full text-ink-soft hover:bg-paper-deep">
             <X className="size-5" />
           </button>
         </div>
@@ -235,7 +297,7 @@ export function ToastHost() {
         <div
           key={t.id}
           className={`pointer-events-auto animate-rise rounded-full px-4 py-2.5 text-[13px] font-medium shadow-lift ${
-            t.kind === "error" ? "bg-accent-deep text-white" : t.kind === "success" ? "bg-ink text-card" : "bg-ink/90 text-card"
+            t.kind === "error" ? "bg-accent-deep text-accent-deep-ink" : t.kind === "success" ? "bg-ink text-card" : "bg-ink/90 text-card"
           }`}
         >
           {t.message}

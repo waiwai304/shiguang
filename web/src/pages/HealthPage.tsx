@@ -1,46 +1,26 @@
-// “数据”页：今天的身体指标、运动记录、多日趋势、手动录入与历史记录；每日回顾也在这一页的另一个分页里。
+// “计划”页里的二级页面：身体数据、习惯打卡、日记、每日回顾、周报、回忆、倒数日，各是一整页，点进去才是细节（安卓返回键退回计划页）。
+// 身体数据、每日回顾、周报、回忆、倒数日从计划页右上角的菜单进；习惯打卡和日记从计划页上的两张卡进。
 import { useState } from "react";
 import { Camera, Dumbbell, Plus, Trash2 } from "lucide-react";
-import { useNav, type DataSection } from "../App";
+import { useNav, type PlanSection } from "../App";
 import { useBootstrap, useDay, useDeleteRecord, useHealthRecords, useSaveRecords, useTrend } from "../hooks";
 import { addDays, formatHealthRecord, hasHealthData, HEALTH_KIND_META, relativeDateLabel, todayLocal, type HealthKind } from "../shared";
-import { toast, Button, Card, Empty, Field, SectionTitle, Segmented, Select, Sheet, TextInput, useConfirm } from "../components/ui";
+import { toast, Button, Card, Empty, Field, SectionHead, SectionTitle, Select, Sheet, SubPageBack, TextInput, useConfirm } from "../components/ui";
 import { SleepChart, StepsChart } from "../components/TrendChart";
 import { HabitTracker } from "../components/HabitTracker";
 import { DiarySection } from "../components/Diary";
 import { RecallSection } from "../components/Recall";
+import { CountdownSection } from "../components/Countdown";
 import { ReportSection } from "./ReportPage";
 import { ReviewSection } from "./ReviewPage";
 
 const MANUAL_KINDS: HealthKind[] = ["steps", "sleep_hours", "resting_hr", "spo2", "weight", "workout", "calories", "water", "stress", "body_fat"];
 
-function MetricTile({ label, value, unit, sub, progress }: { label: string; value: string; unit?: string; sub?: string; progress?: number }) {
-  return (
-    <div className="rounded-[16px] border border-line bg-card p-4">
-      <div className="text-[12px] text-ink-soft">{label}</div>
-      <div className="mt-2 font-num text-[26px] leading-none tracking-tight">
-        {value}
-        {unit && <span className="ml-1 font-sans text-[12px] tracking-normal text-ink-faint">{unit}</span>}
-      </div>
-      {progress !== undefined && (
-        <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-line">
-          <div className="h-full rounded-full bg-ink transition-all duration-700" style={{ width: `${Math.min(100, Math.max(0, progress))}%` }} />
-        </div>
-      )}
-      {sub && <div className="mt-1.5 text-[11px] text-ink-faint">{sub}</div>}
-    </div>
-  );
-}
-
 function Segment({ value, onChange, options }: { value: number; onChange: (v: number) => void; options: Array<{ value: number; label: string }> }) {
   return (
     <div className="flex rounded-full border border-line bg-paper p-0.5">
       {options.map((o) => (
-        <button
-          key={o.value}
-          onClick={() => onChange(o.value)}
-          className={`rounded-full px-3 py-1 text-[12px] transition ${value === o.value ? "bg-card font-medium text-ink shadow-card" : "text-ink-soft"}`}
-        >
+        <button key={o.value} onClick={() => onChange(o.value)} className={`rounded-full px-3 py-1 text-[12px] transition ${value === o.value ? "bg-card font-medium text-ink shadow-card" : "text-ink-soft"}`}>
           {o.label}
         </button>
       ))}
@@ -98,11 +78,42 @@ function ManualEntrySheet({ open, onClose }: { open: boolean; onClose: () => voi
   );
 }
 
-/** “数据”页：身体数据（今天的指标、运动记录、多日趋势、手动录入与历史记录），加上每日回顾 */
-export function HealthPage({ section, onSectionChange }: { section: DataSection; onSectionChange: (next: DataSection) => void }) {
+/** 大的一格：步数和睡眠，带着离目标还有多远 */
+function MetricTile({ label, value, unit, sub, progress }: { label: string; value: string; unit?: string; sub?: string; progress?: number }) {
+  return (
+    <div className="rounded-[16px] border border-line bg-card p-4">
+      <div className="text-[12px] text-ink-soft">{label}</div>
+      <div className="mt-2 font-num text-[26px] leading-none tracking-tight">
+        {value}
+        {unit && <span className="ml-1 font-sans text-[12px] tracking-normal text-ink-faint">{unit}</span>}
+      </div>
+      {progress !== undefined && (
+        <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-line">
+          <div className="h-full rounded-full bg-ink transition-all duration-700" style={{ width: `${Math.min(100, Math.max(0, progress))}%` }} />
+        </div>
+      )}
+      {sub && <div className="mt-1.5 text-[11px] text-ink-faint">{sub}</div>}
+    </div>
+  );
+}
+
+/** 小的一格：其余几项只报今天的数 */
+function MiniTile({ label, value, unit }: { label: string; value: string; unit?: string }) {
+  return (
+    <div className="min-w-0 rounded-[16px] border border-line bg-card px-2.5 py-3">
+      <div className="truncate text-[12px] text-ink-soft">{label}</div>
+      <div className="mt-1.5 truncate font-num text-[20px] leading-none tracking-tight">
+        {value}
+        {unit && <span className="ml-1 font-sans text-[11px] tracking-normal text-ink-faint">{unit}</span>}
+      </div>
+    </div>
+  );
+}
+
+/** 身体数据：今天有几项大的，其余几项小的；运动、趋势和逐条的记录在下面 */
+function BodyData({ today, onManualEntry }: { today: string; onManualEntry: () => void }) {
   const { askAssistant } = useNav();
   const bootstrap = useBootstrap();
-  const today = bootstrap.data?.today ?? todayLocal();
   const targets = bootstrap.data?.settings.profile.targets;
   const device = bootstrap.data?.aiMode === "device";
   const day = useDay(today);
@@ -111,7 +122,6 @@ export function HealthPage({ section, onSectionChange }: { section: DataSection;
   const history = useHealthRecords(addDays(today, -13), today);
   const deleteRecord = useDeleteRecord();
   const confirm = useConfirm();
-  const [entryOpen, setEntryOpen] = useState(false);
 
   const summary = day.data?.summary;
   const stepsGoal = targets?.stepsPerDay ?? 8000;
@@ -130,62 +140,51 @@ export function HealthPage({ section, onSectionChange }: { section: DataSection;
   };
 
   return (
-    <div className="flex flex-col gap-4">
-      {/* 页头吸顶：标题、录入入口和各段的切换一直看得见 */}
-      <header className="page-head">
-        <div className="flex items-start justify-between gap-3">
-          <h1 className="font-display text-[26px] font-semibold leading-tight">数据</h1>
-          {section === "health" && (
-            <div className="flex shrink-0 gap-2">
-              <button onClick={() => setEntryOpen(true)} aria-label="手动录入" className="grid size-10 place-items-center rounded-full border border-line bg-card text-ink-soft">
-                <Plus className="size-[18px]" />
-              </button>
-              {!device && <button onClick={() => askAssistant({ kind: "vision" })} aria-label="上传截图识别" className="grid size-10 place-items-center rounded-full bg-ink text-card">
+    <div className="flex flex-col gap-4" data-testid="body-data">
+      <SectionHead
+        title="身体数据"
+        action={
+          <>
+            <button onClick={onManualEntry} aria-label="手动录入" className="grid size-10 place-items-center rounded-full border border-line bg-card text-ink-soft">
+              <Plus className="size-[18px]" />
+            </button>
+            {!device && (
+              <button onClick={() => askAssistant({ kind: "vision" })} aria-label="上传截图识别" className="grid size-10 place-items-center rounded-full bg-ink text-card">
                 <Camera className="size-[18px]" />
-              </button>}
-            </div>
-          )}
-        </div>
+              </button>
+            )}
+          </>
+        }
+      />
 
-        <div className="mt-3">
-          <Segmented label="数据页的内容" value={section} onChange={onSectionChange} options={[{ value: "health", label: "身体数据" }, { value: "habits", label: "习惯打卡" }, { value: "diary", label: "日记" }, { value: "review", label: "每日回顾" }, { value: "report", label: "周报" }, { value: "recall", label: "回忆" }]} />
-        </div>
-      </header>
-
-      {section === "diary" ? (
-        <DiarySection today={today} />
-      ) : section === "review" ? (
-        <ReviewSection />
-      ) : section === "habits" ? (
-        <HabitTracker today={today} />
-      ) : section === "recall" ? (
-        <RecallSection today={today} />
-      ) : section === "report" ? (
-        <ReportSection today={today} />
-      ) : (
-        <>
       {summary && hasHealthData(summary) ? (
-        <div className="grid grid-cols-2 gap-3">
-          <MetricTile label="步数" value={summary.steps === null ? "—" : summary.steps.toLocaleString("zh-CN")} sub={`目标 ${stepsGoal.toLocaleString("zh-CN")}`} progress={summary.steps === null ? undefined : (summary.steps / stepsGoal) * 100} />
-          <MetricTile label="昨晚睡眠" value={summary.sleepHours === null ? "—" : summary.sleepHours.toFixed(1)} unit="小时" sub={`目标 ${sleepGoal} 小时`} progress={summary.sleepHours === null ? undefined : (summary.sleepHours / sleepGoal) * 100} />
-          <MetricTile label="静息心率" value={summary.restingHr === null ? "—" : String(Math.round(summary.restingHr))} unit="次/分" />
-          <MetricTile label="血氧" value={summary.spo2 === null ? "—" : summary.spo2.toFixed(1)} unit="%" />
-          {summary.waterMl !== null && <MetricTile label="饮水" value={String(summary.waterMl)} unit="毫升" />}
-          {summary.weight !== null && <MetricTile label="体重" value={String(summary.weight)} unit="公斤" />}
-          <MetricTile label="总消耗" value={summary.calories === null ? "—" : String(summary.calories)} unit="千卡" />
-          <MetricTile label="运动" value={String(Math.round(summary.workoutMinutes))} unit="分钟" sub={summary.workoutCount ? `${summary.workoutCount} 次运动` : "今天还没有运动记录"} />
-        </div>
+        <>
+          <div className="grid grid-cols-2 gap-3">
+            <MetricTile label="步数" value={summary.steps === null ? "—" : summary.steps.toLocaleString("zh-CN")} sub={`目标 ${stepsGoal.toLocaleString("zh-CN")}`} progress={summary.steps === null ? undefined : (summary.steps / stepsGoal) * 100} />
+            <MetricTile label="昨晚睡眠" value={summary.sleepHours === null ? "—" : summary.sleepHours.toFixed(1)} unit="小时" sub={`目标 ${sleepGoal} 小时`} progress={summary.sleepHours === null ? undefined : (summary.sleepHours / sleepGoal) * 100} />
+          </div>
+          <div className="grid grid-cols-3 gap-3">
+            <MiniTile label="静息心率" value={summary.restingHr === null ? "—" : String(Math.round(summary.restingHr))} unit="次/分" />
+            <MiniTile label="血氧" value={summary.spo2 === null ? "—" : summary.spo2.toFixed(1)} unit="%" />
+            <MiniTile label="总消耗" value={summary.calories === null ? "—" : String(summary.calories)} unit="千卡" />
+            {summary.waterMl !== null && <MiniTile label="饮水" value={String(summary.waterMl)} unit="毫升" />}
+            {summary.weight !== null && <MiniTile label="体重" value={String(summary.weight)} unit="公斤" />}
+            <MiniTile label="运动" value={String(Math.round(summary.workoutMinutes))} unit="分钟" />
+          </div>
+        </>
       ) : (
         <Card>
           <Empty
             icon={device ? <Plus /> : <Camera />}
             title="今天还没有身体数据"
             hint={device ? "在手机上记录步数、睡眠时长或运动。当前使用的本机模型只支持文字。" : "把小米运动健康、Keep 这些 App 的截图发给我，我会读出里面的步数、睡眠、心率。"}
-            action={device ? <Button onClick={() => setEntryOpen(true)}>记一项数据</Button> :
+            action={device ? (
+              <Button onClick={onManualEntry}>记一项数据</Button>
+            ) : (
               <Button variant="ink" onClick={() => askAssistant({ kind: "vision" })}>
                 上传截图
               </Button>
-            }
+            )}
           />
         </Card>
       )}
@@ -272,11 +271,38 @@ export function HealthPage({ section, onSectionChange }: { section: DataSection;
           </Card>
         )}
       </section>
-        </>
-      )}
-
-      <ManualEntrySheet open={entryOpen} onClose={() => setEntryOpen(false)} />
     </div>
+  );
+}
+
+/** “计划”页里点进去的一块：身体数据、习惯打卡、日记、每日回顾、周报、回忆、倒数日。进来后返回键退回计划页 */
+export function PlanDetail({ section, today, onBack }: { section: PlanSection; today: string; onBack: () => void }) {
+  const [entryOpen, setEntryOpen] = useState(false);
+  const openEntry = () => setEntryOpen(true);
+  return (
+    <>
+      <div className="flex flex-col gap-4 pb-4">
+        <SubPageBack label="计划" onClick={onBack} />
+        {section === "health" && <BodyData today={today} onManualEntry={openEntry} />}
+        {section === "habits" && <HabitTracker today={today} />}
+        {section === "diary" && <DiarySection today={today} />}
+        {section === "review" && (
+          <>
+            <SectionHead title="每日回顾" />
+            <ReviewSection />
+          </>
+        )}
+        {section === "report" && (
+          <>
+            <SectionHead title="周报" />
+            <ReportSection today={today} />
+          </>
+        )}
+        {section === "recall" && <RecallSection today={today} />}
+        {section === "countdown" && <CountdownSection today={today} />}
+      </div>
+      <ManualEntrySheet open={entryOpen} onClose={() => setEntryOpen(false)} />
+    </>
   );
 }
 

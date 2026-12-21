@@ -17,6 +17,10 @@ import { diaryEntrySchema } from "../shared/diary";
 import { exportDiary, restoreDiary } from "./diary";
 import { habitLogSchema } from "../shared/habits";
 import { loadHabitLog, restoreHabits } from "./habit-log";
+import { budgetSchema, recurringBillSchema } from "../shared/budget";
+import { countdownSchema } from "../shared/countdown";
+import { loadBills, loadBudget, restoreBudget } from "./budget";
+import { loadCountdowns, restoreCountdowns } from "./countdown";
 import { clearDailyPlan } from "./daily";
 import { clearPendingActions } from "./pending";
 import { normalizeAiEndpoint, sameAiEndpoint } from "./ai/endpoint";
@@ -26,7 +30,7 @@ const SELECTIVE_FORMAT = "shiguang-selective-backup";
 const APP_NAME = "拾光";
 
 export async function exportAll(store: Store, includeKey: boolean): Promise<ExportBundle> {
-  const [settings, eventRows, records, habits, diary, transactions, inbox, reviews, chat, chatSummary, memories] = await Promise.all([
+  const [settings, eventRows, records, habits, diary, transactions, inbox, reviews, chat, chatSummary, memories, budget, bills, countdowns] = await Promise.all([
     loadSettings(store),
     store.events.all(),
     store.healthRecords.all(),
@@ -38,6 +42,9 @@ export async function exportAll(store: Store, includeKey: boolean): Promise<Expo
     loadChat(store),
     loadSummary(store),
     loadMemories(store),
+    loadBudget(store),
+    loadBills(store),
+    loadCountdowns(store),
   ]);
   return {
     format: FORMAT,
@@ -55,6 +62,9 @@ export async function exportAll(store: Store, includeKey: boolean): Promise<Expo
     chat,
     chatSummary: chatSummary.text,
     memories,
+    budget,
+    bills,
+    countdowns,
   };
 }
 
@@ -77,6 +87,12 @@ export async function exportSelected(store: Store, includeKey: boolean, groups: 
     },
   };
   const sections = Object.fromEntries(await Promise.all(selected.map(async (group) => [group, await read[group]()] as const)));
+  // 预算和周期账单跟着“账目”走，倒数日跟着“日程”走
+  if (selected.includes("transactions")) {
+    const [budget, bills] = await Promise.all([loadBudget(store), loadBills(store)]);
+    Object.assign(sections, { budget, bills });
+  }
+  if (selected.includes("events")) Object.assign(sections, { countdowns: await loadCountdowns(store) });
   return { format: SELECTIVE_FORMAT, version: 2, appName: APP_NAME, exportedAt: nowIso(), sections };
 }
 
@@ -97,6 +113,10 @@ const backupShape = z.object({
   chat: z.array(z.unknown()).default([]),
   chatSummary: z.string().optional(),
   memories: z.array(z.unknown()).default([]),
+  // 1.10 起才有：预算、周期账单、倒数日。更早的备份里没有这三项，导入时不动本机的
+  budget: z.unknown().optional(),
+  bills: z.array(z.unknown()).optional(),
+  countdowns: z.array(z.unknown()).optional(),
 });
 
 export interface ParsedBackup {
@@ -149,6 +169,9 @@ export function readBackup(text: string): ParsedBackup {
       source.chat = chat.data.turns;
       source.chatSummary = chat.data.summary;
     }
+    for (const extra of ["budget", "bills", "countdowns"] as const) {
+      if (Object.hasOwn(sections, extra)) source[extra] = sections[extra];
+    }
   } else if (envelope.format === FORMAT && envelope.version !== undefined && envelope.version !== 1) {
     throw new AppError("这个备份版本暂不支持，请用新版拾光读取");
   }
@@ -182,6 +205,10 @@ export function readBackup(text: string): ParsedBackup {
   const reviews = validRows(file.reviews, reviewSchema, (r) => (normalizeDateInput(r.date, "") ? r : null));
   const chat = validRows(file.chat, chatTurnSchema, (t) => (t.planDate && !normalizeDateInput(t.planDate, "") ? null : t));
   const memories = validRows(file.memories, memorySchema, (m) => (m.text.trim() ? m : null));
+  // 1.10 起才有的三项；更早的备份里没有，就当这份备份没带
+  const bills = validRows(file.bills ?? [], recurringBillSchema);
+  const countdowns = validRows(file.countdowns ?? [], countdownSchema);
+  const budgetParsed = file.budget === undefined ? null : budgetSchema.safeParse(file.budget);
 
   const settingsParsed = settingsSchema.safeParse(file.settings ?? {});
   const settings: Settings = settingsParsed.success ? settingsParsed.data : settingsSchema.parse({});
@@ -194,11 +221,11 @@ export function readBackup(text: string): ParsedBackup {
     }
   }
   const invalidByGroup = {
-    events: events.invalid,
+    events: events.invalid + countdowns.invalid,
     records: records.invalid,
     habits: habits.invalid,
     diary: diary.invalid,
-    transactions: transactions.invalid,
+    transactions: transactions.invalid + bills.invalid + (budgetParsed && !budgetParsed.success ? 1 : 0),
     inbox: inbox.invalid,
     reviews: reviews.invalid,
     chat: chat.invalid,
@@ -222,6 +249,9 @@ export function readBackup(text: string): ParsedBackup {
     chat: chat.rows,
     chatSummary: typeof file.chatSummary === "string" ? file.chatSummary.slice(0, 1000) : "",
     memories: memories.rows,
+    ...(budgetParsed?.success ? { budget: budgetParsed.data } : {}),
+    ...(file.bills !== undefined ? { bills: bills.rows } : {}),
+    ...(file.countdowns !== undefined ? { countdowns: countdowns.rows } : {}),
   };
   return {
     bundle,
@@ -325,6 +355,9 @@ export async function importBackup(
       if ((["events", "records", "habits", "transactions", "chat"] as const).some((group) => selected.has(group))) await clearPendingActions(db);
       if ((["events", "records", "habits", "reviews", "memories", "settings"] as const).some((group) => selected.has(group))) await clearDailyPlan(db);
     }
+    // 预算和周期账单是账目的一部分，倒数日是日程的一部分；备份里没带的（更早的版本）就不动本机的
+    if (selected.has("transactions")) await restoreBudget(db, bundle.budget, bundle.bills, replace);
+    if (selected.has("events") && bundle.countdowns) await restoreCountdowns(db, bundle.countdowns, replace);
     return {
       chat: selected.has("chat") ? await importChat(db, bundle, replace) : 0,
       memories: selected.has("memories") ? await mergeMemories(db, bundle.memories, replace) : 0,

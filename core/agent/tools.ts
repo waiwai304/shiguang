@@ -183,7 +183,7 @@ const queryEventsTool: AgentTool = {
 const searchRecordsTool: AgentTool = {
   name: "search_records",
   description:
-    "在过去的日程、待办、账目和每日总结里按关键词找记录，不限日期。用户问“上次看牙是什么时候”“有没有记过…”“帮我找一下…”时调用。看近几天的安排用 query_events，查账用 query_ledger。它不搜索日记：用户要找日记时，告诉他到「数据 → 回忆」里自己搜。",
+    "在过去的日程、待办、账目和每日总结里按关键词找记录，不限日期。用户问“上次看牙是什么时候”“有没有记过…”“帮我找一下…”时调用。看近几天的安排用 query_events，查账用 query_ledger。它不搜索日记：用户要找日记时，告诉他到「计划 → 更多 → 回忆」里自己搜。",
   label: "正在翻过去的记录",
   parameters: z.object({
     keyword: z.string().min(1).max(40).describe("要找的关键词。去掉“帮我找一下”“是什么时候”这类说法，只留事情本身，例如 看牙、体检"),
@@ -380,7 +380,7 @@ const getReviewTool: AgentTool = {
     return {
       text: review
         ? JSON.stringify({ date, score: review.score, verdict: review.verdict, sections: review.sections, highlights: review.highlights, advice: review.advice, tomorrowFocus: review.tomorrowFocus })
-        : `${date} 还没有总结。告诉用户：这一天过完以后，晚上会在「数据」页的每日回顾里生成总结。`,
+        : `${date} 还没有总结。告诉用户：这一天过完以后，晚上会在「计划」页右上角菜单的「每日回顾」里生成总结。`,
     };
   },
 };

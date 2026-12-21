@@ -157,7 +157,7 @@ async function answerHealth(text: string, ctx: AgentContext, today: string): Pro
     const days = Math.min(31, Math.max(3, readNumber(daysWord?.[1] ?? "") ?? 7));
     const points = await buildTrend(ctx.store, today, days);
     const withData = points.filter((p) => p.steps !== null || p.sleepHours !== null || p.workoutMinutes > 0);
-    if (!withData.length) return `最近 ${days} 天还没有身体数据。把小米运动健康的截图发到「数据」页，我来识别。`;
+    if (!withData.length) return `最近 ${days} 天还没有身体数据。把小米运动健康的截图发到「计划」页右上角菜单的「身体数据」里，我来识别。`;
     const avg = (pick: (p: (typeof withData)[number]) => number | null) => {
       const values = withData.map(pick).filter((v): v is number => v !== null);
       return values.length ? values.reduce((a, b) => a + b, 0) / values.length : null;
@@ -177,7 +177,7 @@ async function answerHealth(text: string, ctx: AgentContext, today: string): Pro
   const date = /昨晚|昨夜/.test(text) ? today : mentionedDay(text, today) ?? today;
   const h = await summaryFor(ctx.store, date);
   if (!hasHealthData(h)) {
-    return `${dayLabel(date, today)}还没有身体数据。把小米运动健康的截图发到「数据」页，或者直接发给我，我来识别。`;
+    return `${dayLabel(date, today)}还没有身体数据。把小米运动健康的截图发到「计划」页右上角菜单的「身体数据」里，或者直接发给我，我来识别。`;
   }
   const target = ctx.settings.profile.targets;
   const parts: string[] = [];
@@ -197,7 +197,7 @@ function describeReview(review: Review, created: boolean): string {
   const lines = [created ? `我刚根据这一天的数据写了一份总结：${review.verdict}（综合 ${review.score} 分）` : `这一天的总结：${review.verdict}（综合 ${review.score} 分）`];
   if (review.highlights.length) lines.push(`做得好的：${review.highlights.join("；")}`);
   if (review.advice.length) lines.push(`建议：${review.advice.map((a) => a.title).join("、")}`);
-  lines.push("完整内容在「数据」页的每日回顾里。");
+  lines.push("完整内容在「计划」页右上角菜单的「每日回顾」里。");
   return lines.join("\n");
 }
 
@@ -210,7 +210,7 @@ async function answerReview(text: string, ctx: AgentContext, today: string): Pro
     const { review } = await createReview(ctx.store, ctx.settings, date, ctx.engine);
     return describeReview(review, true);
   } catch {
-    return `${dayLabel(date, today)}还没有总结，晚些时候可以在「数据」页的每日回顾里生成。`;
+    return `${dayLabel(date, today)}还没有总结，晚些时候可以在「计划」页右上角菜单的「每日回顾」里生成。`;
   }
 }
 
@@ -321,18 +321,18 @@ async function answerReport(text: string, ctx: AgentContext, today: string): Pro
   const anchor = /上(?:一|个)?周/.test(text) ? addDays(today, -7) : /上(?:一)?个?月/.test(text) ? lastMonth : today;
   const report = await buildReport(ctx.store, ctx.settings, kind, anchor, ctx.now);
   if (!report) return "这一期还没开始。";
-  return [`${report.label}：`, ...report.notes.map((note) => `· ${note}`), `完整的${kind === "week" ? "周报" : "月报"}在「数据 → 周报」里，可以来回翻，也能换成按月看。`].join("\n");
+  return [`${report.label}：`, ...report.notes.map((note) => `· ${note}`), `完整的${kind === "week" ? "周报" : "月报"}在「计划 → 更多 → 周报」里，可以来回翻，也能换成按月看。`].join("\n");
 }
 
 /** 找过去的记录：只找日程、待办、账目和总结。日记不找，那是助手不读的 */
 async function answerSearch(text: string, ctx: AgentContext, today: string): Promise<string> {
-  if (/日记/.test(text)) return "日记我不找：助手默认不读日记。要在日记里找什么，到「数据 → 回忆」里打开“也搜日记”自己搜，那只在本机进行。";
+  if (/日记/.test(text)) return "日记我不找：助手默认不读日记。要在日记里找什么，到「计划 → 更多 → 回忆」里打开“也搜日记”自己搜，那只在本机进行。";
   const keyword = searchKeyword(text);
   if (!keyword) return "想找什么？告诉我一个词，比如「找一下看牙的记录」，我在日程、待办、账目和总结里找。";
   if (LEDGER_NOUN_RE.test(keyword)) return answerLedger(text, ctx, today);
 
   const { terms, hits } = await searchLoose(ctx.store, keyword);
-  if (!hits.length) return `没找到和「${keyword}」有关的日程、账目或总结。换个词试试（可以少打几个字），或者到「数据 → 回忆」里按日期翻一翻。`;
+  if (!hits.length) return `没找到和「${keyword}」有关的日程、账目或总结。换个词试试（可以少打几个字），或者到「计划 → 更多 → 回忆」里按日期翻一翻。`;
 
   const word = terms.join(" ");
   const one = (hit: (typeof hits)[number]) => `${fmtDateCN(hit.date)}（${weekdayLabel(hit.date)}）「${hit.title}」${hit.kind === "event" ? `，${hit.status === "done" ? "已完成" : hit.status === "skipped" ? "跳过了" : "还没做"}` : ""}`;
@@ -360,7 +360,7 @@ async function answerGoals(ctx: AgentContext, today: string): Promise<string> {
     const next = g.next ? (g.next.overdue ? `下一步「${g.next.title}」原定 ${fmtDateCN(g.next.date)}，已经过了日子` : `下一步是 ${fmtDateCN(g.next.date)} 的「${g.next.title}」`) : "";
     return `· ${g.title}：${g.total} 步做完了 ${g.done} 步${next ? `，${next}` : ""}`;
   });
-  return [`现在的目标有 ${goals.length} 个：`, ...lines, "完整的进展在「数据 → 周报」的目标进展里。"].join("\n");
+  return [`现在的目标有 ${goals.length} 个：`, ...lines, "完整的进展在「计划 → 更多 → 周报」的目标进展里。"].join("\n");
 }
 
 /**

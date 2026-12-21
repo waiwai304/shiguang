@@ -4,6 +4,7 @@ import { habitProgress, type HabitLog } from "../../../shared/habits";
 import { api } from "../api";
 import { useHabitLog } from "../hooks";
 import { addDays, relativeDateLabel, weekdayLabel } from "../shared";
+import { HabitAchievements, HabitHeatmap } from "./HabitInsights";
 import { Button, Card, Field, Sheet, TextInput, toast, useConfirm } from "./ui";
 
 function useToggleHabit() {
@@ -22,30 +23,39 @@ function useToggleHabit() {
   return { toggle, saving };
 }
 
+// 计划页上的打卡卡。还没有习惯时也留着这张卡：从它进到习惯那一页去添加
 export function TodayHabits({ today, onOpen }: { today: string; onOpen: () => void }) {
-  const items = useHabitLog().data ?? [];
+  const log = useHabitLog();
+  const items = log.data ?? [];
   const { toggle, saving } = useToggleHabit();
-  if (!items.length) return null;
   const count = items.filter((item) => item.dates.includes(today)).length;
   return (
     <Card className="px-4 pb-4 pt-2" testId="today-habits">
       <button className="flex min-h-11 w-full items-center gap-2 text-left" onClick={onOpen}>
         <span className="flex-1 font-display text-[16px] font-semibold">习惯打卡</span>
-        <span className="font-num text-ink-soft">{count} / {items.length}</span>
+        {items.length > 0 && <span className="font-num text-ink-soft">{count} / {items.length}</span>}
         <ChevronRight className="size-4 text-ink-faint" />
       </button>
-      <div className="flex flex-wrap gap-2">
-        {items.slice(0, 6).map((item) => {
-          const done = item.dates.includes(today);
-          return (
-            <button key={item.title} aria-pressed={done} disabled={saving} onClick={() => void toggle(item, today)}
-              className={`flex min-h-10 max-w-full items-center gap-1.5 rounded-full border px-3 text-sm ${done ? "border-good/20 bg-good/10 text-good" : "border-line bg-card/60"}`}>
-              {done ? <Check size={16} /> : <Plus size={16} />}
-              <span className="truncate">{item.title}</span>
-            </button>
-          );
-        })}
-      </div>
+      {items.length === 0 ? (
+        !log.isPending && (
+          <button onClick={onOpen} className="min-h-9 text-[13px] text-ink-soft">
+            还没有习惯，点这里添加
+          </button>
+        )
+      ) : (
+        <div className="flex flex-wrap gap-2">
+          {items.slice(0, 6).map((item) => {
+            const done = item.dates.includes(today);
+            return (
+              <button key={item.title} aria-pressed={done} disabled={saving} onClick={() => void toggle(item, today)}
+                className={`flex min-h-10 max-w-full items-center gap-1.5 rounded-full border px-3 text-sm ${done ? "border-good/20 bg-good/10 text-good" : "border-line bg-card/60"}`}>
+                {done ? <Check size={16} /> : <Plus size={16} />}
+                <span className="truncate">{item.title}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
     </Card>
   );
 }
@@ -139,6 +149,13 @@ export function HabitTracker({ today }: { today: string }) {
           </Card>
         );
       })}
+      {/* 每个习惯的近七天在上面；这里往远了看：近 12 周的打卡情况，和一路攒下的成就 */}
+      {items.length > 0 && (
+        <>
+          <HabitHeatmap items={items} today={today} />
+          <HabitAchievements items={items} />
+        </>
+      )}
       <Sheet open={open} onClose={() => setOpen(false)} title="添加习惯">
         <form className="flex flex-col gap-4" onSubmit={(e) => { e.preventDefault(); void add(); }}>
           <Field label="习惯名称"><TextInput aria-label="习惯名称" placeholder="例如 睡前阅读" maxLength={24} value={title} onChange={(e) => setTitle(e.target.value)} /></Field>

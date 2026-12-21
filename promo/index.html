@@ -18,7 +18,7 @@
   <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" href="images/icon.png?v=3" type="image/png" sizes="512x512">
   <link rel="apple-touch-icon" href="images/icon.png?v=3">
-  <link rel="stylesheet" href="assets/style.css?v=2">
+  <link rel="stylesheet" href="assets/style.css?v=4">
   <!-- 有脚本时才把元素先藏起来等着入场；没有脚本就什么都直接显示 -->
   <script>document.documentElement.classList.add("js");</script>
 </head>
@@ -97,7 +97,7 @@
         <p class="fine" data-reveal style="--i:5">不填 API Key 也能用 · 源码公开，可以自己打包</p>
       </div>
 
-      <div class="hero__stage" id="stage" aria-label="拾光的几个界面：今天、记账和周报">
+      <div class="hero__stage" id="stage" aria-label="拾光的几个界面：计划、记账和周报">
         <div class="sun" aria-hidden="true"></div>
         <svg class="hills hills--far" viewBox="0 0 1440 320" preserveAspectRatio="none" aria-hidden="true">
           <path d="M0 190C120 150 260 130 420 150C580 170 700 120 860 118C1020 116 1120 160 1260 150C1340 144 1400 150 1440 160L1440 320L0 320Z" fill="url(#hillFar)"/>
@@ -117,14 +117,14 @@
           </div>
           <div class="layer layer--main">
             <div class="phone phone--main"><div class="phone__screen">
-              <img src="images/app/today-390.webp" srcset="images/app/today-390.webp 390w, images/app/today-780.webp 780w" sizes="(max-width: 860px) 72vw, 320px" alt="今天页：接下来要做的事、今天的建议和完成度" fetchpriority="high" decoding="async">
+              <img src="images/app/plan-390.webp" srcset="images/app/plan-390.webp 390w, images/app/plan-780.webp 780w" sizes="(max-width: 860px) 72vw, 320px" alt="计划页：今日安排、下一件要做的事和待确认的通知" fetchpriority="high" decoding="async">
             </div></div>
           </div>
 
-          <!-- 从“今天”页里抬出来的那张卡片：就是截图里的那一张 -->
+          <!-- 从“计划”页里抬出来的那张卡片：从计划页滚到这张便签的截图（advice）里裁，和手机里的是同一张 -->
           <div class="layer layer--pop">
-            <div class="crop crop--advice" style="--l:5.13;--t:38.68;--r:94.87;--b:75.22">
-              <div class="crop__frame"><img src="images/app/today-780.webp" alt="今天的建议卡片" loading="lazy" decoding="async"></div>
+            <div class="crop crop--advice" style="--l:5.13;--t:32.18;--r:94.87;--b:58.53">
+              <div class="crop__frame"><img src="images/app/advice-780.webp" alt="今天的建议卡片" loading="lazy" decoding="async"></div>
             </div>
           </div>
 
@@ -157,11 +157,11 @@
         </header>
         <div class="grid" id="tilt-grid">
           <article class="fcard" data-tilt data-reveal style="--tint:var(--study-soft);--dot:var(--study);--i:0">
-            <div class="fcard__art"><img src="images/app/today-390.webp" alt="今天页的截图" loading="lazy" decoding="async"></div>
+            <div class="fcard__art"><img src="images/app/plan-390.webp" alt="计划页的截图" loading="lazy" decoding="async"></div>
             <div class="fcard__body"><p class="tag"><i></i>日程与待办</p><h3>一句话排程</h3><p>“明天上午写周报，下午跑步 5 公里，晚上学英语”，得到一份带时间块的草案。确认之后才写进日程。</p></div>
           </article>
           <article class="fcard" data-tilt data-reveal style="--tint:var(--accent-soft);--dot:var(--accent);--i:1">
-            <div class="fcard__art"><img src="images/app/assistant-390.webp" alt="AI 助手的截图" loading="lazy" decoding="async"></div>
+            <div class="fcard__art"><img src="images/app/assistant-390.webp" alt="拾光AI 的截图" loading="lazy" decoding="async"></div>
             <div class="fcard__body"><p class="tag"><i></i>本机规则就能用</p><h3>对话助手</h3><p>“记一笔午饭 32”“这个月吃饭花了多少”“明天有什么安排”，直接说就行。要写入的内容，先给你确认。</p></div>
           </article>
           <article class="fcard" data-tilt data-reveal style="--tint:var(--work-soft);--dot:var(--work);--i:2">
@@ -170,7 +170,7 @@
           </article>
           <article class="fcard" data-tilt data-reveal style="--tint:var(--other-soft);--dot:var(--other);--i:3">
             <div class="fcard__art"><img src="images/app/habits-390.webp" alt="习惯打卡的截图" loading="lazy" decoding="async"></div>
-            <div class="fcard__body"><p class="tag"><i></i>连续天数 · 补记</p><h3>习惯打卡</h3><p>自己添加习惯，在今天页点一下就打卡。忘了的能按日期补上，点错的能撤销。</p></div>
+            <div class="fcard__body"><p class="tag"><i></i>连续天数 · 补记</p><h3>习惯打卡</h3><p>自己添加习惯，在计划页点一下就打卡。忘了的能按日期补上，点错的能撤销。</p></div>
           </article>
           <article class="fcard" data-tilt data-reveal style="--tint:var(--accent-soft);--dot:var(--accent);--i:4">
             <div class="fcard__art"><img src="images/app/ledger-390.webp" alt="记账页的截图" loading="lazy" decoding="async"></div>
@@ -206,8 +206,8 @@
             <div class="day__phone" id="day-phone">
               <div class="phone phone--day"><div class="phone__screen" id="day-screen">
                 <img class="shot" src="images/app/daily-plan-390.webp" srcset="images/app/daily-plan-390.webp 390w, images/app/daily-plan-780.webp 780w" sizes="(max-width: 860px) 100vw, 300px" alt="今天的建议：逐项过目，确认后才加入日程" decoding="async">
-                <img class="shot" src="images/app/today-390.webp" srcset="images/app/today-390.webp 390w, images/app/today-780.webp 780w" sizes="(max-width: 860px) 100vw, 300px" alt="今天页：到点的安排和完成环" loading="lazy" decoding="async">
-                <img class="shot" src="images/app/assistant-390.webp" srcset="images/app/assistant-390.webp 390w, images/app/assistant-780.webp 780w" sizes="(max-width: 860px) 100vw, 300px" alt="AI 助手：记一笔账、排一件事" loading="lazy" decoding="async">
+                <img class="shot" src="images/app/plan-390.webp" srcset="images/app/plan-390.webp 390w, images/app/plan-780.webp 780w" sizes="(max-width: 860px) 100vw, 300px" alt="计划页：到点的安排和完成环" loading="lazy" decoding="async">
+                <img class="shot" src="images/app/assistant-390.webp" srcset="images/app/assistant-390.webp 390w, images/app/assistant-780.webp 780w" sizes="(max-width: 860px) 100vw, 300px" alt="拾光AI：记一笔账、排一件事" loading="lazy" decoding="async">
                 <img class="shot" src="images/app/life-log-390.webp" srcset="images/app/life-log-390.webp 390w, images/app/life-log-780.webp 780w" sizes="(max-width: 860px) 100vw, 300px" alt="待确认的生活记录" loading="lazy" decoding="async">
                 <img class="shot" src="images/app/diary-write-390.webp" srcset="images/app/diary-write-390.webp 390w, images/app/diary-write-780.webp 780w" sizes="(max-width: 860px) 100vw, 300px" alt="写日记" loading="lazy" decoding="async">
                 <img class="shot" src="images/app/report-390.webp" srcset="images/app/report-390.webp 390w, images/app/report-780.webp 780w" sizes="(max-width: 860px) 100vw, 300px" alt="周报" loading="lazy" decoding="async">
@@ -219,13 +219,13 @@
           <ol class="steps">
             <li class="step is-active" data-time="07:10" data-part="早上">
               <p class="step__time">07:10</p><h3>今天的建议</h3>
-              <p>每天第一次打开“今天”页，它照着没做完的事、惯常的节奏和近期的身体记录，排一版当天的安排。逐项过目，确认了才写进日程。</p>
+              <p>每天第一次打开“计划”页，它照着没做完的事、惯常的节奏和近期的身体记录，排一版当天的安排。逐项过目，确认了才写进日程。</p>
               <img class="step__shot" src="images/app/daily-plan-390.webp" alt="" loading="lazy" decoding="async">
             </li>
             <li class="step" data-time="12:40" data-part="中午">
               <p class="step__time">12:40</p><h3>到点提醒</h3>
               <p>提醒交给手机系统，不用打开应用，关屏也会响。做完了点一下“做完了”，完成环就往前走一格。</p>
-              <img class="step__shot" src="images/app/today-390.webp" alt="" loading="lazy" decoding="async">
+              <img class="step__shot" src="images/app/plan-390.webp" alt="" loading="lazy" decoding="async">
             </li>
             <li class="step" data-time="15:00" data-part="下午">
               <p class="step__time">15:00</p><h3>说一句，就记下</h3>
@@ -317,7 +317,7 @@
           <a class="link" href="https://github.com/waiwai304/shiguang/blob/main/docs/privacy.md" rel="noopener">详细说明见「数据与隐私」<span aria-hidden="true">→</span></a>
         </div>
         <div class="privacy__art" data-reveal>
-          <div class="phone phone--night"><div class="phone__screen"><img src="images/app/dark-390.webp" srcset="images/app/dark-390.webp 390w, images/app/dark-780.webp 780w" sizes="(max-width: 860px) 60vw, 280px" alt="深色主题下的今天页" loading="lazy" decoding="async"></div></div>
+          <div class="phone phone--night"><div class="phone__screen"><img src="images/app/dark-390.webp" srcset="images/app/dark-390.webp 390w, images/app/dark-780.webp 780w" sizes="(max-width: 860px) 60vw, 280px" alt="深色主题下的计划页" loading="lazy" decoding="async"></div></div>
           <div class="halo" aria-hidden="true"></div>
         </div>
       </div>
@@ -328,20 +328,28 @@
       <div class="wrap">
         <header class="sec-head sec-head--left" data-reveal>
           <p class="eyebrow"><span class="orn" aria-hidden="true"></span>最近更新</p>
-          <h2 class="serif">1.6.0 里新添的东西</h2>
-          <p class="lede">和 1.3 相比，主要多了这些。</p>
+          <h2 class="serif">1.10.0 里新添的东西</h2>
+          <p class="lede">前六条是 1.10.0 新添的，后面是此前各版加上的。</p>
         </header>
         <div class="updates__wrap">
           <ul class="news">
-            <li data-reveal><b>日记</b><span>纯文本，能分组、补写和修改，可以单独备份。助手默认不读日记。</span></li>
-            <li data-reveal style="--i:1"><b>设置分类</b><span>设置首页按「我的偏好」「AI 与对话」「数据管理」三类进入。</span></li>
-            <li data-reveal style="--i:2"><b>回忆</b><span>搜过去的记录，或者按日期翻某一天。</span></li>
-            <li data-reveal style="--i:3"><b>周报和月报</b><span>完成率、打卡、花销、身体数据和目标进展。</span></li>
-            <li data-reveal style="--i:4"><b>分享到拾光</b><span>把别的应用里选中的文字交给拾光。</span></li>
-            <li data-reveal style="--i:5"><b>目标拆成几步</b><span>说出目标和期限，拆成几条待确认的待办。</span></li>
-            <li data-reveal style="--i:6"><b>拾光套餐</b><span>不想自己申请 API Key 的话，买一张卡密在这台手机上激活。</span></li>
-            <li data-reveal style="--i:7"><b>云端备份</b><span>要自己打开。数据在手机上加密后上传，换手机用备份密钥取回。</span></li>
-            <li data-reveal style="--i:8"><b>安装包</b><span>按处理器分为 64 位和 32 位两个版本。</span></li>
+            <li data-reveal><b>确认之后可以撤销</b><span>助手写进去的账目、日程、身体记录和打卡，在确认后的卡片上点“撤销”就收回来。之后改过的不会动，提示里会说清楚。</span></li>
+            <li data-reveal style="--i:1"><b>留意</b><span>计划页列出今天值得留意的事：预算快用完、习惯今天还没打卡、账单快到期、某个日子就在今天或明天。</span></li>
+            <li data-reveal style="--i:2"><b>早晚简报</b><span>早上和晚上各一条提醒，正文照着本机的记录写：今天有几项安排、还有几个习惯没打卡、本月还能花多少。</span></li>
+            <li data-reveal style="--i:3"><b>每月预算和周期账单</b><span>设一个每月预算，记账页写着还能花多少。房租、会员、还款到了日子打开应用时自动记账，一个月只记一次。</span></li>
+            <li data-reveal style="--i:4"><b>倒数日和纪念日</b><span>生日、考试、还款日记下来，每年都过的自己算到下一年，快到的几天在计划页上提一句。</span></li>
+            <li data-reveal style="--i:5"><b>习惯的热力图和成就</b><span>近 12 周的打卡情况一天一格；第一次打卡、连着打卡、累计次数，做到了写着哪一天。</span></li>
+            <li data-reveal style="--i:6"><b>导航重排</b><span>一打开就是拾光AI 的对话，直接停在最新的一条；页头写着助手的状态和模型，模型设置在悬浮窗里打开，不用离开对话。底部是拾光AI、计划、记账、设置四个标签。这一天的安排、每天的建议、打卡和日记合在「计划」里，身体数据、回顾、周报和回忆收在计划页右上角的菜单里。</span></li>
+            <li data-reveal style="--i:7"><b>主题与背景</b><span>八套浅色主题，后七套各配一张背景图；也能自己选主色和底色，或者用手机里的一张图当背景。</span></li>
+            <li data-reveal style="--i:8"><b>日记</b><span>纯文本，能分组、补写和修改，可以单独备份。助手默认不读日记。</span></li>
+            <li data-reveal style="--i:9"><b>设置分类</b><span>设置首页按「我的偏好」「AI 与对话」「数据管理」三类进入。</span></li>
+            <li data-reveal style="--i:10"><b>回忆</b><span>搜过去的记录，或者按日期翻某一天。</span></li>
+            <li data-reveal style="--i:11"><b>周报和月报</b><span>完成率、打卡、花销、身体数据和目标进展。</span></li>
+            <li data-reveal style="--i:12"><b>分享到拾光</b><span>把别的应用里选中的文字交给拾光。</span></li>
+            <li data-reveal style="--i:13"><b>目标拆成几步</b><span>说出目标和期限，拆成几条待确认的待办。</span></li>
+            <li data-reveal style="--i:14"><b>拾光套餐</b><span>不想自己申请 API Key 的话，买一张卡密在这台手机上激活。</span></li>
+            <li data-reveal style="--i:15"><b>云端备份</b><span>要自己打开。数据在手机上加密后上传，换手机用备份密钥取回。</span></li>
+            <li data-reveal style="--i:16"><b>安装包</b><span>按处理器分为 64 位和 32 位两个版本。</span></li>
           </ul>
           <div class="settings" data-reveal>
             <div class="settings__phone">
@@ -353,6 +361,12 @@
             <p class="callout callout--c">数据管理</p>
           </div>
         </div>
+        <ul class="fresh" aria-label="1.10.0 的新界面" data-reveal>
+          <li><div class="phone"><div class="phone__screen"><img src="images/app/budget-390.webp" srcset="images/app/budget-390.webp 390w, images/app/budget-780.webp 780w" sizes="(max-width: 860px) 38vw, 210px" alt="预算与周期账单：每月预算 6000 元，房租和视频会员两条周期账单" loading="lazy" decoding="async"></div></div></li>
+          <li><div class="phone"><div class="phone__screen"><img src="images/app/notices-390.webp" srcset="images/app/notices-390.webp 390w, images/app/notices-780.webp 780w" sizes="(max-width: 860px) 38vw, 210px" alt="计划页的“留意”卡：今天是领证纪念日、明天是妈妈生日" loading="lazy" decoding="async"></div></div></li>
+          <li><div class="phone"><div class="phone__screen"><img src="images/app/countdown-390.webp" srcset="images/app/countdown-390.webp 390w, images/app/countdown-780.webp 780w" sizes="(max-width: 860px) 38vw, 210px" alt="倒数日：领证纪念日就是今天，妈妈生日是明天，考研初试还有 14 天" loading="lazy" decoding="async"></div></div></li>
+          <li><div class="phone"><div class="phone__screen"><img src="images/app/habit-heatmap-390.webp" srcset="images/app/habit-heatmap-390.webp 390w, images/app/habit-heatmap-780.webp 780w" sizes="(max-width: 860px) 38vw, 210px" alt="习惯页：近 12 周的打卡热力图和成就卡片" loading="lazy" decoding="async"></div></div></li>
+        </ul>
       </div>
     </section>
 
@@ -399,7 +413,7 @@
         <a href="https://github.com/waiwai304/shiguang/blob/main/docs/faq.md" rel="noopener">常见问题</a>
         <a href="https://github.com/waiwai304/shiguang/releases" rel="noopener">下载</a>
       </nav>
-      <p class="foot__fine">页面里的截图都是应用的真实界面，数据是示例数据。当前版本 1.6.0。</p>
+      <p class="foot__fine">页面里的截图都是应用的真实界面，数据是示例数据。当前版本 1.10.1。</p>
       <p class="foot__fine">© 2026 拾光 · 个人生活助手</p>
     </div>
   </footer>

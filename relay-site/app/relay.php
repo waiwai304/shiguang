@@ -25,6 +25,13 @@ namespace License;
  * 每用一次就作废（挪进 plan_retired）。已经作废的刷新凭证又出现，说明同一份凭证有两处在用：
  * 把这一串凭证全部作废（plan_conflict），手机上要用卡密重新激活——正版手机上有卡密，偷凭证的人没有。
  *
+ * ───────────── 重装与换机 ─────────────
+ *
+ * 设备的密钥对在系统密钥库里，应用卸载、重装（或清数据）会连密钥一起删掉，本机的套餐记录也没了。所以重装之后：
+ *   同一台设备重新激活（设备编号来自系统，重装不变）：公钥变了说明密钥对是新生成的，直接换上、退掉旧公钥名下的凭证，不用找管理员；
+ *   换到另一台设备：按后台设的间隔（plan_rebind_hours，默认 24 小时）自助换绑——退掉旧设备的全部凭证、绑到新设备，旧的手机马上不能用；
+ *   间隔没到再换，拒绝并告知还要等多久（rebindAfter）；间隔设成 0 就维持旧行为，只能后台解绑。每一次自助换绑都记进日志。
+ *
  * 每张卡每天最多调用 relay_daily_limit 次（后台可改，单张卡还能单独设），按北京时间的自然日算，用 plan_usage 记账。
  *
  * ───────────── 卡密怎么到期 ─────────────
@@ -54,6 +61,8 @@ const PLAN_NONCE_WINDOW = 900;
 const RELAY_MAX_TOKENS_DEFAULT = 6000;
 /* 每张卡每天最多调用多少次（后台可改；0 是不限） */
 const RELAY_DAILY_LIMIT_DEFAULT = 200;
+/* 两次自助换机最少隔多少小时（后台可改；0 是不许自助换机，只能后台解绑） */
+const PLAN_REBIND_HOURS_DEFAULT = 24;
 /* 一次最多生成多少张卡 */
 const PLAN_BATCH_MOST = 500;
 /* 转发给上游的字段白名单：其余的一律不带 */
@@ -85,7 +94,8 @@ function relay_migrate(): void {
         daily_limit INTEGER NOT NULL DEFAULT 0,
         conflicts INTEGER NOT NULL DEFAULT 0,
         valid_days INTEGER NOT NULL DEFAULT 0,
-        activated_at INTEGER NOT NULL DEFAULT 0)');
+        activated_at INTEGER NOT NULL DEFAULT 0,
+        rebound_at INTEGER NOT NULL DEFAULT 0)');
     $db->exec('CREATE TABLE IF NOT EXISTS plan_devices (
         card_id INTEGER NOT NULL REFERENCES plan_cards(id) ON DELETE CASCADE,
         device TEXT NOT NULL,
@@ -124,6 +134,7 @@ function relay_migrate(): void {
     plan_ensure_column('plan_tokens', 'family', 'TEXT NOT NULL DEFAULT \'\'');
     plan_ensure_column('plan_cards', 'valid_days', 'INTEGER NOT NULL DEFAULT 0');
     plan_ensure_column('plan_cards', 'activated_at', 'INTEGER NOT NULL DEFAULT 0');
+    plan_ensure_column('plan_cards', 'rebound_at', 'INTEGER NOT NULL DEFAULT 0');
     $done = true;
 }
 
@@ -136,6 +147,7 @@ function plan_ensure_column(string $table, string $column, string $definition): 
 
 function relay_config(): array {
     $limit = setting_get('relay_daily_limit');
+    $rebind = setting_get('plan_rebind_hours');
     return [
         'base' => (string)setting_get('relay_base'),
         'publicBase' => (string)setting_get('relay_public_base'),
@@ -146,6 +158,8 @@ function relay_config(): array {
         'temperature' => (string)setting_get('relay_temperature'),
         'maxTokens' => (string)setting_get('relay_max_tokens'),
         'dailyLimit' => $limit === null ? RELAY_DAILY_LIMIT_DEFAULT : max(0, (int)$limit),
+        /* 两次自助换机最少隔多少小时：0 是不许自助换机，只能后台解绑 */
+        'rebindHours' => $rebind === null ? PLAN_REBIND_HOURS_DEFAULT : max(0, (int)$rebind),
         'enabled' => setting_get('relay_enabled') === '1',
         'updatedAt' => (int)(setting_get('relay_updated_at') ?? 0),
     ];
@@ -428,20 +442,52 @@ function plan_activate(): void {
             $id = (int)$card['id'];
             $known = run('SELECT pubkey FROM plan_devices WHERE card_id = ? AND device = ?', [$id, $mark])->fetch();
             if ($known) {
-                /* 同一台设备可以重新激活；但密钥对变了，就不是原来激活的那一台 */
-                if ((string)$known['pubkey'] !== '' && !hash_equals((string)$known['pubkey'], $publicKey)) return '这台设备的密钥对不上了，请联系客服解绑后重新激活';
-                run('UPDATE plan_devices SET last_seen = ?, pubkey = ? WHERE card_id = ? AND device = ?', [$now, $publicKey, $id, $mark]);
-                return '';
+                /* 同一台设备：公钥没变就是原来的安装，接着用；变了说明应用重装过（系统密钥库里的密钥对跟着没了），
+                   换上新公钥，旧公钥名下的凭证退掉——那把私钥已经不存在了。不用找管理员解绑 */
+                if (!hash_equals((string)$known['pubkey'], $publicKey)) {
+                    run('DELETE FROM plan_tokens WHERE card_id = ? AND device = ?', [$id, $mark]);
+                    run('UPDATE plan_devices SET last_seen = ?, pubkey = ? WHERE card_id = ? AND device = ?', [$now, $publicKey, $id, $mark]);
+                    return ['message' => '', 'rebound' => false, 'wait' => 0];
+                }
+                run('UPDATE plan_devices SET last_seen = ? WHERE card_id = ? AND device = ?', [$now, $id, $mark]);
+                return ['message' => '', 'rebound' => false, 'wait' => 0];
             }
             $count = (int)run('SELECT COUNT(*) FROM plan_devices WHERE card_id = ?', [$id])->fetchColumn();
-            if ($count >= 1) return '这张卡密已经绑在别的设备上';
+            if ($count < 1) {
+                run('INSERT INTO plan_devices (card_id, device, first_seen, last_seen, pubkey) VALUES (?, ?, ?, ?, ?)',
+                    [$id, $mark, $now, $now, $publicKey]);
+                return ['message' => '', 'rebound' => false, 'wait' => 0];
+            }
+            /* 卡密已经绑在别的设备上：按后台设的间隔自助换机。换绑把旧设备的凭证全部退掉，旧的手机马上不能用；
+               间隔设成 0 就维持旧行为（只能后台解绑）；两次换机隔得太近，更像同一份卡密被到处在用，告知还要等多久 */
+            $gap = (int)relay_config()['rebindHours'];
+            if ($gap <= 0) {
+                return ['message' => '这张卡密已经绑在别的设备上，需要卖家解绑后才能激活这台手机', 'rebound' => false, 'wait' => 0];
+            }
+            $rebound = (int)$card['rebound_at'];
+            $wait = $rebound > 0 ? max(0, $rebound + $gap * 3600 - $now) : 0;
+            if ($wait > 0) {
+                $hours = (int)ceil($wait / 3600);
+                $message = $hours === 1
+                    ? '这张卡密已经绑在别的设备上。1 小时后在这台手机上重新点「激活」就能换过来，急用联系卖家解绑'
+                    : "这张卡密已经绑在别的设备上。{$hours} 小时后在这台手机上重新点「激活」就能换过来，急用联系卖家解绑";
+                return ['message' => $message, 'rebound' => false, 'wait' => $wait];
+            }
+            run('DELETE FROM plan_devices WHERE card_id = ?', [$id]);
+            run('DELETE FROM plan_tokens WHERE card_id = ?', [$id]);
             run('INSERT INTO plan_devices (card_id, device, first_seen, last_seen, pubkey) VALUES (?, ?, ?, ?, ?)',
                 [$id, $mark, $now, $now, $publicKey]);
-            return '';
+            run('UPDATE plan_cards SET rebound_at = ? WHERE id = ?', [$now, $id]);
+            return ['message' => '', 'rebound' => true, 'wait' => 0];
         });
-        if ($bound !== '') {
+        if ($bound['message'] !== '') {
             bucket_hit('plan:' . $ip, PLAN_ACTIVATE_WINDOW);
-            relay_deny($bound, 409, '套餐激活：' . $bound);
+            $extra = ['code' => 'device'];
+            if ($bound['wait'] > 0) $extra['rebindAfter'] = (int)$bound['wait'];
+            relay_deny($bound['message'], 409, '套餐激活：' . $bound['message'], $extra);
+        }
+        if ($bound['rebound']) {
+            audit('api', '', '通过', '套餐自助换绑：' . (string)$card['name'] . '（' . (string)$card['code_hint'] . '）');
         }
         /* 「激活后 N 天有效」的卡：第一次激活时才把到期时间定下来。之后解绑再激活走不到这里，不会顺延。 */
         $expires = (int)$card['expires_at'];
@@ -652,6 +698,7 @@ function relay_save(): void {
     $temperature = text($_POST['temperature'] ?? null);
     $maxTokens = text($_POST['maxTokens'] ?? null);
     $dailyLimit = text($_POST['dailyLimit'] ?? '');
+    $rebindHours = text($_POST['rebindHours'] ?? '');
     $enabled = text($_POST['enabled'] ?? '') === '1' ? '1' : '';
     if ($base === '' || !relay_base_ok($base)) throw new \InvalidArgumentException('接口地址必须是 https 开头');
     if ($textModel === '' || strlen($textModel) > 80) throw new \InvalidArgumentException('请填写文本模型名');
@@ -667,8 +714,11 @@ function relay_save(): void {
     /* 每张卡每天最多调用多少次：不填用默认的 200，0 是不限 */
     if ($dailyLimit !== '' && (!ctype_digit($dailyLimit) || (int)$dailyLimit > 1000000)) throw new \InvalidArgumentException('每日调用上限需为 0 到 1000000 的整数（0 表示不限）');
     $dailyLimit = (string)($dailyLimit === '' ? RELAY_DAILY_LIMIT_DEFAULT : (int)$dailyLimit);
+    /* 两次自助换机最少隔多少小时：不填用默认的 24，0 是不许自助换机 */
+    if ($rebindHours !== '' && (!ctype_digit($rebindHours) || (int)$rebindHours > 87600)) throw new \InvalidArgumentException('换机间隔需为 0 到 87600 的整数（0 表示不许自助换机）');
+    $rebindHours = (string)($rebindHours === '' ? PLAN_REBIND_HOURS_DEFAULT : (int)$rebindHours);
     if ($enabled === '1' && $key === '' && setting_get('relay_key_box') === null) throw new \InvalidArgumentException('启用前请填写上游 API Key');
-    immediate(db(), function () use ($base, $publicBase, $key, $textModel, $visionModel, $temperature, $maxTokens, $dailyLimit, $enabled) {
+    immediate(db(), function () use ($base, $publicBase, $key, $textModel, $visionModel, $temperature, $maxTokens, $dailyLimit, $rebindHours, $enabled) {
         setting_set('relay_base', $base);
         setting_set('relay_public_base', $publicBase);
         setting_set('relay_text_model', $textModel);
@@ -676,6 +726,7 @@ function relay_save(): void {
         setting_set('relay_temperature', $temperature);
         setting_set('relay_max_tokens', $maxTokens);
         setting_set('relay_daily_limit', $dailyLimit);
+        setting_set('plan_rebind_hours', $rebindHours);
         setting_set('relay_enabled', $enabled);
         setting_set('relay_updated_at', (string)time());
         if ($key !== '') {

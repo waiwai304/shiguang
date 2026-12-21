@@ -72,9 +72,15 @@ export async function openIdbStore(name = DB_NAME): Promise<Store> {
       run<void>("readwrite", storeName, (s) => {
         for (const item of items) s.put(item);
       }),
+    // 删除请求自己没有结果，原来这里拿它当“删没删到”，在手机上永远是 false。先读一次才知道这一行在不在；
+    // 删除跟着读的回调发出去，还在同一个事务里
     delete: async (id) => {
-      const key = await run<IDBValidKey>("readwrite", storeName, (s) => s.delete(id));
-      return key !== undefined;
+      const row = await run<unknown>("readwrite", storeName, (s) => {
+        const read = s.get(id);
+        read.addEventListener("success", () => s.delete(id));
+        return read;
+      });
+      return row !== undefined;
     },
     clear: () => run<void>("readwrite", storeName, (s) => {
       s.clear();

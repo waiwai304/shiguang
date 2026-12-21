@@ -81,17 +81,18 @@ const scrim = `<div class="scrim"></div>`;
 const hills = (far, mid, width, height) =>
   `<svg style="position:absolute;left:0;bottom:0;display:block" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" width="${width}" height="${height}"><path d="M0 ${height * 0.57}C${width * 0.13} ${height * 0.48} ${width * 0.28} ${height * 0.4} ${width * 0.44} ${height * 0.47}C${width * 0.59} ${height * 0.53} ${width * 0.7} ${height * 0.4} ${width * 0.85} ${height * 0.42}C${width * 0.94} ${height * 0.43} ${width * 0.98} ${height * 0.49} ${width} ${height * 0.48}L${width} ${height}L0 ${height}Z" fill="${far}"/><path d="M0 ${height * 0.71}C${width * 0.17} ${height * 0.62} ${width * 0.31} ${height * 0.56} ${width * 0.48} ${height * 0.61}C${width * 0.66} ${height * 0.66} ${width * 0.8} ${height * 0.56} ${width} ${height * 0.59}L${width} ${height}L0 ${height}Z" fill="${mid}"/></svg>`;
 
-/** 一台手机。tilt 是 3D 的角度；shift 把截图往上挪几像素（截图顶上压着半行字时用，挪完那行就藏到边框下面了）；
+/** 一台手机。tilt 是 3D 的角度；shift 把截图往上挪几像素（正数：截图顶上压着半行字时用，挪完那行就藏到边框下面了；
+ *  负数：往下挪一点，页头的标题不至于顶进左上角的圆角里，空出来的那一条是和页头同色的底）；
  *  inside 是叠在手机上的标注，放在手机里面，跟着一起倾斜。
  *  截图最底下、导航栏下面还露着一小条内容（导航是浮在页面上的，离屏幕底边 12 像素）：图按高度撑满再往下多出 1.5%，多出来的那截落在屏幕外 */
 const phone = (source, { pw, left, top, tilt = "none", shift = 0, inside = "" }) =>
   `<div class="phone" style="--pw:${pw}px;left:${left}px;top:${top}px;transform:${tilt}"><div class="phone__screen"><img src="${source}" alt="" style="position:absolute;left:0;top:-${shift}px;height:calc(101.5% + ${shift}px)"></div>${inside}</div>`;
 
-/** 截图里的一张卡片，范围是它在 780×1688 的截图里占的百分比。1.5.0 之前的界面改版之后按新截图重新量过
- *  （readme-shots / promo-shots 运行时会打印「取景（…）」一行，换截图照着改这里）：建议卡是今天页的便签（连胶带），
+/** 截图里的一张卡片，范围是它在 780×1688 的截图里占的百分比。界面改动之后按新截图重新量过
+ *  （readme-shots / promo-shots 运行时会打印「取景（…）」一行，换截图照着改这里）：建议卡是计划页滚到那张便签时拍的（advice，连胶带），
  *  计划卡是对话里的便签，上半到第一栏的底边为止；目标卡是对话里待确认的那张圆角卡 */
 const CARDS = {
-  advice: "--l:5.13;--t:38.68;--r:94.87;--b:75.22",
+  advice: "--l:5.13;--t:32.18;--r:94.87;--b:58.53",
   plan: "--l:17.18;--t:9.12;--r:94.87;--b:72.99",
   /** 计划便签的上半截：到第一栏的底边为止 */
   planTop: "--l:17.18;--t:9.12;--r:94.87;--b:38.31",
@@ -156,9 +157,11 @@ ${hills("#e6a887", "#d6855f", width, px(300))}
 </div>
 ${phone(shot.assistant, { pw: px(230), left: rx(870), top: px(300), tilt: tilt(26) })}
 ${phone(shot.ledger, { pw: px(230), left: rx(330), top: px(300), tilt: tilt(-26) })}
-${phone(shot.today, { pw: px(290), left: rx(650), top: px(230), tilt: "perspective(2200px) rotateY(-5deg)" })}
-${crop(shot.today, "advice", { w: px(340), left: rx(770), top: px(600), tilt: "perspective(1800px) rotateY(-14deg) rotate(3deg)" })}
-${chip(bell, "15:00 去取快递", "提前 10 分钟提醒", { left: rx(930), top: px(190) })}
+${phone(shot.plan, { pw: px(290), left: rx(650), top: px(230), tilt: "perspective(2200px) rotateY(-5deg)" })}
+${crop(shot.advice, "advice", { w: px(340), left: rx(770), top: px(600), tilt: "perspective(1800px) rotateY(-14deg) rotate(3deg)" })}
+{/* 提醒的小卡片浮在中间那台手机的左上方，不压着手机：计划页的页头左上角是“今天”两个字（1.7.0 之前那里是空的），
+    卡片和它的投影压上去，字就被盖住了。左右两台手机的顶边在 300 和 230，卡片的下沿留在 230 之上 */}
+${chip(bell, "15:00 去取快递", "提前 10 分钟提醒", { left: rx(1075), top: px(104) })}
 ${chip(check, "睡前阅读", "今天已打卡", { left: rx(360), top: px(640), good: true })}`,
     { scale: s },
   );
@@ -169,7 +172,8 @@ ${chip(check, "睡前阅读", "今天已打卡", { left: rx(360), top: px(640), 
 await mkdir(OUT, { recursive: true });
 for (const name of await readdir(OUT)) if (name.endsWith(".jpg")) await rm(path.join(OUT, name), { force: true });
 
-const names = ["today", "assistant", "ledger", "life-log", "habits", "diary", "diary-write", "recall", "report", "goal", "dark", "settings"];
+// advice 是计划页滚到“今天的建议”便签的那一张：第一屏里便签只露出一个头，抬出来的卡片从它里面裁
+const names = ["plan", "advice", "assistant", "ledger", "life-log", "habits", "diary", "diary-write", "recall", "report", "goal", "dark", "settings"];
 const shot = {};
 for (const name of names) {
   const file = path.join(APP, `${name}-780.webp`);
@@ -184,8 +188,8 @@ const JOBS = [
   {
     file: "plan-1080x1350.jpg", width: 1080, height: 1350,
     html: () => feature({ tag: "一句话排程", title: "说一句话，<br><span style=\"color:var(--accent)\">把一天排好</span>", text: "“明天上午写周报，下午跑步 5 公里，晚上学英语”。得到一份带时间块的草案，确认之后才写进日程。", visual: [
-      phone(shot.today, { pw: 440, left: 585, top: 620, tilt: TILT.front }),
-      crop(shot.today, "advice", { w: 440, left: 100, top: 810, tilt: TILT.lift }),
+      phone(shot.plan, { pw: 440, left: 585, top: 620, tilt: TILT.front }),
+      crop(shot.advice, "advice", { w: 440, left: 100, top: 810, tilt: TILT.lift }),
       chip(bell, "到点提醒", "关屏也会响", { left: 110, top: 690 }),
     ].join("") }),
   },
@@ -193,7 +197,7 @@ const JOBS = [
     file: "chat-1080x1350.jpg", width: 1080, height: 1350,
     html: () => feature({ sky: "day", tag: "对话助手", title: "直接说，<br>就行", text: "“记一笔午饭 32”“这个月吃饭花了多少”“明天有什么安排”。本机规则就认得，要写入的内容先给你确认。", visual: [
       // 这张截图顶上压着半行小字，往里错一行；拎出来的只取草案的上半截，整张卡在右边的手机里
-      phone(shot.assistant, { pw: 440, left: 600, top: 570, tilt: TILT.front, shift: 15 }),
+      phone(shot.assistant, { pw: 440, left: 600, top: 570, tilt: TILT.front, shift: -6 }),
       crop(shot.assistant, "planTop", { w: 420, left: 100, top: 770, tilt: TILT.lift }),
     ].join("") }),
   },
@@ -250,7 +254,7 @@ ${hills("#e6a887", "#d6855f", 1080, 300)}
 ${head("怎么工作")}
 <h1 class="serif" style="position:absolute;left:64px;top:184px;font-size:112px;line-height:1.18">先确认，<br>再写入。</h1>
 <p class="copy" style="position:absolute;left:64px;top:480px;width:540px;font-size:31px;line-height:1.75;color:var(--ink-2)">它给出的都是草案：排程、记账、识图的结果，先给你过目。你点确认，或者在对话里说“确认”，才真正写进去。</p>
-${phone(shot.assistant, { pw: 420, left: 600, top: 570, tilt: "perspective(2200px) rotateY(-12deg)", shift: 14 })}
+${phone(shot.assistant, { pw: 420, left: 600, top: 570, tilt: "perspective(2200px) rotateY(-12deg)", shift: -6 })}
 ${crop(shot.assistant, "planTop", { w: 470, left: 96, top: 730, tilt: "perspective(1800px) rotateY(12deg) rotate(-2deg)" })}
 ${scrim}
 ${foot("01 说一句　→　02 逐项过目　→　03 确认后才写入")}`, { paper: SKIES.day[1] }),
@@ -258,7 +262,8 @@ ${foot("01 说一句　→　02 逐项过目　→　03 确认后才写入")}`, 
   {
     file: "updates-1080x1350.jpg", width: 1080, height: 1350,
     // 圈和引线跟着手机一起倾斜，所以放在手机里面；范围按截图里三个类别各占的位置算
-    // （780×1688 的截图：竖向 208–536、632–1068、1162–1274 像素，横向 40–740 像素）
+    // （780×1688 的截图：竖向 224–552、647–1191、1286–1506 像素，横向 40–740 像素。
+    //   “AI 与对话”是 5 项，量法见 promo-shots 运行后的 DOM：改了设置首页的项数要重量）
     html: () => {
       const pw = 280;
       const left = 612;
@@ -266,7 +271,7 @@ ${foot("01 说一句　→　02 逐项过目　→　03 确认后才写入")}`, 
       const pad = pw * 0.027;
       const screenW = pw - pad * 2;
       const screenH = pw * (844 / 390) - pad * 2;
-      const GROUPS = [["我的偏好", 208, 536], ["AI 与对话", 632, 1068], ["数据管理", 1162, 1381]];
+      const GROUPS = [["我的偏好", 224, 552], ["AI 与对话", 647, 1191], ["数据管理", 1286, 1506]];
       const marks = GROUPS.map(([, from, to]) => {
         const y = pad + (from / 1688) * screenH;
         const height = ((to - from) / 1688) * screenH;
@@ -274,17 +279,20 @@ ${foot("01 说一句　→　02 逐项过目　→　03 确认后才写入")}`, 
         return `<i style="left:${(pad + screenW * 0.045).toFixed(1)}px;top:${y.toFixed(1)}px;width:${(screenW * 0.91).toFixed(1)}px;height:${height.toFixed(1)}px"></i><b style="left:${edge.toFixed(1)}px;top:${(y + height / 2 - 1.5).toFixed(1)}px;width:${(pw + 26 - edge).toFixed(1)}px"></b>`;
       }).join("");
       const labels = GROUPS.map(([text, from, to]) => `<div class="tag" style="left:${left + pw + 26}px;top:${Math.round(top + pad + (((from + to) / 2) / 1688) * screenH - 22)}px">${text}</div>`).join("");
+      // 清单和推广页「最近更新」那一段是同一份（promo/index.html）：图上地方有限，细写最新一版添的几样（每行 18 个字以内才放得下），
+      // 更早的压成一段小字
       return sheet(1080, 1350, `<div class="sky" style="background:linear-gradient(180deg,#15161c 0%,#2b2230 28%,#b9765c 42%,#f6d3b4 52%,#fbf7f2 68%)"></div><div class="stars" style="height:36%"></div>
 ${hills("#d6855f", "#b9644a", 1080, 320)}
-<header class="head">${mark(48)}<span class="serif" style="color:#f3eee8">拾光</span><span class="pill" style="background:rgb(255 255 255 / .14);color:#fff">最近更新 · 1.5.0</span></header>
-<h1 class="serif" style="position:absolute;left:64px;top:170px;font-size:104px;line-height:1.18;color:#fbf7f2">1.5.0 里<br>新添的东西</h1>
+<header class="head">${mark(48)}<span class="serif" style="color:#f3eee8">拾光</span><span class="pill" style="background:rgb(255 255 255 / .14);color:#fff">最近更新 · 1.10.0</span></header>
+<h1 class="serif" style="position:absolute;left:64px;top:170px;font-size:104px;line-height:1.18;color:#fbf7f2">1.10.0 里<br>新添的东西</h1>
 <ul class="copy" style="position:absolute;left:64px;top:540px;width:540px;font-size:27px;line-height:1.55;list-style:none;padding:0;color:#1b1b1d">
-  ${["日记：分组、补写、修改，助手默认不读", "设置分成三类：我的偏好、AI 与对话、<br>数据管理", "回忆：搜过去的记录，翻某一天", "周报和月报：完成率、打卡、目标进展", "分享到拾光：别的应用里的文字交过来", "目标拆成几步：每一步都是待确认的待办", "拾光套餐：不想自己填 Key 时用", "云端备份：加密存到云端，换手机取回"].map((line) => `<li style="margin-top:14px;padding-left:34px;position:relative"><span style="position:absolute;left:0;top:16px;width:16px;height:8px;border-radius:8px 8px 0 0;background:var(--accent)"></span>${line}</li>`).join("")}
+  ${["确认之后可以撤销：改过的不动", "留意：今天该留意的事列在计划页", "早晚简报：照着本机的记录写", "每月预算和周期账单：到了日子<br>打开应用时自动记账", "倒数日和纪念日：快到了提一句", "习惯：近 12 周的热力图和成就"].map((line) => `<li style="margin-top:${line.includes("<br>") ? 8 : 11}px;padding-left:34px;position:relative"><span style="position:absolute;left:0;top:${line.includes("<br>") ? 9 : 16}px;width:16px;height:8px;border-radius:8px 8px 0 0;background:var(--accent)"></span>${line}</li>`).join("")}
 </ul>
+<p class="copy" style="position:absolute;left:64px;top:1010px;width:540px;font-size:23px;line-height:1.7;color:#8f8982">此前的也都在：拾光AI 的对话、主题与背景、日记、回忆、周报和月报、分享到拾光、目标拆成几步、拾光套餐、云端备份。</p>
 ${phone(shot.settings, { pw, left, top, tilt: "perspective(2200px) rotateY(-10deg)", inside: marks })}
 ${labels}
 ${scrim}
-${foot("和 1.3 相比，主要多了这些")}`, { paper: "#fbf7f2" });
+${foot("这一版新添的，之前的也都在")}`, { paper: "#fbf7f2" });
     },
   },
 ];

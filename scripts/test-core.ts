@@ -12,8 +12,8 @@ import { diaryTarget, type DiaryScope } from "../shared/diary";
 import { setDeviceTextGenerator, type DeviceRequest } from "../core/ai/device";
 import { setNativeHttp } from "../core/ai/client";
 import { PLAN_KEY, PLAN_SERVICE, planBuyLink } from "../shared/plan";
-import { setPlanPlatform } from "../core/plan";
-import { derToRaw } from "../core/plan/signer";
+import { setPlanDeviceId, setPlanPlatform } from "../core/plan";
+import { derToRaw, setPlanSigner, webSigner } from "../core/plan/signer";
 import { CLOUD_SERVICE, backupKeyFromBytes, backupKeyToBytes, formatBackupKey, parseBackupKey } from "../shared/cloud";
 import { cloudIdentity, openBytes, packArchive, sealBytes, sha256Hex, unpackArchive } from "../core/archive";
 import { maybeAutoBackup, setCloudFetch } from "../core/cloud";
@@ -32,6 +32,30 @@ import { insertEvent } from "../core/events";
 import { addDays, fmtDateCN, parseDateKey, todayLocal, toMinutes, weekdayLabel } from "../shared/dates";
 import type { AgentEvent, ProposedAction } from "../shared/api";
 import { chatSummarySchema, reviewSchema, settingsSchema } from "../shared/schemas";
+import {
+  ACCENT_SWATCHES,
+  BACKGROUND_NAMES,
+  BACKGROUND_OPTIONS,
+  DEFAULT_ACCENT,
+  DEFAULT_PAPER,
+  PAPER_SWATCHES_DARK,
+  PAPER_SWATCHES_LIGHT,
+  PRESET_THEMES,
+  THEME_NAMES,
+  THEME_OPTIONS,
+  appearanceLabel,
+  contrast,
+  defaultBackground,
+  deriveTheme,
+  ensureContrast,
+  isDarkPaper,
+  luminance,
+  mix,
+  normalizeHex,
+  pairedBackground,
+  presetThemesCss,
+} from "../shared/themes";
+import { WALLPAPER_KEY, WALLPAPER_MAX_CHARS, loadWallpaper, saveWallpaper } from "../core/wallpaper";
 import type { EventItem, PlanDraft } from "../shared/schemas";
 import { MEMORY_KEEP, extractMemories } from "../core/memory";
 import { isDisliked, loadPlanFeedback, loadPlanTaste } from "../core/feedback";
@@ -51,6 +75,14 @@ import {
   type VoiceState,
 } from "../core/voice";
 
+import { budgetView, dueDateOf } from "../shared/budget";
+import { countdownDays, countdownLabel, nextOccurrence } from "../shared/countdown";
+import { bestStreak, habitMilestones, habitStats } from "../shared/habits";
+import { BILL_NOTE, applyRecurringBills, deleteBill, loadBills, saveBill } from "../core/budget";
+import { saveCountdown } from "../core/countdown";
+import { BUSY_DAY, buildNotices, briefLines } from "../core/notices";
+import { insertTransaction, listTransactions } from "../core/ledger";
+import { saveBudget } from "../core/budget";
 let failed = 0;
 let passed = 0;
 
@@ -343,7 +375,7 @@ await step("分项备份、覆盖范围和 Key 归属", async () => {
   await source.createTransaction({ type: "expense", amount: 23, category: "餐饮", note: "备份里的饭钱" });
   await source.updateSettings({ ai: { baseUrl: "https://other.example/v1" } });
   const { bundle } = await source.exportSelectedBundle(false, ["transactions"]);
-  eq(Object.keys(bundle.sections), ["transactions"], "只导出选中的账目");
+  eq(Object.keys(bundle.sections), ["transactions", "budget", "bills"], "只导出选中的账目（预算和周期账单跟着账目走）");
   check(!JSON.stringify(bundle).includes("other.example"), "未选设置时连地址也不在文件中");
 
   const target = freshApi();
@@ -2530,7 +2562,7 @@ await step("周报月报：按周、按月汇总，要点只写算得出来的",
   eq([(await onlyNow.report("week"))?.events.previousPercent, (await onlyNow.report("month"))?.events.percent], [null, 100], "上一期没排过事时不和它比；这一期的完成率照算");
 
   const asked = await ask(app, "这周总结");
-  check(/排了 3 项，完成了 2 项（67%）/.test(asked.answer) && /数据 → 周报/.test(asked.answer), "问助手，它照着要点念", asked.answer);
+  check(/排了 3 项，完成了 2 项（67%）/.test(asked.answer) && /计划 → 更多 → 周报/.test(asked.answer), "问助手，它照着要点念", asked.answer);
   check(/排了 3 项，完成了 1 项（33%）/.test((await ask(app, "上周总结")).answer), "问上周，按上周的算");
   const monthly = await ask(app, "来份月报");
   check(/排了 \d+ 项，完成了 \d+ 项/.test(monthly.answer) && /月报/.test(monthly.answer), "月报按月算", monthly.answer);
@@ -2717,26 +2749,191 @@ await step("目标：云端模型给出步骤，工具核对后等用户确认",
   }
 });
 
+await step("主题：取色和混色", () => {
+  eq(normalizeHex("#ABC"), "#aabbcc", "三位的展开成六位");
+  eq(normalizeHex("F8F2E9"), "#f8f2e9", "不带井号、大写也认");
+  eq(normalizeHex("#12345"), null, "位数不对不认");
+  eq(normalizeHex("红色"), null, "颜色名不认");
+  eq(mix("#000000", "#ffffff", 0.5), "#808080", "对半混");
+  eq(mix("#102030", "#ffffff", 0), "#102030", "比例是 0 还是原来的颜色");
+  eq(luminance("#000000"), 0, "黑的亮度是 0");
+  check(Math.abs(luminance("#ffffff") - 1) < 1e-9, "白的亮度是 1");
+  check(Math.abs(contrast("#000000", "#ffffff") - 21) < 1e-9, "黑白对比度是 21");
+  eq(contrast("#777777", "#777777"), 1, "同色对比度是 1");
+  eq(contrast("#000000", "#ffffff"), contrast("#ffffff", "#000000"), "对比度和前后顺序无关");
+  check(contrast(ensureContrast("#ffe600", "#ffffff", 4.5), "#ffffff") >= 4.5, "浅底上的黄字会加深到够");
+  check(contrast(ensureContrast("#202020", "#101010", 4.5), "#101010") >= 4.5, "深底上的深字会提亮到够");
+  eq(isDarkPaper("#141a2a"), true, "深蓝的底按深色算");
+  eq(isDarkPaper("#f6f6f7"), false, "纸白是浅色");
+});
+
+await step("主题：名单、配好的背景和生成的 CSS 对得上", () => {
+  const presets = PRESET_THEMES.map((preset) => preset.id);
+  eq(new Set(presets).size, presets.length, "内置主题的名单不重复");
+  check(presets.length >= 6, "浅色的内置主题至少六套", presets);
+  check(presets.every((id) => THEME_OPTIONS.includes(id)), "每套内置主题都在能选的名单里", THEME_OPTIONS);
+  check(THEME_OPTIONS.includes("custom") && THEME_OPTIONS.includes("system") && THEME_OPTIONS.includes("dark"), "还有自定义、跟随系统和深色");
+  eq(Object.keys(THEME_NAMES).sort(), [...THEME_OPTIONS].sort(), "每套主题都有名字");
+  eq(new Set(Object.values(THEME_NAMES)).size, THEME_OPTIONS.length, "主题名不重复");
+  eq(Object.keys(BACKGROUND_NAMES).sort(), [...BACKGROUND_OPTIONS].sort(), "每张背景都有名字");
+  check(PRESET_THEMES.every((preset) => BACKGROUND_OPTIONS.includes(preset.background)), "每套主题配的背景都是自带的那些");
+  check(PRESET_THEMES.every((preset) => !isDarkPaper(preset.paper)), "内置的那几套都是浅色的");
+  const css = presetThemesCss();
+  for (const id of ["light", ...presets]) check(css.includes(`[data-theme="${id}"]{`), `CSS 里有 ${id} 这一套`);
+  eq((css.match(/\[data-theme="/g) ?? []).length, presets.length + 1, "CSS 里一套不多一套不少");
+  eq(css.includes(":root"), false, "不带 :root：外观页的小预览套一层 data-theme 就能用");
+  const names = Object.keys(deriveTheme(DEFAULT_ACCENT, DEFAULT_PAPER));
+  check(names.every((name) => name.startsWith("--")), "变量名都以 -- 开头", names);
+  eq(names.includes("--color-paper") && names.includes("--color-accent-ink") && names.includes("--glass-tint"), true, "底色、主色上的字、环境光都有");
+  check(css.split("\n").every((block) => /^\[data-theme="[a-z]+"\]\{color-scheme:light;(--[a-z-]+:(#[0-9a-f]{6}|rgba\([0-9., ]+\));)+\}$/.test(block)), "CSS 里只有配色方案和变量声明", css.split("\n")[0]);
+  eq(pairedBackground("mint"), "mint", "薄荷配薄荷汽水");
+  eq(pairedBackground("light"), undefined, "纸白不带背景");
+  for (const theme of ["light", "dark", "system", "custom"] as const) eq(defaultBackground(theme), "none", `${THEME_NAMES[theme]} 默认不带背景`);
+  for (const preset of PRESET_THEMES) eq(defaultBackground(preset.id), preset.background, `${THEME_NAMES[preset.id]} 默认带配好的背景`);
+  eq(appearanceLabel("light", "none"), "纸白", "不带背景时只写主题名");
+  eq(appearanceLabel("mint", "mint"), "薄荷 · 带背景", "带了背景");
+  eq(appearanceLabel("dark", "warm"), "深色 · 带背景", "深色也能配背景");
+  eq(appearanceLabel("custom", "custom"), "自定义 · 自己的图", "自己的图");
+  eq(appearanceLabel("sakura", "custom"), "樱粉 · 自己的图", "内置主题也能用自己的图");
+});
+
+await step("主题：每套内置主题和自己在调色盘里能配出的颜色，字的对比度都够", () => {
+  const ratio = (fore: string, back: string) => contrast(fore, back);
+  const lightPapers = [...PAPER_SWATCHES_LIGHT, "#ffffff"];
+  const hardPapers = [...PAPER_SWATCHES_DARK, "#000000", "#808080", "#9a9a9a", "#5a5a5a", "#c0c0c0"];
+  const accents = [...ACCENT_SWATCHES, "#ffffff", "#ffe600", "#ff00ff", "#123456", "#000000"];
+  const light = [...PRESET_THEMES.map((preset) => [preset.id, preset.accent, preset.paper] as const), ...accents.flatMap((accent) => lightPapers.map((paper) => [`${accent} 配 ${paper}`, accent, paper] as const))];
+  const hard = accents.flatMap((accent) => hardPapers.map((paper) => [`${accent} 配 ${paper}`, accent, paper] as const));
+  const problems: Array<[string, string, number]> = [];
+  const expect = (id: string, label: string, got: number, want: number) => {
+    if (got < want - 1e-9) problems.push([id, label, Math.round(got * 100) / 100]);
+  };
+  const common = (id: string, vars: ReturnType<typeof deriveTheme>) => {
+    expect(id, "正文和底色", ratio(vars["--color-ink"], vars["--color-paper"]), 4.5);
+    expect(id, "正文和卡片", ratio(vars["--color-ink"], vars["--color-card"]), 4.5);
+    expect(id, "次要的字和卡片", ratio(vars["--color-ink-soft"], vars["--color-card"]), 4.5);
+    expect(id, "最淡的字和卡片", ratio(vars["--color-ink-faint"], vars["--color-card"]), 2.6);
+    expect(id, "主色的字和卡片", ratio(vars["--color-accent"], vars["--color-card"]), 3.2);
+    expect(id, "深一档的主色和卡片", ratio(vars["--color-accent-deep"], vars["--color-card"]), 4.6);
+    expect(id, "主色按钮上的字", ratio(vars["--color-accent-ink"], vars["--color-accent"]), 3.2);
+    expect(id, "深一档主色上的字", ratio(vars["--color-accent-deep-ink"], vars["--color-accent-deep"]), 3.2);
+  };
+  for (const [id, accent, paper] of light) {
+    const vars = deriveTheme(accent, paper);
+    common(id, vars);
+    expect(id, "浅底上正文和底色", ratio(vars["--color-ink"], vars["--color-paper"]), 12);
+    eq(vars["--color-paper"], paper, `${id}：底色原样用`);
+  }
+  for (const [id, accent, paper] of hard) common(id, deriveTheme(accent, paper));
+  check(problems.length === 0, `${light.length + hard.length} 组配色都达标`, problems.slice(0, 12));
+  eq(deriveTheme(DEFAULT_ACCENT, DEFAULT_PAPER)["--color-accent-ink"], "#ffffff", "默认主题：主色按钮上还是白字");
+  check(PRESET_THEMES.every((preset) => deriveTheme(preset.accent, preset.paper)["--color-accent-ink"] === "#ffffff"), "内置主题的按钮上也都是白字");
+  eq(isDarkPaper(deriveTheme("#ffffff", "#141a2a")["--color-accent-ink"]), true, "深底上主色很浅时，按钮上换成深色的字");
+  eq(isDarkPaper(deriveTheme("#ffffff", "#141a2a")["--color-accent-deep-ink"]), true, "深一档的主色压不住白字时也换");
+  eq(deriveTheme("not-a-color", "nope")["--color-paper"], DEFAULT_PAPER, "主色和底色都不认识时用默认的");
+  eq(deriveTheme("#ABC", "#123")["--color-accent"], deriveTheme("#aabbcc", "#112233")["--color-accent"], "三位的颜色先展开再算");
+  const different = new Set(PRESET_THEMES.map((preset) => deriveTheme(preset.accent, preset.paper)["--color-accent"]));
+  eq(different.size, PRESET_THEMES.length, "每套主题的主色都不一样");
+});
+
 await step("主题设置", async () => {
+  const defaults = { theme: "light", accent: DEFAULT_ACCENT, paper: DEFAULT_PAPER, background: "none" };
   const app = freshApi();
-  eq((await app.bootstrap()).settings.appearance.theme, "light", "默认是白色主题");
-  await app.updateSettings({ appearance: { theme: "dark" } });
-  eq((await app.bootstrap()).settings.appearance.theme, "dark", "可以换成深色");
+  eq((await app.bootstrap()).settings.appearance, defaults, "默认是纸白、不带背景");
+  for (const theme of THEME_OPTIONS) {
+    eq((await app.updateSettings({ appearance: { theme } })).appearance.theme, theme, `能换成 ${THEME_NAMES[theme]}`);
+  }
+  for (const background of BACKGROUND_OPTIONS) {
+    eq((await app.updateSettings({ appearance: { background } })).appearance.background, background, `背景能换成 ${BACKGROUND_NAMES[background]}`);
+  }
+  const chosen = { theme: "custom", accent: "#7659c7", paper: "#141a2a", background: "custom" } as const;
+  eq((await app.updateSettings({ appearance: chosen })).appearance, chosen, "自定义主题的四个值都存下来");
   await app.updateSettings({ profile: { name: "小林" } });
-  eq((await app.bootstrap()).settings.appearance.theme, "dark", "改别的设置不影响主题");
+  eq((await app.bootstrap()).settings.appearance, chosen, "改别的设置不影响外观");
   const parsed = await app.readBackup(JSON.stringify((await app.exportBundle(false)).bundle));
   const other = freshApi();
   await other.importBackup(parsed, "replace");
-  eq((await other.bootstrap()).settings.appearance.theme, "dark", "主题跟着备份走");
-  let message = "";
-  try {
-    await app.updateSettings({ appearance: { theme: "蓝色" as never } });
-  } catch (err) {
-    message = err instanceof Error ? err.message : String(err);
-  }
-  check(/主题|theme|选项|无效|Invalid/i.test(message), "不认识的主题名会被拦下", message);
+  eq((await other.bootstrap()).settings.appearance, chosen, "主题、颜色和背景的选择跟着备份走");
+  await checkRejects(() => app.updateSettings({ appearance: { theme: "蓝色" as never } }), /主题|theme|选项|无效|Invalid/i, "不认识的主题名会被拦下");
+  await checkRejects(() => app.updateSettings({ appearance: { background: "星空" as never } }), /背景|background|选项|无效|Invalid/i, "不认识的背景会被拦下");
+  await checkRejects(() => app.updateSettings({ appearance: { accent: "紫色" } }), /颜色|color|格式|无效|Invalid/i, "主色不是 #rrggbb 会被拦下");
+  await checkRejects(() => app.updateSettings({ appearance: { paper: "#12345" } }), /颜色|color|格式|无效|Invalid/i, "底色不是 #rrggbb 会被拦下");
+  eq((await app.bootstrap()).settings.appearance, chosen, "被拦下的修改不会存进去");
   await app.wipeAll();
-  eq((await app.bootstrap()).settings.appearance.theme, "light", "清空后回到默认");
+  eq((await app.bootstrap()).settings.appearance, defaults, "清空后回到默认");
+});
+
+await step("主题设置：旧版本留下的数据和备份照常能读，存坏了的不拖累别的设置", async () => {
+  // 1.7 及更早版本存的外观只有 theme 一项
+  const store = createMemoryStore();
+  await store.kv.set("appearance", { theme: "dark" });
+  await store.kv.set("profile", { name: "小林" });
+  const old = createLocalApi(Promise.resolve(store));
+  const settings = (await old.bootstrap()).settings;
+  eq(settings.appearance, { theme: "dark", accent: DEFAULT_ACCENT, paper: DEFAULT_PAPER, background: "none" }, "旧的外观读出来，缺的补上默认值");
+  eq(settings.profile.name, "小林", "别的设置照旧");
+  eq((await old.updateSettings({ appearance: { theme: "system" } })).appearance.theme, "system", "接着改也行");
+  // 存着的值不认识（比如从新版本退回来），外观落回默认，别的设置不受影响
+  const broken = createMemoryStore();
+  await broken.kv.set("appearance", { theme: "starlight", accent: "blue", paper: 42, background: "galaxy" });
+  await broken.kv.set("profile", { name: "小林" });
+  const app = createLocalApi(Promise.resolve(broken));
+  const recovered = (await app.bootstrap()).settings;
+  eq(recovered.appearance, { theme: "light", accent: DEFAULT_ACCENT, paper: DEFAULT_PAPER, background: "none" }, "不认识的值都落回默认");
+  eq(recovered.profile.name, "小林", "别的设置读得出来");
+  // 旧版本的备份文件：外观里只有 theme；读进来不算是坏的
+  const source = freshApi();
+  await source.updateSettings({ profile: { name: "阿远" } });
+  const file = JSON.parse(JSON.stringify((await source.exportBundle(false)).bundle)) as { settings: Record<string, unknown> };
+  file.settings = { ...file.settings, appearance: { theme: "sakura" } };
+  const parsed = await app.readBackup(JSON.stringify(file));
+  eq(parsed.preview.invalidByGroup.settings ?? 0, 0, "旧备份的外观不算坏");
+  await app.importBackup(parsed, "replace");
+  eq((await app.bootstrap()).settings.appearance, { theme: "sakura", accent: DEFAULT_ACCENT, paper: DEFAULT_PAPER, background: "none" }, "旧备份里的主题导进来，缺的补上默认值");
+  // 备份里的主题名不认识（更新版本做的备份）：和别的设置一样，整组设置不导，照实报出来
+  const newer = JSON.parse(JSON.stringify((await source.exportBundle(false)).bundle)) as { settings: Record<string, unknown> };
+  newer.settings = { ...newer.settings, appearance: { theme: "starlight" } };
+  const flagged = await app.readBackup(JSON.stringify(newer));
+  eq(flagged.preview.invalidByGroup.settings, 1, "不认识的主题名会被报出来");
+  // 备份里的颜色不是 #rrggbb
+  const odd = JSON.parse(JSON.stringify((await source.exportBundle(false)).bundle)) as { settings: Record<string, unknown> };
+  odd.settings = { ...odd.settings, appearance: { theme: "custom", accent: "purple", paper: "#f8f2e9" } };
+  eq((await app.readBackup(JSON.stringify(odd))).preview.invalidByGroup.settings, 1, "颜色写错的也不导");
+});
+
+await step("背景图：自己选的图只存在本机，不进备份", async () => {
+  const png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+  const image = { dataUrl: png, width: 780, height: 1688, setAt: "2026-12-19T09:00:00.000Z" };
+  const app = freshApi();
+  eq(await app.wallpaper(), null, "没选过是 null");
+  eq(await app.setWallpaper(image), image, "存进去，原样返回");
+  eq(await app.wallpaper(), image, "再读还在");
+  await app.updateSettings({ appearance: { theme: "light", background: "custom" } });
+  const exported = JSON.stringify((await app.exportBundle(true)).bundle);
+  check(!exported.includes("base64") && !exported.includes("wallpaper"), "导出的备份文件里没有图");
+  const selected = JSON.stringify((await app.exportSelectedBundle(true, ["settings"])).bundle);
+  check(!selected.includes("base64"), "只导出设置时也没有");
+  // 太大、格式不对
+  await checkRejects(() => app.setWallpaper({ ...image, dataUrl: `data:image/webp;base64,${"A".repeat(WALLPAPER_MAX_CHARS)}` }), /太大/, "太大了会被拦下");
+  await checkRejects(() => app.setWallpaper({ ...image, dataUrl: "data:image/svg+xml;base64,AAAA" }), /格式不对/, "SVG 不收");
+  await checkRejects(() => app.setWallpaper({ ...image, dataUrl: "data:text/html;base64,PGh0bWw-" }), /格式不对/, "不是图片的不收");
+  await checkRejects(() => app.setWallpaper({ ...image, dataUrl: "https://example.com/a.png" }), /格式不对/, "网址不收");
+  await checkRejects(() => app.setWallpaper({ ...image, width: 0 }), /格式不对/, "尺寸不对的不收");
+  eq(await app.wallpaper(), image, "被拦下的不会把原来那张冲掉");
+  // 存在存储里的那份坏了：当作没有，不抛错
+  const store = createMemoryStore();
+  await store.kv.set(WALLPAPER_KEY, { dataUrl: "data:image/png;base64,%%%%", width: 10, height: 10, setAt: "" });
+  eq(await loadWallpaper(store), null, "存坏了读出来是 null");
+  await saveWallpaper(store, { ...image, dataUrl: "data:image/jpeg;base64,/9j/AAE=" });
+  check(String((await loadWallpaper(store))?.dataUrl).startsWith("data:image/jpeg"), "JPEG 的也认");
+  // 删掉
+  const cleaned = await app.setWallpaper(null);
+  eq(cleaned, null, "传 null 是删掉");
+  eq(await app.wallpaper(), null, "删掉后读不到");
+  await app.setWallpaper(image);
+  await app.wipeAll();
+  eq(await app.wallpaper(), null, "全部清空时一起清掉");
+  eq((await app.bootstrap()).settings.appearance.background, "none", "背景的设置也回到默认");
 });
 
 // ───────────── 拾光套餐（卡密 + 设备绑定） ─────────────
@@ -2745,7 +2942,7 @@ await step("主题设置", async () => {
  * 冒充套餐服务器：照 relay-site/app/relay.php 的规矩做真的验签（P-256 + DER）、算次数、认时间戳。
  * 记下每次请求，测试里据此断言“带了设备号、签名对得上、换新走的是刷新凭证”。
  */
-function planServer(options: { limit?: number; clockOffset?: number } = {}) {
+function planServer(options: { limit?: number; clockOffset?: number; rebindHours?: number } = {}) {
   const state = {
     limit: options.limit ?? 200,
     used: 0,
@@ -2758,6 +2955,9 @@ function planServer(options: { limit?: number; clockOffset?: number } = {}) {
     /** 激活时收到的公钥和卡密 */
     publicKey: "",
     code: "",
+    /** 每张卡的绑定：卡密 → 设备编号和上次自助换机的时刻（0 是还没换过）。照 relay.php 的规矩 */
+    rebindHours: options.rebindHours ?? 24,
+    bindings: new Map<string, { device: string; reboundAt: number }>(),
     verify: null as CryptoKey | null,
     access: new Set<string>(),
     refresh: new Set<string>(),
@@ -2811,18 +3011,31 @@ function planServer(options: { limit?: number; clockOffset?: number } = {}) {
       const body = JSON.parse(req.body) as { code?: string; deviceId?: string; publicKey?: string };
       calls.push({ path, auth, device: String(body.deviceId ?? ""), signed: true });
       if (body.code === "BAD-CODE") return { status: 403, text: JSON.stringify({ ok: false, message: "卡密不对", code: "code" }) };
-      if (body.code === "FOREIGN") return { status: 409, text: JSON.stringify({ ok: false, message: "这张卡密已经绑在别的设备上", code: "device" }) };
       if (state.reject) return { status: 403, text: JSON.stringify({ ok: false, message: state.reject, code: "expired" }) };
-      if (state.code && body.code === state.code && body.publicKey !== state.publicKey) {
-        return { status: 409, text: JSON.stringify({ ok: false, message: "这台设备的密钥对不上", code: "key" }) };
+      const code = String(body.code ?? "");
+      const device = String(body.deviceId ?? "");
+      const publicKey = String(body.publicKey ?? "");
+      const bound = state.bindings.get(code);
+      if (bound && bound.device !== device) {
+        /* 照 relay.php 的规矩：换到别的设备按「换机间隔」自助换绑，退掉旧设备的全部凭证；
+           间隔设成 0 就只能卖家解绑；间隔没到时告知还要等多久。同一台设备（重装、公钥换了）不走这里 */
+        if (state.rebindHours === 0) return { status: 409, text: JSON.stringify({ ok: false, message: "这张卡密已经绑在别的设备上，需要卖家解绑后才能激活这台手机", code: "device" }) };
+        const wait = bound.reboundAt > 0 ? bound.reboundAt + state.rebindHours * 3_600_000 - Date.now() : 0;
+        if (wait > 0) return { status: 409, text: JSON.stringify({ ok: false, message: `这张卡密已经绑在别的设备上。${Math.ceil(wait / 3_600_000)} 小时后在这台手机上重新点「激活」就能换过来，急用联系卖家解绑`, code: "device", rebindAfter: Math.ceil(wait / 1000) }) };
+        bound.device = device;
+        bound.reboundAt = Date.now();
+        state.access.clear();
+        state.refresh.clear();
+      } else if (!bound) {
+        state.bindings.set(code, { device, reboundAt: 0 });
       }
       try {
-        state.verify = await crypto.subtle.importKey("spki", Uint8Array.from(Buffer.from(String(body.publicKey ?? ""), "base64")), { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
+        state.verify = await crypto.subtle.importKey("spki", Uint8Array.from(Buffer.from(publicKey, "base64")), { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
       } catch {
         return { status: 400, text: JSON.stringify({ ok: false, message: "设备公钥不可用", code: "key" }) };
       }
-      state.code = String(body.code ?? "");
-      state.publicKey = String(body.publicKey ?? "");
+      state.code = code;
+      state.publicKey = publicKey;
       return { status: 200, text: JSON.stringify({ ...answer(), ...issue(), tokenExpiresAt: new Date(Date.now() + 3600_000).toISOString() }) };
     }
     const lookedUp = path.endsWith("/validate.php") ? state.refresh.has(auth) : state.access.has(auth);
@@ -2886,7 +3099,6 @@ await step("套餐：激活、到期、暂停都按本机的记录判断", async
       const body = JSON.parse(req.body) as Record<string, unknown>;
       sent.push({ url: req.url, ...body });
       if (req.url.endsWith("/activate.php") && body.code === "BAD-CODE") return { status: 403, text: JSON.stringify({ ok: false, message: "卡密不对" }) };
-      if (req.url.endsWith("/activate.php") && body.deviceId !== device) return { status: 409, text: JSON.stringify({ ok: false, message: "这张卡密已经绑在别的设备上" }) };
       return { status: 200, text: JSON.stringify({ ok: true, token: `tk_${sent.length}`, refresh: `rf_${sent.length}`, tokenExpiresAt: new Date(Date.now() + 3600_000).toISOString(), expiresAt: expires, baseUrl: "https://plan.example/llm/chat/completions.php", textModel: "shiguang-chat", visionModel: "shiguang-vision" }) };
     };
     setNativeHttp(planMock);
@@ -2929,9 +3141,11 @@ await step("套餐：激活、到期、暂停都按本机的记录判断", async
     eq((await app.bootstrap()).plan.codeHint, "••••0000", "到期后还能看到原来的卡密");
     eq((await app.setPlanPaused(true)).paused, true, "到期后记录还能动");
 
-    // 换一台「设备」用同一张卡密：服务端按 deviceId 拒绝
+    // 换一台「设备」用同一张卡密：服务端会自助换机，直接换绑成功（间隔和拒绝的说法在下面一步里细测）
+    expires = new Date(Date.now() + 30 * 86_400_000).toISOString();
     const other = freshApi();
-    await checkRejects(() => other.activatePlan("SHIGUANG-1234-5678"), /别的设备/, "卡密和第一台设备绑定");
+    const switched = await other.activatePlan("SHIGUANG-1234-5678");
+    eq(switched.active, true, "换设备后用同一张卡密激活也能成（服务端自助换机）");
 
     // 清掉记录
     const removed = await app.removePlan();
@@ -3007,6 +3221,78 @@ await step("套餐：设备号、签名、换新凭证和每日上限", async ()
     server.state.reject = "卡密已到期";
     await checkRejects(() => app.activatePlan("SHIGUANG-SIGN-0001"), /卡密已到期/, "服务器拒绝时如实说");
   } finally {
+    Object.assign(PLAN_SERVICE, shipped);
+    setNativeHttp(null);
+  }
+});
+
+await step("套餐：重装和换机", async () => {
+  const shipped = { ...PLAN_SERVICE };
+  PLAN_SERVICE.apiBase = "https://plan.example/api";
+  PLAN_SERVICE.modelBase = "https://plan.example/llm/chat/completions.php";
+  const server = planServer();
+  try {
+    setNativeHttp(server.mock);
+    // 安卓应用里设备编号来自系统（ANDROID_ID），重装应用它也不变。测试里把它钉住，当成同一台手机
+    setPlanDeviceId(async () => "0123456789abcdef");
+    const first = createLocalApi(Promise.resolve(createMemoryStore()));
+    await first.activatePlan("SHIGUANG-REBIND-0001");
+    eq((await first.bootstrap()).plan.active, true, "第一次激活成功");
+
+    // 重装：本机的套餐记录和密钥对都没了；设备编号不变（来自系统），密钥对是新生成的 → 激活直接成，不用解绑
+    setPlanSigner(await webSigner());
+    const reinstalledStore = createMemoryStore();
+    const reinstalled = createLocalApi(Promise.resolve(reinstalledStore));
+    eq(await reinstalled.planDeviceId(), await first.planDeviceId(), "重装后设备编号不变（来自系统）");
+    const again = await reinstalled.activatePlan("SHIGUANG-REBIND-0001");
+    eq([again.active, again.codeHint], [true, "••••0001"], "重装后用原卡密重新激活，不用解绑");
+
+    // 换到另一台手机：第一次自助换绑直接成；旧手机的凭证全部退掉
+    setPlanDeviceId(async () => "fedcba9876543210");
+    setPlanSigner(await webSigner());
+    const second = createLocalApi(Promise.resolve(createMemoryStore()));
+    const moved = await second.activatePlan("SHIGUANG-REBIND-0001");
+    eq(moved.active, true, "换新手机第一次换绑直接成");
+
+    // 旧手机（重装后的那台）的凭证已经退掉：换新被拒（刷新凭证作废 → 用卡密重新激活 → 间隔没到），原因记进 lastError
+    const old = (await reinstalledStore.kv.get(PLAN_KEY)) as Record<string, unknown>;
+    await reinstalledStore.kv.set(PLAN_KEY, { ...old, tokenExpiresAt: new Date(Date.now() + 60_000).toISOString() });
+    await ask(reinstalled, "今天有什么安排");
+    const stale = await reinstalled.bootstrap();
+    eq(stale.aiMode, "demo", "旧手机的凭证退掉后回到本机规则");
+    check(/绑在别的设备/.test(stale.plan.lastError), "原因记进了本机", stale.plan.lastError);
+
+    // 间隔没到时，第三台手机换机被拒，错误里写清楚还要等多久
+    setPlanDeviceId(async () => "1111222233334444");
+    setPlanSigner(await webSigner());
+    const third = freshApi();
+    await checkRejects(() => third.activatePlan("SHIGUANG-REBIND-0001"), /绑在别的设备[\s\S]*小时后/, "间隔没到时换机被拒，说清楚还要等多久");
+
+    // 间隔过了：换机成功
+    const bound = server.state.bindings.get("SHIGUANG-REBIND-0001");
+    if (!bound) throw new Error("测试里没有找到绑定记录");
+    bound.reboundAt = Date.now() - 25 * 3_600_000;
+    setPlanDeviceId(async () => "5555666677778888");
+    const fourth = freshApi();
+    eq((await fourth.activatePlan("SHIGUANG-REBIND-0001")).active, true, "过了间隔，换机成功");
+
+    // 卖家把自助换机关掉（间隔 0）：提示找卖家解绑
+    server.state.rebindHours = 0;
+    setPlanDeviceId(async () => "9999aaaabbbbcccc");
+    const fifth = freshApi();
+    await checkRejects(() => fifth.activatePlan("SHIGUANG-REBIND-0001"), /卖家解绑/, "关掉自助换机时，提示找卖家解绑");
+
+    // 设备编号的钩子读不到、或者给的东西不合式：退回应用自己生成的随机编号
+    setPlanDeviceId(async () => {
+      throw new Error("模拟系统编号读不到");
+    });
+    const sixth = freshApi();
+    check(/^dev_/.test(await sixth.planDeviceId()), "系统编号读不到时退回随机编号");
+    setPlanDeviceId(async () => "短");
+    check(/^dev_/.test(await freshApi().planDeviceId()), "不合式的编号不采用");
+  } finally {
+    setPlanDeviceId(null);
+    setPlanSigner(null);
     Object.assign(PLAN_SERVICE, shipped);
     setNativeHttp(null);
   }
@@ -3413,6 +3699,252 @@ await step("云端备份：绑定、上传、换手机取回、删除", async ()
     setCloudFetch(null);
     await server.close();
   }
+});
+
+// ───────────── 1.10：预算、周期账单、倒数日、本机规则的提醒、撤销 ─────────────
+
+await step("预算：这个月用掉多少、一天还能花多少", async () => {
+  eq(
+    budgetView("2026-12", 300_000, 218_800, "2026-12-22"),
+    { month: "2026-12", monthlyCents: 300_000, spentCents: 218_800, leftCents: 81_200, usedPercent: 73, daysLeft: 10, perDayCents: 8120 },
+    "按月算：剩 812 元过 10 天，一天 81.2 元",
+  );
+  const none = budgetView("2026-12", 0, 5000, "2026-12-01");
+  eq([none.usedPercent, none.perDayCents, none.leftCents], [null, null, -5000], "没有设预算时不算比例，也不算一天能花多少");
+  const past = budgetView("2026-11", 300_000, 100_000, "2026-12-01");
+  eq([past.daysLeft, past.perDayCents], [0, null], "看已经过去的月份：没有剩几天可言");
+  eq(budgetView("2026-12", 100_00, 120_00, "2026-12-10").leftCents, -20_00, "花超了，剩下的是负数");
+  const api = freshApi();
+  eq(await api.budget(), { monthlyCents: 0, bills: [] }, "一开始没有预算，也没有周期账单");
+  await api.setBudget(250_000);
+  eq((await api.budget()).monthlyCents, 250_000, "预算存下来了");
+  await api.setBudget(0);
+  eq((await api.budget()).monthlyCents, 0, "填 0 是取消预算");
+  await checkRejects(() => api.setBudget(-5), /金额/, "预算不能是负数");
+  eq(dueDateOf(5, "2031-03"), "2031-03-05", "每月几号换算成日期");
+});
+
+await step("周期账单：到了日子自动记一笔，一个月只记一次", async () => {
+  const store = createMemoryStore();
+  const rent = await saveBill(store, { title: "房租", amount: 1200, day: 5, category: "居家" });
+  eq([rent.amountCents, rent.category], [120_000, "居家"], "金额换成分，分类照写的");
+  // 把“上一次记账”拨到上个月，接下来按固定的日子推
+  await store.kv.set("recurringBills", (await loadBills(store)).map((bill) => ({ ...bill, lastPosted: "2031-02" })));
+  eq((await applyRecurringBills(store, "2031-03-04")).length, 0, "日子还没到：不记");
+  const posted = await applyRecurringBills(store, "2031-03-05");
+  eq(
+    posted.map((p) => [p.transaction.date, p.transaction.amountCents, p.transaction.note, p.transaction.category]),
+    [["2031-03-05", 120_000, "周期账单：房租", "居家"]],
+    "到了日子自动记一笔，备注里写明是周期账单",
+  );
+  eq((await applyRecurringBills(store, "2031-03-06")).length, 0, "同一个月不重复记");
+  eq((await applyRecurringBills(store, "2031-04-04")).length, 0, "下个月日子没到：不记");
+  eq((await applyRecurringBills(store, "2031-04-07")).map((p) => p.transaction.date), ["2031-04-05"], "过了日子才打开应用：按该付的那一天记");
+  eq((await listTransactions(store, "2031-01-01", "2031-12-31")).length, 2, "两个月各一笔");
+  await checkRejects(() => saveBill(store, { title: "坏日子", amount: 10, day: 29 }), /每月几号/, "日子只能写 1 到 28");
+  await checkRejects(() => saveBill(store, { title: "坏金额", amount: 0, day: 3 }), /周期账单/, "金额要大于 0");
+  const unknown = await saveBill(store, { title: "别的", amount: 10, day: 3, category: "没有的分类" });
+  eq(unknown.category, "其他", "不认识的分类归到其他");
+  const edited = await saveBill(store, { title: "房租（涨了）", amount: 1300, day: 5 }, rent.id);
+  eq([edited.id, edited.amountCents, edited.lastPosted], [rent.id, 130_000, "2031-04"], "改已有的那条：编号不变，接着上次记账的月份");
+  eq(await deleteBill(store, unknown.id), true, "删掉一条");
+  eq(await deleteBill(store, "bill_nope"), false, "删不存在的：什么也不动");
+
+  // 刚加进来的那条，这个月的日子已经过了就不补记
+  const api = freshApi();
+  const dayOfMonth = Number(today.slice(8, 10));
+  if (dayOfMonth > 1) {
+    const state = await api.saveBill({ title: "话费", amount: 30, day: dayOfMonth - 1 });
+    eq(state.bills[0]?.lastPosted, today.slice(0, 7), "加进来时这个月的日子已经过了：这个月不补记");
+    eq(await api.applyRecurringBills(), 0, "所以这个月不会自动记它");
+    await api.deleteBill(state.bills[0]!.id);
+  }
+  if (dayOfMonth < 28) {
+    const state = await api.saveBill({ title: "会员", amount: 15, day: 28 });
+    eq([state.bills[0]?.lastPosted, await api.applyRecurringBills()], [null, 0], "日子还没到的：先不记，等到了日子再记");
+  }
+});
+
+await step("倒数日：每年重复的算到下一年，不重复的留在原来那天", async () => {
+  eq(nextOccurrence({ date: "1990-03-08", yearly: true }, "2026-12-20"), "2027-03-08", "生日：今年过完了算到明年");
+  eq(nextOccurrence({ date: "1990-03-08", yearly: true }, "2027-03-08"), "2027-03-08", "就是今天的那一次");
+  eq(nextOccurrence({ date: "2026-12-25", yearly: false }, "2026-12-20"), "2026-12-25", "不重复的停在原来那一天");
+  eq(nextOccurrence({ date: "2000-02-29", yearly: true }, "2027-01-01"), "2027-02-28", "2 月 29 日的纪念日，平年过 28 日");
+  eq(nextOccurrence({ date: "2000-02-29", yearly: true }, "2028-01-01"), "2028-02-29", "闰年还是 29 日");
+  eq(countdownLabel({ date: "2026-12-20", yearly: false }, "2026-12-20"), "就是今天", "就是今天");
+  eq(countdownLabel({ date: "2026-12-21", yearly: false }, "2026-12-20"), "明天", "明天");
+  eq(countdownLabel({ date: "2026-12-25", yearly: false }, "2026-12-20"), "还有 5 天", "还有几天");
+  eq(countdownLabel({ date: "2026-12-17", yearly: false }, "2026-12-20"), "已经过去 3 天", "过去的写过去几天");
+
+  const api = freshApi();
+  await api.saveCountdown({ title: "妈妈生日", date: "1990-03-08", yearly: true });
+  await api.saveCountdown({ title: "考试", date: addDays(today, 5) });
+  await api.saveCountdown({ title: "搬家", date: addDays(today, -3) });
+  const list = await api.countdowns();
+  const upcoming: Array<[string, number]> = [["考试", 5], ["妈妈生日", countdownDays({ date: "1990-03-08", yearly: true }, today)]];
+  eq(list.map((c) => c.title), [...upcoming.sort((a, b) => a[1] - b[1]).map((x) => x[0]), "搬家"], "还没到的按远近排在前，已经过去的排在最后");
+  eq(list.find((c) => c.title === "考试")?.next, addDays(today, 5), "接下来那一次的日子");
+  check(new Set(list.map((c) => c.id)).size === 3, "每条有自己的编号");
+  await api.deleteCountdown(list.find((c) => c.title === "考试")!.id);
+  eq((await api.countdowns()).map((c) => c.title).sort(), ["搬家", "妈妈生日"].sort(), "删掉一条");
+  await checkRejects(() => api.saveCountdown({ title: "", date: today }), /倒数日/, "要有名字");
+  await checkRejects(() => api.saveCountdown({ title: "坏日期", date: "2031-02-30" }), /倒数日/, "日期不合法");
+});
+
+await step("本机规则的提醒和早晚简报：只看本机自己的记录", async () => {
+  const store = createMemoryStore();
+  const day = "2031-03-20";
+  const now = Date.parse("2031-03-20T10:00:00");
+  eq(await buildNotices(store, day, now), [], "什么都没有：什么也不提醒");
+  eq(await briefLines(store, day, now), { morning: "今天还没有安排，想说点什么可以直接告诉我", evening: "花一分钟写写今天的总结" }, "空着的一天，简报只说一句");
+
+  await saveBudget(store, 300_000);
+  await insertTransaction(store, { type: "expense", amount: 2500, category: "购物", note: "", date: "2031-03-10" });
+  await insertTransaction(store, { type: "income", amount: 8000, category: "工资", note: "", date: "2031-03-10" });
+  const budgetNotice = (await buildNotices(store, day, now)).find((n) => n.id === "budget");
+  check(budgetNotice?.text.includes("83%") && budgetNotice.text.includes("500 元") && budgetNotice.where === "ledger", "预算用掉八成以上提醒；收入不算进支出", budgetNotice?.text);
+  await insertTransaction(store, { type: "expense", amount: 600, category: "购物", note: "", date: "2031-03-11" });
+  eq((await buildNotices(store, day, now)).find((n) => n.id === "budget")?.text, "这个月的预算已经超了 100 元", "超了就直说超了多少");
+
+  const dates = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => addDays(day, from + i));
+  await store.kv.set("habitLog", [
+    { title: "阅读", dates: dates(-5, -1) },
+    { title: "拉伸", dates: [...dates(-3, -1), day] },
+    { title: "刚开的", dates: [] },
+  ]);
+  const habitNotice = (await buildNotices(store, day, now)).find((n) => n.id === "habit:阅读");
+  eq([habitNotice?.kind, habitNotice?.where], ["habit", "habits"], "连着打了好几天、今天还没打卡的习惯，提醒一句");
+  eq((await buildNotices(store, day, now)).filter((n) => n.kind === "habit").length, 1, "打过卡的不提；还没连起来的也不提");
+
+  for (let i = 0; i < BUSY_DAY; i++) {
+    const hour = String(8 + i).padStart(2, "0");
+    await insertEvent(store, { date: day, start: `${hour}:00`, end: `${hour}:30`, title: `第 ${i + 1} 件事`, category: "other" }, "manual");
+  }
+  check((await buildNotices(store, day, now)).find((n) => n.id === "schedule")?.text.includes(`${BUSY_DAY} 项`), "一天里没做的、有钟点的安排太多，提醒排得满了");
+
+  await saveBill(store, { title: "话费", amount: 30, day: 22 });
+  await store.kv.set("recurringBills", (await loadBills(store)).map((bill) => ({ ...bill, lastPosted: null })));
+  eq((await buildNotices(store, day, now)).find((n) => n.id === "bill:话费")?.text, "话费还有 2 天到期，30 元", "周期账单快到期了提醒一声");
+
+  await saveCountdown(store, { title: "领证纪念日", date: day, yearly: true });
+  await saveCountdown(store, { title: "体检", date: addDays(day, 1) });
+  eq((await buildNotices(store, day, now)).filter((n) => n.kind === "countdown").map((n) => n.text), ["今天是领证纪念日", "明天是体检"], "倒数日就在今天或明天的，提醒一声");
+
+  eq((await briefLines(store, day, now)).morning, "今天有 6 项安排，今天是领证纪念日，明天是体检，打开看看先做哪一件", "早间简报：先说今天的事，最多三句，最后说打开看看");
+  check((await briefLines(store, day, now)).evening.startsWith("今天的安排做完了 0 项，还有 6 项，2 个习惯还没打卡。"), "晚间提醒先说今天做完了多少", await briefLines(store, day, now));
+
+  // 刚自动记进去的周期账单：这一会儿之内提醒一句
+  await insertTransaction(store, { type: "expense", amount: 1200, category: "居家", note: `${BILL_NOTE}房租`, date: today });
+  const fresh = (await buildNotices(store, today, Date.now())).filter((n) => n.kind === "posted");
+  eq(fresh.map((n) => n.text), ["周期账单自动记了一笔：房租。记错了就到记账页改掉"], "刚自动记进去的，提醒一声");
+  eq((await briefLines(store, today, Date.now())).morning, "今天还没有安排，房租已经自动记账，3 个习惯还没打卡，想说点什么可以直接告诉我", "早间简报里也带一句");
+  eq((await buildNotices(store, today, Date.now() + 31 * 60_000)).some((n) => n.kind === "posted"), false, "过了半小时就不再提");
+});
+
+await step("备份：预算、周期账单、倒数日跟着走，旧备份里没有也不碍事", async () => {
+  const phone = freshApi();
+  await phone.setBudget(200_000);
+  await phone.saveBill({ title: "房租", amount: 1200, day: 5 });
+  await phone.saveCountdown({ title: "妈妈生日", date: "1990-03-08", yearly: true });
+  await phone.createTransaction({ type: "expense", amount: 12, category: "餐饮", note: "饭" });
+  await phone.createEvent({ date: today, start: "09:00", end: "09:30", title: "事" });
+  const full = (await phone.exportBundle(false)).bundle;
+  eq([full.budget?.monthlyCents, full.bills?.length, full.countdowns?.length], [200_000, 1, 1], "完整备份里带着这三项");
+
+  const other = freshApi();
+  await other.setBudget(100_000);
+  await other.saveCountdown({ title: "本机的", date: today });
+  await other.importBackup(await other.readBackup(JSON.stringify(full)), "replace");
+  const restored = await other.budget();
+  eq([restored.monthlyCents, restored.bills.map((b) => b.title)], [200_000, ["房租"]], "覆盖导入：预算和周期账单换成备份里的");
+  eq((await other.countdowns()).map((c) => c.title), ["妈妈生日"], "覆盖导入：倒数日换成备份里的");
+
+  const third = freshApi();
+  await third.setBudget(50_000);
+  await third.saveCountdown({ title: "本机的", date: today });
+  await third.importBackup(await third.readBackup(JSON.stringify(full)), "merge");
+  eq([(await third.budget()).monthlyCents, (await third.countdowns()).map((c) => c.title).sort()], [50_000, ["妈妈生日", "本机的"]], "合并导入：设过的预算不覆盖，倒数日合并");
+
+  const eventsOnly = (await phone.exportSelectedBundle(false, ["events"])).bundle;
+  eq(Object.keys(eventsOnly.sections).sort(), ["countdowns", "events"], "只备份日程时，倒数日跟着走");
+  const legacy = JSON.parse(JSON.stringify(full)) as Record<string, unknown>;
+  delete legacy.budget;
+  delete legacy.bills;
+  delete legacy.countdowns;
+  const kept = freshApi();
+  await kept.setBudget(99_000);
+  await kept.importBackup(await kept.readBackup(JSON.stringify(legacy)), "replace");
+  eq((await kept.budget()).monthlyCents, 99_000, "旧备份里没有这几项：覆盖导入也不动本机的");
+
+  const broken = JSON.parse(JSON.stringify(full)) as Record<string, unknown>;
+  broken.bills = [{ id: "x" }];
+  broken.countdowns = [{ title: "没有编号" }];
+  eq((await kept.readBackup(JSON.stringify(broken))).preview.invalidByGroup, { events: 1, records: 0, habits: 0, diary: 0, transactions: 1, inbox: 0, reviews: 0, chat: 0, memories: 0, settings: 0 }, "坏掉的周期账单算在账目里，坏掉的倒数日算在日程里");
+});
+
+await step("撤销：确认后写进去的能撤回来，之后改过的不动", async () => {
+  const api = freshApi();
+  const saved = await api.commitActions([
+    { kind: "transaction", input: { type: "expense", amount: 32, category: "餐饮", note: "午饭" }, summary: "" },
+    { kind: "event", input: { date: today, start: "12:00", end: "13:00", title: "午休", category: "other" }, summary: "" },
+    { kind: "habit", input: { title: "阅读", date: today }, summary: "" },
+    { kind: "health", input: { date: today, kind: "weight", label: "体重", value: 70.2, unit: "kg" }, summary: "" },
+  ] as ProposedAction[]);
+  const record = saved.record;
+  eq([record.transactionIds.length, record.eventIds.length, record.habits.length, record.entryIds.length], [1, 1, 1, 1], "写进去的四样各记下了编号");
+  // 把那件日程勾成完成：它就算改过了
+  await api.updateEvent(record.eventIds[0]!, { status: "done" });
+  eq(await api.undoCommit(record), { undone: 3, kept: 1 }, "账目、打卡、身体数据撤回来；勾过完成的那件日程不动");
+  eq([(await api.ledger(today, today)).transactions.length, (await api.habitLog())[0]?.dates, (await api.healthRecords(today, today)).length], [0, [], 0], "三样都不在了");
+  check((await api.day(today)).events.some((e) => e.id === record.eventIds[0]), "改过的那条还在");
+  eq(await api.undoCommit(record), { undone: 0, kept: 1 }, "再撤一次：没有东西可撤了");
+
+  const plain = freshApi();
+  const again = await plain.commitActions([{ kind: "transaction", input: { type: "expense", amount: 10, category: "交通", note: "" }, summary: "" }] as ProposedAction[]);
+  eq(await plain.undoCommit(again.record), { undone: 1, kept: 0 }, "没改过的直接撤掉");
+
+  // 对话里说“确认”写进去的也能撤
+  const chat = freshApi();
+  const first = await ask(chat, "记一笔打车 18");
+  check(first.actions.length === 1 && first.actions[0]?.kind === "transaction", "助手先给出待确认的一笔", first.actions.map((a) => a.kind));
+  const second = await ask(chat, "确认");
+  const confirmed = second.events.find((e) => e.type === "confirmed");
+  check(confirmed?.type === "confirmed" && confirmed.record?.transactionIds.length === 1, "对话里说“确认”时，也记下写进去的是哪一笔", confirmed);
+  if (confirmed?.type === "confirmed" && confirmed.record) {
+    eq([await chat.undoCommit(confirmed.record), (await chat.ledger(today, today)).transactions.length], [{ undone: 1, kept: 0 }, 0], "撤回来之后账本里没有这一笔");
+  }
+});
+
+await step("习惯的统计：最长连着多少天、累计多少次", async () => {
+  eq(bestStreak(["2026-12-01", "2026-12-02", "2026-12-04", "2026-12-05", "2026-12-06", "2026-12-07"]), 4, "不连着的两段里取长的那段");
+  eq(bestStreak([]), 0, "一天都没打过是 0");
+  eq(
+    habitStats([{ title: "a", dates: ["2026-12-01", "2026-12-02"] }, { title: "b", dates: Array.from({ length: 5 }, (_, i) => addDays("2026-12-01", i)) }]),
+    { habits: 2, total: 7, best: 5 },
+    "累计次数和最长连续",
+  );
+
+  // 成就卡片：做到的写上是哪一天，没做到的写差多少
+  const none = habitMilestones([]);
+  check(none.every((m) => m.at === null), "一次都没打过：一枚都没做到", none.map((m) => m.at));
+  eq(none.find((m) => m.id === "total100")?.hint, "还差 100 次", "没做到的写差多少");
+  const week = Array.from({ length: 7 }, (_, i) => addDays("2026-12-01", i));
+  const got = habitMilestones([
+    { title: "早睡", dates: week },
+    { title: "读书", dates: ["2026-12-01", "2026-12-02", "2026-12-04"] },
+    { title: "拉伸", dates: ["2026-12-05"] },
+    { title: "还没开始", dates: [] },
+  ]);
+  const atOf = (id: string) => got.find((m) => m.id === id)?.at;
+  eq(atOf("first"), "2026-12-01", "第一次打卡是哪一天");
+  eq(atOf("streak3"), "2026-12-03", "连到第三天的那一天");
+  eq(atOf("streak7"), "2026-12-07", "连到第七天的那一天");
+  eq(atOf("streak30"), null, "没连到 30 天");
+  eq(got.find((m) => m.id === "streak30")?.hint, "最长连过 7 天", "没做到的写最长连过多少");
+  eq(atOf("three"), "2026-12-05", "第三个打过卡的习惯是哪一天开始的：没打过卡的不算");
+  eq([atOf("total100"), got.find((m) => m.id === "total100")?.hint], [null, "还差 89 次"], "一共才 11 次，不到 100 次");
+  const hundred = habitMilestones([{ title: "一个", dates: Array.from({ length: 100 }, (_, i) => addDays("2026-08-01", i)) }]);
+  eq([hundred.find((m) => m.id === "total100")?.at, hundred.find((m) => m.id === "streak100")?.at, hundred.find((m) => m.id === "streak30")?.at], ["2026-11-08", "2026-11-08", "2026-08-30"], "第 100 次、连到第 30 / 100 天各是哪一天");
 });
 
 console.log(`\n通过 ${passed} 项，失败 ${failed} 项`);

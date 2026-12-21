@@ -39,7 +39,7 @@ export function ShareSheet({ text, onClose }: { text: string; onClose: () => voi
   const pending = item?.status === "pending" && item.extraction ? item : null;
   // 接了云端模型时，挑事项要把这段文字发给它：先说清楚，由用户决定。没接云端时只在本机处理，收进问号里
   const footer = pending
-    ? <p className="text-[12px] leading-relaxed text-ink-faint">认出的事项留在「今天」页的待确认里，去过目才会进日程。</p>
+    ? <p className="text-[12px] leading-relaxed text-ink-faint">认出的事项留在「计划」页的待确认里，去过目才会进日程。</p>
     : aiMode === "live" && bootstrap.data
       ? <p className="text-[12px] leading-relaxed text-ink-faint">挑出事项时，这段文字会发给你接入的模型（{bootstrap.data.settings.ai.baseUrl} 的 {bootstrap.data.aiModel}）。存成日记和直接关掉都不会。</p>
       : <HintText className="text-[12px] text-ink-faint" label="只在这台手机上处理" text="这段文字只在这台手机上处理，关掉就丢掉。" />;

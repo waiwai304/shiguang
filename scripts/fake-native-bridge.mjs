@@ -243,8 +243,9 @@ export function installFakeBridge() {
         return planReply();
       },
     },
-    // 套餐的设备密钥：真的那套在系统密钥库里，这里用 WebCrypto 照着做一遍
+    // 套餐的设备密钥：真的那套在系统密钥库里，这里用 WebCrypto 照着做一遍；设备编号模仿 ANDROID_ID（重装不变）
     PlanKey: {
+      deviceId: async () => ({ deviceId: "0123456789abcdef" }),
       publicKey: async () => {
         const pair = await planKeys();
         return { publicKey: b64(new Uint8Array(await crypto.subtle.exportKey("spki", pair.publicKey))) };

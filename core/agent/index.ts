@@ -10,7 +10,7 @@ import { insertTransaction } from "../ledger";
 import { buildInsight } from "../insight";
 import { absorbMemories } from "../memory";
 import type { Store } from "../store";
-import type { AgentEvent, ProposedAction } from "../../shared/api";
+import type { AgentEvent, CommitRecord, ProposedAction } from "../../shared/api";
 import type { ChatTurn, EventItem, Settings, Transaction } from "../../shared/schemas";
 import { runDemoAgent } from "./demo";
 import { runLiveAgent } from "./live";
@@ -59,33 +59,42 @@ export async function runAgent(text: string, deps: AgentDeps, emit: (event: Agen
   await runDemoAgent(trimmed, ctx, undefined, history);
 }
 
-/** 由调用方在同一个事务中提交。任意一项失败时，整批回滚。 */
+/** 由调用方在同一个事务中提交。任意一项失败时，整批回滚。record 记下写进去的是哪几条，卡片上的“撤销”靠它 */
 export async function commitBatch(store: Store, actions: ProposedAction[]) {
   const events: EventItem[] = [];
   const transactions: Transaction[] = [];
-  const records = [];
+  const inputs = [];
+  const record: CommitRecord = { eventIds: [], transactionIds: [], entryIds: [], habits: [] };
   let entries = 0;
   for (const action of actions) {
     switch (action.kind) {
-      case "transaction":
-        transactions.push(await insertTransaction(store, action.input, "ai"));
+      case "transaction": {
+        const row = await insertTransaction(store, action.input, "ai");
+        transactions.push(row);
+        record.transactionIds.push(row.id);
         break;
-      case "event":
-        events.push(await insertEvent(store, action.input, "ai"));
+      }
+      case "event": {
+        const row = await insertEvent(store, action.input, "ai");
+        events.push(row);
+        record.eventIds.push(row.id);
         break;
+      }
       case "health":
-        records.push(action.input);
+        inputs.push(action.input);
         break;
       case "habit":
         await changeHabit(store, { type: "check", ...action.input, done: true }, true);
         entries += 1;
+        record.habits.push({ title: action.input.title, date: action.input.date });
         break;
     }
   }
-  if (records.length) {
-    const { saved, skipped } = await insertRecords(store, records, "manual");
+  if (inputs.length) {
+    const { saved, skipped } = await insertRecords(store, inputs, "manual");
     if (skipped) throw new Error("身体数据格式不正确，这一批没有保存");
     entries += saved.length;
+    record.entryIds.push(...saved.map((row) => row.id));
   }
-  return { events, transactions, entries };
+  return { events, transactions, entries, record };
 }

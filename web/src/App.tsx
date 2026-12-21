@@ -1,77 +1,66 @@
 // 应用外壳：底部导航、主题、到点横幅、返回键的处理；另外把今天的行程交给提醒调度器。
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Activity, Settings as SettingsIcon, Sparkles, Sunrise, Wallet } from "lucide-react";
+import { BotMessageSquare, CalendarCheck, Settings as SettingsIcon, Wallet, type LucideIcon } from "lucide-react";
 import { api } from "./api";
-import { useBootstrap, useDay } from "./hooks";
+import { useBootstrap, useDay, useWallpaper } from "./hooks";
 import { minimizeApp, onSharedText, setSystemBarsStyle, takeSharedText, watchSafeInsets } from "./native";
 import { onReminder, syncReminders, type FiredReminder } from "./reminders";
-import { applyTheme } from "./theme";
+import { applyTheme, applyWallpaper } from "./theme";
+import { dataUrlToBlob } from "./wallpaper";
 import { Button, ToastHost } from "./components/ui";
 import { ShareSheet } from "./components/ShareSheet";
-import { TodayPage } from "./pages/TodayPage";
+import { PlanPage } from "./pages/PlanPage";
 import { LedgerPage } from "./pages/LedgerPage";
-import { HealthPage } from "./pages/HealthPage";
 import { AssistantPage, type AssistantIntent, type AssistantRequest } from "./pages/AssistantPage";
 import { SettingsPage, type SettingsModule } from "./pages/SettingsPage";
 
-export type Tab = "today" | "ledger" | "health" | "assistant" | "settings";
-export type DataSection = "health" | "habits" | "diary" | "review" | "report" | "recall";
+/** 底部导航的四个标签。助手是首页：一打开就是它 */
+export type Tab = "assistant" | "plan" | "ledger" | "settings";
+/** “计划”页里的二级页面：右上角的菜单和页面上的一块进去（安卓返回键退回计划页） */
+export type PlanSection = "health" | "habits" | "diary" | "review" | "report" | "recall" | "countdown";
 
 interface Nav {
   tab: Tab;
   setTab: (tab: Tab, module?: SettingsModule) => void;
-  /** 跳到 AI 助手并让它开始做一件事 */
+  /** 跳到拾光AI（助手）并让它开始做一件事 */
   askAssistant: (intent: AssistantRequest) => void;
-  /** 跳到“数据”页的每日回顾 */
-  openReview: () => void;
-  /** “数据”页当前看的是哪一块 */
-  section: DataSection;
-  setSection: (section: DataSection) => void;
+  /** “计划”页当前看的是哪一块；null 是计划页本身 */
+  section: PlanSection | null;
+  setSection: (section: PlanSection | null) => void;
 }
 
-const NavContext = createContext<Nav>({ tab: "today", setTab: () => {}, askAssistant: () => {}, openReview: () => {}, section: "health", setSection: () => {} });
+const NavContext = createContext<Nav>({ tab: "assistant", setTab: () => {}, askAssistant: () => {}, section: null, setSection: () => {} });
 
 export function useNav(): Nav {
   return useContext(NavContext);
 }
 
-const TABS: Array<{ id: Tab; label: string; icon: typeof Sunrise }> = [
-  { id: "today", label: "今天", icon: Sunrise },
-  { id: "ledger", label: "记账", icon: Wallet },
-  { id: "health", label: "数据", icon: Activity },
-  { id: "settings", label: "设置", icon: SettingsIcon },
+const TABS: Array<{ id: Tab; label: string; icon: LucideIcon; name: string }> = [
+  { id: "assistant", label: "拾光AI", icon: BotMessageSquare, name: "拾光AI" },
+  { id: "plan", label: "计划", icon: CalendarCheck, name: "计划" },
+  { id: "ledger", label: "记账", icon: Wallet, name: "记账" },
+  { id: "settings", label: "设置", icon: SettingsIcon, name: "设置" },
 ];
 
-function TabItem({ id, label: text, icon: Icon }: (typeof TABS)[number]) {
+function TabItem({ id, label, icon: Icon, name }: (typeof TABS)[number]) {
   const { tab, setTab } = useContext(NavContext);
   const active = tab === id;
   return (
-    <button onClick={() => setTab(id)} aria-current={active ? "page" : undefined} className="nav-item">
+    <button onClick={() => setTab(id)} aria-label={name} aria-current={active ? "page" : undefined} className={`nav-item ${id === "assistant" ? "nav-assistant" : ""}`}>
       <Icon className="size-5" strokeWidth={active ? 2.2 : 1.7} />
-      <span>{text}</span>
+      <span>{label}</span>
     </button>
   );
 }
 
 function TabBar() {
-  const { tab, setTab } = useContext(NavContext);
+  // 从左到右：拾光AI（首页）、计划、记账、设置
   return (
     <nav className="app-nav" aria-label="主导航">
       <div className="nav-tray glass-surface">
-        {/* 左边两个、中间 AI 助手、右边两个：助手按钮正好在正中 */}
-        <TabItem {...TABS[0]} />
-        <TabItem {...TABS[1]} />
-        <button
-          onClick={() => setTab("assistant")}
-          aria-label="AI 助手"
-          aria-current={tab === "assistant" ? "page" : undefined}
-          className="nav-item nav-assistant"
-        >
-          <Sparkles className="size-[21px]" strokeWidth={1.8} />
-          <span aria-hidden="true">助手</span>
-        </button>
-        <TabItem {...TABS[2]} />
-        <TabItem {...TABS[3]} />
+        {TABS.map((item) => (
+          <TabItem key={item.id} {...item} />
+        ))}
       </div>
     </nav>
   );
@@ -110,7 +99,7 @@ function ReminderBanner() {
           <Button
             size="sm"
             onClick={() => {
-              setTab("today");
+              setTab("plan");
               setCurrent(null);
             }}
           >
@@ -147,7 +136,7 @@ function LoadingScreen() {
     <div className="app-shell grid min-h-dvh place-items-center">
       <div className="text-center">
         <div className="font-display text-[28px] font-semibold tracking-[0.3em] text-ink">拾光</div>
-        <div className="mt-2 text-[13px] text-ink-faint">正在翻开今天这一页</div>
+        <div className="mt-2 text-[13px] text-ink-faint">正在打开</div>
       </div>
     </div>
   );
@@ -155,43 +144,73 @@ function LoadingScreen() {
 
 export function App() {
   const bootstrap = useBootstrap();
-  const [tab, changeTab] = useState<Tab>("today");
+  // 一打开是拾光AI（助手）
+  const [tab, changeTab] = useState<Tab>("assistant");
   const [settingsModule, setSettingsModule] = useState<SettingsModule | null>(null);
   const setTab = useCallback((next: Tab, module?: SettingsModule) => {
     setSettingsModule(next === "settings" ? module ?? null : null);
     changeTab(next);
   }, []);
   const [intent, setIntent] = useState<AssistantIntent | null>(null);
-  const [section, setSection] = useState<DataSection>("health");
+  const [section, setSection] = useState<PlanSection | null>(null);
   const askAssistant = useCallback((next: AssistantRequest) => {
     setIntent({ ...next, nonce: Date.now() });
     setTab("assistant");
   }, []);
-  const openReview = useCallback(() => {
-    setSection("review");
-    setTab("health");
-  }, []);
-  const nav = useMemo<Nav>(() => ({ tab, setTab, askAssistant, openReview, section, setSection }), [tab, setTab, askAssistant, openReview, section]);
+  const nav = useMemo<Nav>(() => ({ tab, setTab, askAssistant, section, setSection }), [tab, setTab, askAssistant, section]);
+  // 切到别的标签时，计划页里点开的二级页面收起；设置里的模块由 setTab 自己管
+  useEffect(() => {
+    if (tab !== "plan" && section) setSection(null);
+  }, [tab, section, setSection]);
+  // 换了标签、进了二级页面、从二级页面回来，都从顶上开始：计划页可能已经往下滚了不少，二级页面不能接着那个位置
   useLayoutEffect(() => {
     window.scrollTo(0, 0);
-  }, [tab, settingsModule]);
+  }, [tab, settingsModule, section]);
 
-  // 设置里的主题：白底、黑底，或者跟着系统。装成应用后，系统栏的图标颜色也一起换。
+  // 设置里的主题和背景：各套主题、跟随系统，或者自己配的那一套；背景图也是。装成应用后，系统栏的图标颜色跟着深浅换。
   // 设置还没读出来的时候先不碰：页面一打开时 index.html 已经按上次的主题上过色了，这里等读出来再校正，免得闪一下
-  const theme = bootstrap.data?.settings.appearance.theme;
+  const appearance = bootstrap.data?.settings.appearance;
+  const theme = appearance?.theme;
+  const accent = appearance?.accent;
+  const paper = appearance?.paper;
+  const background = appearance?.background;
   useEffect(() => {
-    if (!theme) return;
-    return applyTheme(theme, (style) => void setSystemBarsStyle(style));
-  }, [theme]);
+    if (!appearance) return;
+    return applyTheme(appearance, (style) => void setSystemBarsStyle(style));
+  }, [appearance, theme, accent, paper, background]);
+
+  // 自己选的背景图：从数据库里读出来，转成一个本地的地址交给样式（只在背景选了“自己的图”时用得上）
+  const wallpaperData = useWallpaper().data?.dataUrl;
+  useEffect(() => {
+    if (!wallpaperData) {
+      applyWallpaper(null);
+      return;
+    }
+    let url = "";
+    try {
+      url = URL.createObjectURL(dataUrlToBlob(wallpaperData));
+    } catch {
+      applyWallpaper(null);
+      return;
+    }
+    applyWallpaper(url);
+    // 换掉或关掉之后，老的那张图等页面不再用了再放开
+    return () => {
+      applyWallpaper(null);
+      window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
+    };
+  }, [wallpaperData]);
 
   // 状态栏和手势条的真实高度（应用是 edge-to-edge 的，一部分机型的 WebView 里 env() 是 0）：开应用问一次，转屏幕再问
   useEffect(() => {
     void watchSafeInsets();
   }, []);
 
-  // 应用的返回键：先关掉最上面的弹层，再回到今天页，最后才退到后台
+  // 应用的返回键：先关掉最上面的弹层，再从二级页面退回一级（设置里的模块、计划页里的某一块），再回到拾光AI（首页），最后才退到后台
   const tabRef = useRef(tab);
   tabRef.current = tab;
+  const sectionRef = useRef(section);
+  sectionRef.current = section;
   useEffect(() => {
     const onBack = () => {
       // 点开的说明和弹层都监听了 Escape，借用它来关：说明开着时先收起说明（它会先把这一下用掉，弹层不跟着关）
@@ -200,7 +219,8 @@ export function App() {
         return;
       }
       if (tabRef.current === "settings" && settingsModule) setSettingsModule(null);
-      else if (tabRef.current !== "today") setTab("today");
+      else if (tabRef.current === "plan" && sectionRef.current) setSection(null);
+      else if (tabRef.current !== "assistant") setTab("assistant");
       else void minimizeApp();
     };
     document.addEventListener("shiguang:back", onBack);
@@ -245,6 +265,18 @@ export function App() {
     };
   }, [cloudAuto]);
 
+  // 周期账单：应用打开、或者从后台回来的时候看一眼，今天该付的（和关着的时候错过的）记进账本。
+  // 只在这两个时刻做，不跟着计划页每半分钟的刷新跑；记完的下一行提醒在计划页的“留意”里
+  useEffect(() => {
+    const post = () => void api.applyRecurringBills().catch(() => undefined);
+    const onVisible = () => {
+      if (document.visibilityState === "visible") post();
+    };
+    post();
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, []);
+
   if (bootstrap.isPending) return <LoadingScreen />;
   if (bootstrap.isError) return <StorageError message={bootstrap.error instanceof Error ? bootstrap.error.message : String(bootstrap.error)} />;
 
@@ -252,15 +284,16 @@ export function App() {
   return (
     <NavContext.Provider value={nav}>
       <div className="app-shell flex min-h-dvh flex-col">
-        {/* AI 助手一直挂着（切走再回来，对话还在），不显示时整块藏起来，重新显示时入场动画会重播 */}
-        <main className={`stagger page-scroll flex-col px-5 pb-2 ${showAssistant ? "flex flex-1" : "hidden"}`}>
+        {/* 背景图：选了才显示，垫在页面底下（见 index.css 里 .app-backdrop） */}
+        <div className="app-backdrop" aria-hidden="true" />
+        {/* 拾光AI（助手）一直挂着（切走再回来，对话还在），不显示时整块藏起来，回来时直接显示最新消息 */}
+        <main className={`page-scroll flex-col px-5 pb-2 ${showAssistant ? "flex flex-1" : "hidden"}`}>
           <AssistantPage active={showAssistant} intent={intent} onIntentHandled={() => setIntent(null)} />
         </main>
         {!showAssistant && (
           <main key={tab} className="stagger page-scroll flex-1 px-5 pb-4">
-            {tab === "today" && <TodayPage />}
+            {tab === "plan" && <PlanPage section={section} onSectionChange={setSection} />}
             {tab === "ledger" && <LedgerPage />}
-            {tab === "health" && <HealthPage section={section} onSectionChange={setSection} />}
             {tab === "settings" && <SettingsPage current={settingsModule} onSelect={setSettingsModule} />}
           </main>
         )}

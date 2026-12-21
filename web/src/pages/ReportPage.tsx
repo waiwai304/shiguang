@@ -1,5 +1,5 @@
 // 周报和月报：一周或一个月里完成了多少、习惯打卡、账目、身体数据和目标进展，加上几句要点。
-// 全部由本机的记录算出来。住在“数据”页的“周报”分页里，可以按周或按月来回翻。
+// 全部由本机的记录算出来。从“计划”页右上角的菜单进，可以按周或按月来回翻。
 import { useState } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { periodOf } from "../../../core/report";

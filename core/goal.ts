@@ -283,7 +283,7 @@ export function describeGoalSteps(title: string, steps: GoalStep[], deadlineGive
   const last = steps[steps.length - 1].date;
   const span = first === last ? `都排在 ${fmtDateCN(first)}` : `排在 ${fmtDateCN(first)} 到 ${fmtDateCN(last)} 之间`;
   const deadline = deadlineGiven ? "" : `你没说期限，我先按四周排（到 ${fmtDateCN(last)}）；想更长或更短，告诉我期限，我重新拆。`;
-  return `把「${title}」拆成了 ${steps.length} 步，${span}。确认后才写入日程；每一步的备注里都写着「${goalNote(title)}」，做完打个勾，「数据 → 周报」里能看到进展。${deadline}`;
+  return `把「${title}」拆成了 ${steps.length} 步，${span}。确认后才写入日程；每一步的备注里都写着「${goalNote(title)}」，做完打个勾，「计划 → 更多 → 周报」里能看到进展。${deadline}`;
 }
 
 /** 没说期限时先按四周排 */

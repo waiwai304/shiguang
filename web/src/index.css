@@ -3,6 +3,8 @@
 /*
  * 颜色全部走变量：这里给的是浅色主题（白底）的值，深色主题在下面用同样的变量名覆盖。
  * paper 是应用底色，card 是浮在上面的卡片，paper-deep 是凹进去的一层（输入框、信息条、小标签）。
+ * 另外几套浅色主题（奶杏、薄荷、晴空……）的那十几个变量是从 shared/themes.ts 生成的，构建时写进 index.html 的头部；
+ * 自定义主题由页面算出来，写在根节点的 style 上。
  */
 @theme {
   --color-paper: #f6f6f7;
@@ -16,6 +18,10 @@
   --color-line: #e5e5e9;
   --color-accent: #c8553d;
   --color-accent-deep: #a8432e;
+  /* 主色按钮、标签上的字：各套主题按主色的深浅在白色和墨色之间选；deep-ink 是压在深一档主色上的（出错时的提示条） */
+  --color-accent-ink: #ffffff;
+  --color-accent-deep-ink: #ffffff;
+  --color-accent-soft: rgba(200, 85, 61, 0.12);
   --color-study: #3b5b92;
   --color-study-soft: #e8eef8;
   --color-exercise: #c8553d;
@@ -174,8 +180,14 @@
   }
 }
 
-/* 深色主题：黑色背景。设置里选了深色（或跟随系统且系统是深色）时，页面根节点带着 data-theme="dark" */
-:root[data-theme="dark"] {
+/*
+ * 深色主题：黑色背景。设置里选了深色（或跟随系统且系统是深色）时，页面根节点带着 data-theme="dark"。
+ * 自定义主题的底色偏暗时根节点带 data-theme="custom-dark"：其余的变量和这里共用，随主题变的那十几个由页面写在根节点的 style 上。
+ * 选择器不带 :root，外观设置里的小预览在外面套一层同样的 data-theme 就能用上同一套颜色
+ */
+:root[data-theme="dark"],
+[data-theme="dark"],
+[data-theme="custom-dark"] {
   color-scheme: dark;
   --color-paper: #0e0e10;
   --color-paper-deep: #1c1c21;
@@ -188,6 +200,10 @@
   --color-line: #2e2e35;
   --color-accent: #e3694e;
   --color-accent-deep: #f08a70;
+  --color-accent-ink: #ffffff;
+  /* 深色主题里深一档的主色偏亮，白字压上去看不清，换成深墨 */
+  --color-accent-deep-ink: #1a1a1e;
+  --color-accent-soft: rgba(227, 105, 78, 0.2);
   --color-study: #8fabdf;
   --color-study-soft: rgba(143, 171, 223, 0.17);
   --color-exercise: #e3694e;
@@ -236,7 +252,14 @@
   --shadow-shell: 0 0 0 1px var(--color-line), 0 40px 80px -40px rgba(0, 0, 0, 0.9);
 }
 
+/* 自定义主题的底色偏浅时根节点带 custom-light：输入框、滚动条按浅色画（变量由页面写在根节点的 style 上） */
+[data-theme="custom-light"] {
+  color-scheme: light;
+}
+
 :root {
+  /* 自己选的背景图由页面写进来（一个本地的地址）；没选过是 none，下面的 --bg-stack 照样成立 */
+  --custom-bg: none;
   /*
    * 系统让出来的安全区：网页里是刘海和手机底部的手势条；装成应用后还包括状态栏和导航栏。
    * 新一点的安卓 WebView 会把高度写进 env()，旧一点的由原生层直接给页面垫边（此时这里是 0）。
@@ -294,6 +317,110 @@ body {
   }
 }
 
+/*
+ * 背景图。选了之后（根节点带 data-bg="哪一张"），应用整块底下是一张图，上面蒙一层本主题的底色，字才看得清。
+ * 图放在 .app-backdrop 这一层里，不跟着页面滚；页面的内容（main）压在它上面。
+ * 自带的图在 web/src/assets/backgrounds/，由 scripts/make-backgrounds.mjs 画出来；自己选的图由页面转成一个地址写进 --custom-bg。
+ */
+.app-shell {
+  isolation: isolate;
+}
+.app-shell > main {
+  position: relative;
+  z-index: 1;
+}
+.app-backdrop {
+  display: none;
+}
+:root[data-bg="warm"] { --bg-image: url("./assets/backgrounds/warm.webp"); }
+:root[data-bg="mint"] { --bg-image: url("./assets/backgrounds/mint.webp"); }
+:root[data-bg="sky"] { --bg-image: url("./assets/backgrounds/sky.webp"); }
+:root[data-bg="sakura"] { --bg-image: url("./assets/backgrounds/sakura.webp"); }
+:root[data-bg="lavender"] { --bg-image: url("./assets/backgrounds/lavender.webp"); }
+:root[data-bg="ocean"] { --bg-image: url("./assets/backgrounds/ocean.webp"); }
+:root[data-bg="leaf"] { --bg-image: url("./assets/backgrounds/leaf.webp"); }
+:root[data-bg="night"] { --bg-image: url("./assets/backgrounds/night.webp"); }
+:root[data-bg="custom"] { --bg-image: var(--custom-bg); }
+:root[data-bg]:not([data-bg="none"]) {
+  /* 蒙多厚：浅色主题蒙一层底色，深色主题蒙得厚一些 */
+  --bg-veil: color-mix(in srgb, var(--color-paper) 48%, transparent);
+  /* 从下往上：图、底色的蒙层、原来铺在外壳上的两处环境光 */
+  --bg-stack:
+    radial-gradient(ellipse 240px 210px at 99% 63px, var(--glass-warm-light), transparent 100%),
+    radial-gradient(ellipse 260px 250px at -20px 302px, var(--glass-cool-light), transparent 100%),
+    linear-gradient(var(--bg-veil), var(--bg-veil)),
+    var(--bg-image);
+}
+:root:is([data-theme="dark"], [data-theme="custom-dark"])[data-bg]:not([data-bg="none"]) {
+  --bg-veil: color-mix(in srgb, var(--color-paper) 74%, transparent);
+}
+:root[data-bg]:not([data-bg="none"]) .app-backdrop {
+  display: block;
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background: var(--bg-stack) center / cover no-repeat;
+}
+/*
+ * 吸顶的页头必须完全不透明（滚上去的内容不许从页头里透出来），所以有背景图时页头里另外铺同一串图层。
+ * 那一层是固定定位的，再让外壳成为它的定位基准（contain: layout）：盒子就和外壳（也就是背景层）的一模一样，
+ * 和页头自己停在哪里无关——页面顶上留着的一点空隙、吸顶之后贴到顶边，都不会让两张图错开。
+ * 固定定位的子元素不会被 overflow 裁掉，要用 clip-path 把它限制在页头的范围内；clip-path 会连盒子外的投影一起裁掉，
+ * 所以底边的发丝线改画在盒子里面。
+ */
+:root[data-bg]:not([data-bg="none"]) .app-shell {
+  contain: layout;
+}
+:root[data-bg]:not([data-bg="none"]) .page-head {
+  background: none;
+  clip-path: inset(0);
+  box-shadow: none;
+}
+/* 页面入场时每一块会从下面 12 像素处升上来。带背景图时改成只淡入、不挪：带着位移的祖先会变成固定定位子元素的基准，
+   页头里的图就跟着页面上那一块一起跑，动画放完才跳回原位 */
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+:root[data-bg]:not([data-bg="none"]) .stagger > * {
+  animation-name: fade-in;
+}
+:root[data-bg]:not([data-bg="none"]) .page-head::before {
+  content: "";
+  position: fixed;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100dvh;
+  z-index: -1;
+  background: var(--bg-stack) center / cover no-repeat;
+}
+:root[data-bg]:not([data-bg="none"]) .page-head::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0 0;
+  height: 1px;
+  background: var(--color-line);
+}
+/* 有背景图时页面里的卡片留一点透，图从卡片底下隐约透出来。弹层、提示气泡挂在 body 上（不在 main 里面），照旧不透明 */
+:root[data-bg]:not([data-bg="none"]) main .bg-card {
+  background-color: color-mix(in srgb, var(--color-card) 86%, transparent);
+}
+/* 系统要求少一点透明效果时：卡片照旧不透明，图也蒙得更淡 */
+@media (prefers-reduced-transparency: reduce) {
+  :root[data-bg]:not([data-bg="none"]) {
+    --bg-veil: color-mix(in srgb, var(--color-paper) 86%, transparent);
+  }
+  :root[data-bg]:not([data-bg="none"]) main .bg-card {
+    background-color: var(--color-card);
+  }
+}
+
 /* 每一页的滚动区：只滚内容，页头在里面吸顶 */
 .page-scroll {
   flex: 1;
@@ -301,6 +428,10 @@ body {
   overflow-y: auto;
   overflow-x: hidden;
   overscroll-behavior-y: contain;
+}
+/* 恢复的消息和切回聊天时不重播气泡入场动画。 */
+.chat-restored .animate-rise {
+  animation: none;
 }
 .page-scroll::-webkit-scrollbar {
   width: 0;
@@ -341,7 +472,7 @@ body {
 
 .nav-tray {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   align-items: center;
   height: 60px;
   padding: 0 5px;
@@ -375,15 +506,18 @@ body {
   transform: scale(0.96);
 }
 
-.nav-assistant,
+/*
+ * 拾光AI（助手）是首页，排在最左边：它是这个应用里最常用的入口，图标和字用强调色。
+ * 但没选中时不带底色：底色只给当前所在的那个标签，否则看上去像同时选中了两个
+ */
+.nav-assistant {
+  color: var(--color-accent-deep);
+  font-weight: 600;
+}
 .nav-assistant[aria-current="page"] {
-  background-color: var(--glass-tint);
+  background-color: var(--color-paper-deep);
   color: var(--color-accent-deep);
   font-weight: 650;
-}
-
-.nav-assistant[aria-current="page"] {
-  box-shadow: inset 0 0 0 1px var(--glass-edge);
 }
 
 .chat-input {
@@ -448,7 +582,7 @@ body {
   border-left: 1px dashed rgba(0, 0, 0, 0.08);
   border-right: 1px dashed rgba(0, 0, 0, 0.08);
 }
-:root[data-theme="dark"] .sticky-note::before {
+:is([data-theme="dark"], [data-theme="custom-dark"]) .sticky-note::before {
   background: rgba(255, 255, 255, 0.22);
 }
 /* 便签上写字的地方：浅浅的横线，一行一行和文字的行高对齐 */
@@ -495,7 +629,7 @@ body {
   border-left: 1px dashed rgba(0, 0, 0, 0.08);
   border-right: 1px dashed rgba(0, 0, 0, 0.08);
 }
-:root[data-theme="dark"] .note-card::before {
+:is([data-theme="dark"], [data-theme="custom-dark"]) .note-card::before {
   background: rgba(255, 255, 255, 0.22);
 }
 .note-card::after {

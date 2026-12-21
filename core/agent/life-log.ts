@@ -102,7 +102,7 @@ export async function lifeReply(store: Store, input: string, today: string): Pro
       const p = habitProgress(row, today);
       return `${p.title} · 今天${p.done ? "已" : "未"}打卡，近 7 天 ${p.week} 天，连续 ${p.streak} 天`;
     });
-    return { actions: [], answer: lines.join("\n") || "还没有习惯记录。可以说「打卡阅读」，也可以到数据页添加习惯。" };
+    return { actions: [], answer: lines.join("\n") || "还没有习惯记录。可以说「打卡阅读」，也可以到「计划」页的习惯打卡里添加。" };
   }
   if (!text || /[？?]|(?:明天|后天|每天|每周|下周|今晚|计划|提醒|安排|打算|准备|目标|别记|不要|大概|差不多|左右|可能|应该|想要|几天|多久|多少|怎么|是否|吗$|呢$)/.test(text)) return null;
   const interval = sleepInterval(text, today);

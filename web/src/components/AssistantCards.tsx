@@ -2,12 +2,38 @@
 // 对话里照聊天软件的样子：回答是气泡；推荐和建议写在一张便签纸上；其余是会弹出来的圆角卡片。
 // 标题说清楚功能的不加问号；说明只留在“怎么用不显然、有后果或者涉及隐私”的地方。
 import { useEffect, useState, type ReactNode } from "react";
-import { Check, RefreshCw, Sparkles, Wallet } from "lucide-react";
+import { Check, RefreshCw, Sparkles, Undo2, Wallet } from "lucide-react";
 import { api } from "../api";
 import { useCommitActions, useConfirmPlan, useSaveRecords } from "../hooks";
-import { LEDGER_COLORS, categoryLabel, categoryMeta, fmtDateCN, fmtMinutes, formatHealthRecord, relativeDateLabel, todayLocal, toMinutes, type AiMode, type EventItem, type InboxItem, type PlanDraft, type ProposedAction, type UploadRef, type VisionResult } from "../shared";
+import { LEDGER_COLORS, categoryLabel, categoryMeta, fmtDateCN, fmtMinutes, formatHealthRecord, relativeDateLabel, todayLocal, toMinutes, type AiMode, type CommitRecord, type EventItem, type InboxItem, type PlanDraft, type ProposedAction, type UploadRef, type VisionResult } from "../shared";
 import { toast, Button, Card, CategoryTag, CheckCircle, noteVariant } from "./ui";
 import { PendingItem } from "./InboxSheet";
+
+/**
+ * 把刚写进去的撤回来，并说清楚撤了几条、有没有因为改过而没动的。
+ * 返回这一批是不是全收回了：还有改过没动的，卡片留在“已保存”，退回“待确认”的话又能确认一遍，把没收回的那几条记重
+ */
+async function undoWritten(record: CommitRecord): Promise<boolean> {
+  try {
+    const res = await api.undoCommit(record);
+    if (res.kept) toast(`撤回了 ${res.undone} 项；有 ${res.kept} 项之后改过，没有动`);
+    else toast(res.undone ? `已撤回 ${res.undone} 项` : "这几项已经不在了，没有可撤的", res.undone ? "success" : "info");
+    return res.kept === 0;
+  } catch (err) {
+    toast(err instanceof Error ? err.message : "没能撤回", "error");
+    return false;
+  }
+}
+
+/** 写进去之后的“撤销”：收回原样没动的那几条 */
+function UndoButton({ onClick }: { onClick: () => void }) {
+  return (
+    <button type="button" aria-label="撤销" onClick={onClick} className="flex shrink-0 items-center gap-1 self-start rounded-full px-2 py-1 text-[12px] text-ink-soft transition hover:bg-paper active:scale-95">
+      <Undo2 className="size-3.5" />
+      撤销
+    </button>
+  );
+}
 
 /** 这条结果是本地规则给的还是真实模型给的。onNote：放在便签纸上时换成在黄纸上看得清的配色 */
 export function ModeTag({ mode, onNote = false }: { mode?: AiMode; onNote?: boolean }) {
@@ -43,8 +69,8 @@ function Reasoning({ text, onNote = false }: { text?: string; onNote?: boolean }
   );
 }
 
-/** 办完了：一行带对勾的结果 */
-function DoneLine({ children, warn }: { children: ReactNode; warn?: ReactNode }) {
+/** 办完了：一行带对勾的结果。action 是紧接着还能做的一件事（撤销） */
+function DoneLine({ children, warn, action }: { children: ReactNode; warn?: ReactNode; action?: ReactNode }) {
   return (
     <div className="flex items-start gap-2.5">
       <span className="mt-0.5 grid size-6 shrink-0 place-items-center rounded-full bg-good text-white">
@@ -54,6 +80,7 @@ function DoneLine({ children, warn }: { children: ReactNode; warn?: ReactNode })
         <div>{children}</div>
         {warn && <div className="mt-0.5 text-warn">{warn}</div>}
       </div>
+      {action}
     </div>
   );
 }
@@ -91,9 +118,9 @@ export interface PlanCardProps {
   degraded?: string;
   working: boolean;
   status?: string;
-  /** 卡片的标题；对话里叫“计划草案”，今天页的每日推荐叫“今天的建议” */
+  /** 卡片的标题；对话里叫“计划草案”，计划页的每日推荐叫“今天的建议” */
   title?: string;
-  /** 这份建议来自哪里、确认后由谁收尾：每日推荐确认后今天页的卡片要收起来 */
+  /** 这份建议来自哪里、确认后由谁收尾：每日推荐确认后计划页的卡片要收起来 */
   source?: "plan" | "daily";
   onConfirmed?: (events: EventItem[]) => void;
   onRegenerate: () => void;
@@ -158,13 +185,25 @@ export function PlanCard({ plan, reasoning, mode, degraded, working, status, tit
     onDiscard();
   };
   const rescheduled = events.filter((e) => chosenBlocks.some((b) => b.eventId && b.eventId === e.id)).length;
+  // 撤销只收回这次新建的；之前留下、只是定了时间的那些本来就在日程里
+  const created = events.filter((e) => !chosenBlocks.some((b) => b.eventId && b.eventId === e.id));
   /** 这张便签用哪种浅色纸：按内容挑（浅黄 / 浅蓝 / 浅绿），同一份建议每次都是同一种 */
   const paper = noteVariant(`${plan.date}|${plan.blocks[0]?.title ?? ""}|${plan.todos[0]?.title ?? ""}`);
 
   if (phase === "confirmed") {
     return (
       <div className={`note-card animate-note-in px-4 pt-4 pb-5 ${paper}`} data-testid="plan-done">
-        <DoneLine warn={dropped.length > 0 ? `「${dropped.join("」「")}」这一天放不下了，没有建出来。` : undefined}>
+        <DoneLine
+          warn={dropped.length > 0 ? `「${dropped.join("」「")}」这一天放不下了，没有建出来。` : undefined}
+          action={
+            <UndoButton
+              onClick={async () => {
+                // 收回这次加进去的日程；之后改过或勾过完成的不会动
+                if (await undoWritten({ eventIds: created.map((e) => e.id), transactionIds: [], entryIds: [], habits: [] })) setPhase("ready");
+              }}
+            />
+          }
+        >
           <span className="font-semibold">
             {events.length} 项已加入 {relativeDateLabel(plan.date, todayLocal())}
             {onlyTodos ? "的待办" : "的日程"}
@@ -324,17 +363,29 @@ function describeAction(action: ProposedAction, today: string): ActionRow {
   };
 }
 
-export function ActionsCard({ actions, mode, degraded, saved, onDiscard }: { actions: ProposedAction[]; mode?: AiMode; degraded?: string; /** 在对话里说“确认”之后，父组件告诉我们已经写进去了 */ saved?: { events: number; transactions: number; entries: number; timed: boolean }; onDiscard: () => void }) {
+/** 写进去之后卡片上要报的数，加上写进去的是哪几条 */
+export interface SavedCounts {
+  events: number;
+  transactions: number;
+  entries: number;
+  timed: boolean;
+  record?: CommitRecord;
+}
+
+export function ActionsCard({ actions, mode, degraded, saved, onDiscard }: { actions: ProposedAction[]; mode?: AiMode; degraded?: string; /** 在对话里说“确认”之后，父组件告诉我们已经写进去了 */ saved?: SavedCounts; onDiscard: () => void }) {
   const commit = useCommitActions(actions);
   const [kept, setKept] = useState<boolean[]>([]);
   const [phase, setPhase] = useState<"ready" | "saving" | "done">(saved ? "done" : "ready");
-  const [counts, setCounts] = useState(saved ?? { events: 0, transactions: 0, entries: 0, timed: false });
+  const [counts, setCounts] = useState<SavedCounts>(saved ?? { events: 0, transactions: 0, entries: 0, timed: false });
+  /** 这一回写进去的是哪几条：卡片上的“撤销”靠它 */
+  const [record, setRecord] = useState<CommitRecord | null>(saved?.record ?? null);
 
   // 用户在对话里说“确认”：这一批由对话那边写进去了，卡片跟着换成“已保存”
   useEffect(() => {
     if (!saved) return;
     setPhase("done");
     setCounts(saved);
+    setRecord(saved.record ?? null);
   }, [saved]);
 
   const isKept = (i: number) => kept[i] ?? true;
@@ -351,6 +402,7 @@ export function ActionsCard({ actions, mode, degraded, saved, onDiscard }: { act
     try {
       const res = await commit.mutateAsync(chosen);
       setCounts({ events: res.events.length, transactions: res.transactions.length, entries: res.entries, timed: hasTimed });
+      setRecord(res.record);
       setPhase("done");
       toast([res.entries ? `记录了 ${res.entries} 项生活数据` : "", res.transactions.length ? `记了 ${res.transactions.length} 笔账` : "", res.events.length ? `加了 ${res.events.length} 项日程` : ""].filter(Boolean).join("，"), "success");
     } catch (err) {
@@ -361,8 +413,18 @@ export function ActionsCard({ actions, mode, degraded, saved, onDiscard }: { act
 
   if (phase === "done") {
     return (
-      <Card className="animate-card-in px-4 py-3.5">
-        <DoneLine>
+      <Card className="animate-card-in px-4 py-3.5" testId="actions-done">
+        <DoneLine
+          action={
+            record ? (
+              <UndoButton
+                onClick={async () => {
+                  if (await undoWritten(record)) setPhase("ready");
+                }}
+              />
+            ) : undefined
+          }
+        >
           <span className="font-semibold">已保存：</span>
           {[counts.entries ? `${counts.entries} 项生活记录已保存` : "", counts.transactions ? `${counts.transactions} 笔账已写入账本` : "", counts.events ? `${counts.events} 项日程已加入` : "", counts.events && counts.timed ? "提醒也设好了" : ""].filter(Boolean).join("，")}。
         </DoneLine>

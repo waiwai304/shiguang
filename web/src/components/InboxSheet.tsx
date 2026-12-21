@@ -21,7 +21,7 @@ export function InboxSheet({ open, onClose, onAccepted }: { open: boolean; onClo
         <Empty
           icon={<Sparkles />}
           title="没有待确认的通知"
-          hint="在 AI 助手里粘贴一条通知，认出的事项会出现在这里。"
+          hint="在拾光AI里粘贴一条通知，认出的事项会出现在这里。"
         />
       ) : (
         <div className="space-y-3">

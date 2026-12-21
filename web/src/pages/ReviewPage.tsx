@@ -1,4 +1,4 @@
-// 每日回顾：某一天的总结（综合分、五个领域、亮点、建议、明日重点）和日期切换。住在“数据”页的“每日回顾”分页里。
+// 每日回顾：某一天的总结（综合分、五个领域、亮点、建议、明日重点）和日期切换。从“计划”页右上角的菜单进。
 import { useEffect, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, PenLine, Sparkles } from "lucide-react";
 import { useBootstrap, useCreateReview, useDay, useReviews } from "../hooks";
@@ -80,7 +80,7 @@ function ReviewCard({ review, onRegenerate, busy }: { review: Review; onRegenera
   );
 }
 
-/** 每日回顾：某一天的总结（综合分、五个领域、亮点、建议、明日重点）和日期切换。住在“数据”页里 */
+/** 每日回顾：某一天的总结（综合分、五个领域、亮点、建议、明日重点）和日期切换。从“计划”页右上角的菜单进 */
 export function ReviewSection() {
   const bootstrap = useBootstrap();
   const today = bootstrap.data?.today ?? todayLocal();

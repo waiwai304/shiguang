@@ -1,4 +1,4 @@
-// “回忆”：在本机搜过去的日程、账目和总结，或者按日期翻某一天的记录。住在“数据”页里。
+// “回忆”：在本机搜过去的日程、账目和总结，或者按日期翻某一天的记录。住在“计划”页右上角的菜单里。
 // 日记默认不搜：要用户自己打开“也搜日记”，而且只在这台手机上找，结果不交给任何模型。
 import { useDeferredValue, useState } from "react";
 import { BookOpen, CalendarDays, ChevronLeft, ChevronRight, CircleCheck, Search as SearchIcon, StickyNote, Wallet } from "lucide-react";

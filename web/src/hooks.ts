@@ -1,7 +1,7 @@
 // 数据读写都走这里：查询带自动刷新；写操作完成后由 main.tsx 里的监听统一让查询失效。
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
-import type { BootstrapResponse, DayDetail, EventItem, MemoryInput, PlanDraft, ProposedAction, PublicSettings, ReportKind, SettingsUpdate, TransactionInput } from "./shared";
+import type { BootstrapResponse, CommitRecord, DayDetail, EventItem, MemoryInput, PlanDraft, ProposedAction, PublicSettings, ReportKind, SettingsUpdate, TransactionInput } from "./shared";
 
 export const keys = {
   bootstrap: ["bootstrap"],
@@ -14,6 +14,10 @@ export const keys = {
   memories: ["memories"],
   habits: ["habits"],
   daily: (date: string) => ["daily", date],
+  wallpaper: ["wallpaper"],
+  budget: ["budget"],
+  countdowns: ["countdowns"],
+  notices: ["notices"],
 };
 
 export function useBootstrap() {
@@ -173,6 +177,48 @@ export function useCommitActions(original?: ProposedAction[]) {
   return useMutation({ mutationFn: (actions: ProposedAction[]) => api.commitActions(actions, original) });
 }
 
+// ───────────── 预算、周期账单、倒数日、本机的提醒 ─────────────
+
+/** 每月预算和周期账单 */
+export function useBudget() {
+  return useQuery({ queryKey: keys.budget, queryFn: () => api.budget() });
+}
+
+export function useSetBudget() {
+  return useMutation({ mutationFn: (monthlyCents: number) => api.setBudget(monthlyCents) });
+}
+
+export function useSaveBill() {
+  return useMutation({ mutationFn: (variables: { input: unknown; id?: string }) => api.saveBill(variables.input, variables.id) });
+}
+
+export function useDeleteBill() {
+  return useMutation({ mutationFn: (id: string) => api.deleteBill(id) });
+}
+
+/** 倒数日和纪念日，按远近排好 */
+export function useCountdowns() {
+  return useQuery({ queryKey: keys.countdowns, queryFn: () => api.countdowns() });
+}
+
+export function useSaveCountdown() {
+  return useMutation({ mutationFn: (variables: { input: unknown; id?: string }) => api.saveCountdown(variables.input, variables.id) });
+}
+
+export function useDeleteCountdown() {
+  return useMutation({ mutationFn: (id: string) => api.deleteCountdown(id) });
+}
+
+/** 今天值得留意的事。enabled 为假时不读（不在计划页的时候不白算）；每分钟再看一眼，过了零点、“刚记的”过了时限都要跟着变 */
+export function useNotices(enabled = true) {
+  return useQuery({ queryKey: keys.notices, queryFn: () => api.notices(), enabled, refetchInterval: enabled ? 60_000 : false });
+}
+
+/** 撤回刚由助手写进去的那几条；改过的不动，返回撤了几条、留了几条 */
+export function useUndoCommit() {
+  return useMutation({ mutationFn: (record: CommitRecord) => api.undoCommit(record) });
+}
+
 // ───────────── 助手记忆与每日推荐 ─────────────
 
 export function useMemories() {
@@ -203,7 +249,7 @@ export function useDailyRecommendation(date: string, enabled: boolean) {
   return useQuery({ queryKey: keys.daily(date), queryFn: () => api.dailyRecommendation(), enabled });
 }
 
-/** “换一版”“今天不用”都只改那一份存着的建议：改完让今天页重新读一次 */
+/** “换一版”“今天不用”都只改那一份存着的建议：改完让计划页重新读一次 */
 export function useDailyRecommendationActions(date: string) {
   const queryClient = useQueryClient();
   const refresh = async () => {
@@ -219,4 +265,11 @@ export function useDailyRecommendationActions(date: string) {
       await refresh();
     },
   };
+}
+
+// ───────────── 自己选的背景图 ─────────────
+
+/** 存在本机的背景图；没选过是 null */
+export function useWallpaper() {
+  return useQuery({ queryKey: keys.wallpaper, queryFn: () => api.wallpaper() });
 }

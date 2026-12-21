@@ -2,7 +2,7 @@
 import { AppError } from "./errors";
 import { normalizeAiEndpoint, sameAiEndpoint } from "./ai/endpoint";
 import type { Store } from "./store";
-import { aiSettingsSchema, appearanceSchema, assistantSettingsSchema, profileSchema, reminderSettingsSchema, settingsSchema } from "../shared/schemas";
+import { aiSettingsSchema, appearanceSchema, assistantSettingsSchema, profileSchema, reminderSettingsSchema, settingsSchema, storedSettingsSchema } from "../shared/schemas";
 import type { Settings, SettingsUpdate } from "../shared/schemas";
 
 const SECTION_SCHEMAS = {
@@ -22,7 +22,7 @@ export async function loadSettings(store: Store): Promise<Settings> {
     // 清空后存的是 null，等同于没有
     if (value !== undefined && value !== null) raw[key] = value;
   }
-  return settingsSchema.parse(raw);
+  return storedSettingsSchema.parse(raw);
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);

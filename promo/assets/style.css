@@ -339,18 +339,28 @@ html:not(.js) .rail { display: none; }
 /* 聚光只压暗手机里高亮框以外的部分，所以把它和手机放在同一个会裁切的框里 */
 .settings__phone { position: relative; overflow: hidden; border-radius: calc(var(--pw) * 0.168); box-shadow: var(--shadow-2); }
 .settings__phone .phone { box-shadow: none; }
-/* 高亮框的位置是按截图里三个类别各自占的高度量的（780×1688 的截图，三个类别在 207–535、630–1070、1166–1270 像素处），都写成手机宽度的倍数 */
-.spot { position: absolute; left: 50%; top: 50%; width: calc(var(--pw) * 0.857); margin-left: calc(var(--pw) * -0.4285); border-radius: calc(var(--pw) * 0.078); translate: 0 calc(-50% + var(--pw) * -0.575); height: calc(var(--pw) * 0.4); box-shadow: 0 0 0 2px var(--accent), 0 0 34px rgb(200 85 61 / 0.6), 0 0 0 9999px rgb(8 8 12 / 0.58); animation: spot 10.5s ease-in-out infinite; pointer-events: none; }
+/* 高亮框的位置是按截图里三个类别各自占的高度量的（780×1688 的截图，三个类别在 224–552、647–1191、1286–1506 像素处），都写成手机宽度的倍数。
+   类别里的条数变了（比如「AI 与对话」多了一项）就要在渲染出来的页面上重量：每个类别的中心离手机中心多远、各占多高 */
+.spot { position: absolute; left: 50%; top: 50%; width: calc(var(--pw) * 0.857); margin-left: calc(var(--pw) * -0.4285); border-radius: calc(var(--pw) * 0.078); translate: 0 calc(-50% + var(--pw) * -0.57); height: calc(var(--pw) * 0.41); box-shadow: 0 0 0 2px var(--accent), 0 0 34px rgb(200 85 61 / 0.6), 0 0 0 9999px rgb(8 8 12 / 0.58); animation: spot 10.5s ease-in-out infinite; pointer-events: none; }
 @keyframes spot {
-  0%, 26% { translate: 0 calc(-50% + var(--pw) * -0.575); height: calc(var(--pw) * 0.4); }
-  33%, 59% { translate: 0 calc(-50% + var(--pw) * 0.007); height: calc(var(--pw) * 0.536); }
-  66%, 92% { translate: 0 calc(-50% + var(--pw) * 0.454); height: calc(var(--pw) * 0.143); }
-  100% { translate: 0 calc(-50% + var(--pw) * -0.575); height: calc(var(--pw) * 0.4); }
+  0%, 26% { translate: 0 calc(-50% + var(--pw) * -0.57); height: calc(var(--pw) * 0.41); }
+  33%, 59% { translate: 0 calc(-50% + var(--pw) * 0.094); height: calc(var(--pw) * 0.68); }
+  66%, 92% { translate: 0 calc(-50% + var(--pw) * 0.69); height: calc(var(--pw) * 0.275); }
+  100% { translate: 0 calc(-50% + var(--pw) * -0.57); height: calc(var(--pw) * 0.41); }
 }
 .callout { position: absolute; left: calc(50% + var(--pw) / 2 + 12px); translate: 0 -50%; padding: 5px 13px; border-radius: 999px; background: var(--accent); color: #fff; font: 600 13.5px/1.5 var(--sans); white-space: nowrap; opacity: 0.35; animation: callout 10.5s ease-in-out infinite; }
 .callout::before { content: ""; position: absolute; right: 100%; top: 50%; width: 26px; height: 2px; margin-top: -1px; background: var(--accent); }
-.callout--a { top: calc(50% + var(--pw) * -0.575); } .callout--b { top: calc(50% + var(--pw) * 0.007); animation-delay: -3.5s; } .callout--c { top: calc(50% + var(--pw) * 0.454); animation-delay: -7s; }
+.callout--a { top: calc(50% + var(--pw) * -0.57); } .callout--b { top: calc(50% + var(--pw) * 0.094); animation-delay: -3.5s; } .callout--c { top: calc(50% + var(--pw) * 0.69); animation-delay: -7s; }
 @keyframes callout { 0%, 26% { opacity: 1; transform: translateX(0) scale(1.06); } 33%, 92% { opacity: 0.35; transform: none; } 100% { opacity: 1; transform: translateX(0) scale(1.06); } }
+/* 最新一版的几个界面：一排小手机，中间的在前。窄屏上两两一行 */
+.fresh { display: flex; flex-wrap: wrap; justify-content: center; align-items: flex-end; gap: clamp(14px, 2.6vw, 40px); margin: clamp(44px, 6vw, 88px) 0 0; padding: 0; list-style: none; }
+.fresh .phone { --pw: clamp(132px, 15.5vw, 214px); transform: rotate(-3deg); }
+.fresh li:nth-child(2) .phone { transform: rotate(2deg) translateY(-10px); }
+.fresh li:nth-child(3) .phone { transform: rotate(-2deg) translateY(-10px); }
+.fresh li:nth-child(4) .phone { transform: rotate(3deg); }
+/* 窄屏上固定两列，手机的宽跟着格子走。原来手机按 38vw 算：390 宽的屏幕上两台加间距正好比版心宽出一点，挤成了一台一行，
+   768 宽的又是三台一行、剩一台单独一行 */
+@media (max-width: 860px) { .fresh { display: grid; grid-template-columns: repeat(2, minmax(0, 210px)); justify-content: center; gap: 24px 14px; } .fresh li { container-type: inline-size; } .fresh .phone { --pw: 100cqw; transform: none; } .fresh li:nth-child(n) .phone { transform: none; } }
 
 /* ---------- 第二天清晨：下载 ---------- */
 .download { padding-bottom: 260px; text-align: center; overflow: hidden; }

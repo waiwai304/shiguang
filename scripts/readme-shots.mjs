@@ -17,7 +17,7 @@ const OUT = path.join(ROOT, "docs", "images");
 const PHONE = { width: 390, height: 844 };
 const NOW = new Date("2026-12-12T09:41:00+08:00");
 /** 这个脚本生成的文件。目录里别的文件（手画的图）不动 */
-const SHOTS = ["today", "assistant", "ledger", "memory", "backup", "health", "review", "sticky-note", "daily-plan", "dark", "voice", "life-log", "habits", "report", "recall", "chat-theme", "chat-plain", "header-scroll"].map((name) => `${name}.png`).concat("hero.jpg");
+const SHOTS = ["plan", "plan-menu", "assistant", "ledger", "budget", "countdown", "notices", "undo", "memory", "backup", "health", "review", "sticky-note", "daily-plan", "dark", "appearance", "theme-mint", "voice", "life-log", "habits", "habit-heatmap", "report", "recall", "chat-theme", "chat-plain"].map((name) => `${name}.png`).concat("hero.jpg");
 
 const fail = (message) => {
   console.error(`\n${message}`);
@@ -58,8 +58,26 @@ const settings = async (page, name) => {
   await tab(page, "设置");
   await page.getByTestId("settings-index").getByRole("button", { name, exact: true }).click();
 };
-// 限定在底部导航里：助手页标题旁的问号写着「说明：AI 助手现在怎么回答」，不限定会撞名
-const assistant = (page) => page.locator('nav[aria-label="主导航"]').getByRole("button", { name: "AI 助手" }).click();
+/** “计划”页本身：停在里面点开的某一块上时先退回来（右上角的“更多”只在计划页本身上有） */
+const planHome = async (page) => {
+  await tab(page, "计划");
+  const back = page.getByRole("button", { name: "返回计划" });
+  if (await back.count()) await back.click();
+  await page.getByRole("button", { name: "更多", exact: true }).waitFor();
+};
+/** “计划”页里点进去的一块。身体数据、每日回顾、周报、回忆、倒数日收在右上角的菜单里；习惯打卡、日记是计划页上的两张卡 */
+const planSection = async (page, name) => {
+  await planHome(page);
+  if (name === "习惯打卡") await page.getByTestId("today-habits").getByRole("button", { name: /^习惯打卡/ }).click();
+  else if (name === "日记") await page.getByTestId("plan-diary").getByRole("button", { name: /^日记/ }).click();
+  else {
+    await page.getByRole("button", { name: "更多", exact: true }).click();
+    await page.getByTestId("plan-menu").getByRole("button", { name, exact: true }).click();
+  }
+  await page.getByRole("button", { name: "返回计划" }).waitFor();
+};
+// 限定在底部导航里：助手页页头上也有“模型设置”之类的按钮，不限定时别的名字可能撞上
+const assistant = (page) => page.locator('nav[aria-label="主导航"]').getByRole("button", { name: "拾光AI", exact: true }).click();
 const input = (page) => page.getByPlaceholder("想做什么、想问什么");
 /** 助手页一直挂在文档里（切走时只是藏起来），所以找当前页面上的元素时要限定在看得见的那一块 */
 const shown = (page) => page.locator("main:visible");
@@ -113,6 +131,8 @@ const clearBehindNav = (page) =>
     // 里面的小块跟着外面的一起藏，只藏最外面那一层
     for (const element of hits) if (!hits.has(element.parentElement)) element.style.visibility = "hidden";
   });
+/** 等一块里的入场动画都走完。便签是带着缩放弹进来的：没走完时量到的位置偏下、高矮也不对，按它去藏行会藏错（建议卡的标题被藏掉过） */
+const animationsDone = (locator) => locator.evaluate((element) => Promise.all(element.getAnimations({ subtree: true }).map((animation) => animation.finished)));
 /** 底部导航是浮在内容上的：把页面滚到“最后一行完整地落在导航栏上面”，推广图里导航栏下面就不压着半行 */
 const alignAboveNav = async (page) => {
   const delta = await page.evaluate(() => {
@@ -137,14 +157,16 @@ const loadSamples = async (page) => {
   await page.getByText("示例数据已载入").waitFor();
   await quiet(page);
 };
-/** 新开一页，时间定好，等第一屏出来 */
+/** 新开一页，时间定好，等第一屏出来（一打开是 AI 助手） */
 const newPage = async (context) => {
   const page = await context.newPage();
   await page.clock.setFixedTime(NOW);
   await page.goto(BASE, { waitUntil: "networkidle" });
-  await page.getByText("今天还是一张白纸").waitFor({ timeout: 15_000 });
+  await input(page).waitFor({ timeout: 15_000 });
   return page;
 };
+/** 从定下的那一天往后数几天的日期（按北京时间算） */
+const daysAfter = (days) => new Date(NOW.getTime() + days * 86_400_000 + 8 * 3_600_000).toISOString().slice(0, 10);
 /** 把一张卡片滚到最上面再截图 */
 const shootCard = async (page, card, name) => {
   await card.evaluate((element) => element.scrollIntoView({ block: "start" }));
@@ -159,14 +181,17 @@ const frameOf = (locator, padTop = 0) =>
     return `--l:${f((rect.left / innerWidth) * 100)};--t:${f(((rect.top - pad) / innerHeight) * 100)};--r:${f((rect.right / innerWidth) * 100)};--b:${f((rect.bottom / innerHeight) * 100)}`;
   }, padTop);
 /** 对话滚到底时卡片顶不到最上面，上沿会压着上面的半行字（半个气泡最难看）：把被上沿切到的那些行藏掉，那里留成空白。
- *  只藏“露出一半”的；整行都在屏幕上面的本来就看不见，整行都在上沿下面的照常留着 */
+ *  只藏“露出一半”的；整行都在上沿上面的本来就看不见，整行都在上沿下面的照常留着。
+ *  页头是吸顶的、不透明：看得见的上沿是页头的底边（不是屏幕顶边），按它算 */
 const hideCutRows = (page, card) =>
   card.evaluate((element) => {
-    const row = element.closest(".chat-row");
+    const row = element.closest('.chat-row');
     if (!row) return;
+    const head = element.closest('main')?.querySelector('.page-head');
+    const edge = head ? head.getBoundingClientRect().bottom : 0;
     for (let sibling = row.parentElement?.previousElementSibling; sibling; sibling = sibling.previousElementSibling) {
       const rect = sibling.getBoundingClientRect();
-      if (rect.bottom > 0 && rect.top < 12) sibling.style.visibility = "hidden";
+      if (rect.bottom > edge + 2 && rect.top < edge + 2) sibling.style.visibility = 'hidden';
     }
   });
 /** 切换外观主题，等页面换完 */
@@ -192,18 +217,42 @@ try {
   const page = await newPage(await browser.newContext(contextOptions));
   await loadSamples(page);
 
-  // 今天：第一屏，带着“今天的建议”
-  await tab(page, "今天");
+  // 计划：第一屏，带着“今天的建议”
+  await tab(page, "计划");
   await page.getByText("今日安排").waitFor();
   await page.getByTestId("daily-plan").waitFor({ timeout: 20_000 });
   await quiet(page);
+  // 便签是带着缩放弹进来的，没走完时它的标题正好被量成压着导航栏，会被 clearBehindNav 一起藏掉：先等动画走完再量
+  await animationsDone(page.getByTestId("daily-plan"));
   await clearBehindNav(page);
-  await shot(page, "today");
-  // 推广页和推广图从这张里裁出“今天的建议”：把取景打出来，对得上 promo/index.html 和 promo-posters.mjs 里写的那组数
-  console.log(`  取景（建议卡）：${await frameOf(page.getByTestId("daily-plan"), 14)}`);
+  await shot(page, "plan");
+  // 这一行只是对一对位置：推广页和推广图裁“今天的建议”用的是 promo-shots 里滚到那张便签拍的 advice，以那边打印的取景为准
+  console.log(`  取景（建议卡，第一屏里露出的这一截）：${await frameOf(page.getByTestId("daily-plan"), 14)}`);
 
+  // 记账：先设好每月预算、加两条周期账单。合计下面那张预算卡才在；弹层也拍一张
   await tab(page, "记账");
   await page.getByRole("heading", { name: "记账", exact: true }).waitFor();
+  const budgetCard = page.getByTestId("ledger-budget");
+  await budgetCard.waitFor();
+  await budgetCard.click();
+  const budgetSheet = page.getByRole("dialog", { name: "预算与周期账单" });
+  await budgetSheet.getByRole("spinbutton", { name: "每月预算" }).fill("6000");
+  await budgetSheet.getByRole("button", { name: "保存", exact: true }).click();
+  await budgetSheet.getByText("现在是每月 6,000.00").waitFor();
+  for (const [title, amount, day, category] of [["房租", "2200", "1", "居家"], ["视频会员", "25", "5", "娱乐"]]) {
+    await budgetSheet.getByRole("button", { name: "添加", exact: true }).click();
+    const add = page.getByRole("dialog", { name: "添加周期账单" });
+    await add.getByRole("textbox", { name: "名称" }).fill(title);
+    await add.getByRole("spinbutton", { name: "每月多少钱" }).fill(amount);
+    await add.getByRole("button", { name: `每月 ${day} 号` }).click();
+    await add.getByLabel("记在哪个分类").selectOption(category);
+    await add.getByRole("button", { name: "加进来" }).click();
+    await budgetSheet.getByRole("button", { name: `周期账单：${title}` }).waitFor();
+  }
+  await quiet(page);
+  await shot(page, "budget");
+  await page.keyboard.press("Escape");
+  await budgetSheet.waitFor({ state: "detached" });
   await alignAboveNav(page);
   await clearBehindNav(page);
   await shot(page, "ledger");
@@ -215,6 +264,9 @@ try {
   await shown(page).getByTestId("actions-card").last().waitFor({ timeout: 20_000 });
   await page.getByRole("button", { name: "确认，保存 2 项" }).click();
   await page.getByText(/已保存：2 笔账已写入账本/).waitFor();
+  // 确认之后卡片上留着“撤销”：拍一张
+  await quiet(page);
+  await shootCard(page, shown(page).getByTestId("actions-done").last(), "undo");
   await say(page, "这个月花了多少");
   await page.getByText(/12 月 1 日到现在/).waitFor({ timeout: 20_000 });
   await assistantDone(page);
@@ -269,17 +321,22 @@ try {
   await shot(page, "backup");
   await exporter.getByRole("button", { name: "关闭", exact: true }).click();
 
-  // 数据：身体趋势和每日回顾
-  await tab(page, "数据");
-  await page.getByRole("tab", { name: "身体数据" }).waitFor();
+  // 计划页右上角的菜单：身体数据、每日回顾、周报、回忆收在这里。先拍菜单，再进到身体趋势和每日回顾
+  await planHome(page);
+  await page.getByRole("button", { name: "更多", exact: true }).click();
+  await page.getByRole("dialog", { name: "更多" }).waitFor();
+  await quiet(page);
+  await shot(page, "plan-menu");
+  await page.getByTestId("plan-menu").getByRole("button", { name: "身体数据", exact: true }).click();
+  await page.getByText("趋势", { exact: true }).waitFor();
   await shot(page, "health");
-  await page.getByRole("tab", { name: "每日回顾" }).click();
+  await planSection(page, "每日回顾");
   await page.getByRole("button", { name: "写今日总结" }).click();
   await page.getByText("给你的建议").waitFor({ timeout: 20_000 });
   await shot(page, "review");
 
-  // 数据：习惯打卡。建两个习惯，昨天和今天各打一次卡，拍得出连续天数
-  await page.getByRole("tab", { name: "习惯打卡" }).click();
+  // 计划页上的打卡卡进到习惯打卡。建两个习惯，昨天和今天各打一次卡，拍得出连续天数
+  await planSection(page, "习惯打卡");
   const tracker = page.getByTestId("habit-tracker");
   for (const name of ["睡前阅读", "拉伸"]) {
     await tracker.getByRole("button", { name: "添加习惯" }).click();
@@ -296,19 +353,64 @@ try {
   await quiet(page);
   await shot(page, "habits");
 
-  // 数据：周报（这一周有示例记录和刚打的卡），和回忆里的搜索结果
-  await page.getByRole("tab", { name: "周报", exact: true }).click();
+  // 热力图和成就要有日子才看得出样子：并进来一份一个多月的打卡记录（睡前阅读几乎每天，拉伸一周三次，背单词从本月开始）
+  {
+    /** 往前数 from 到 to 天（0 是定下的那一天） */
+    const offsets = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
+    const habits = [
+      { title: "睡前阅读", dates: offsets(-26, 0).filter((n) => ![-18, -9].includes(n)).map(daysAfter) },
+      { title: "拉伸", dates: offsets(-41, 0).filter((n) => [1, 3, 6].includes(new Date(`${daysAfter(n)}T00:00:00Z`).getUTCDay())).map(daysAfter) },
+      { title: "背单词", dates: offsets(-11, 0).map(daysAfter) },
+    ];
+    const fixture = { format: "shiguang-selective-backup", version: 2, appName: "拾光", exportedAt: NOW.toISOString(), sections: { habits } };
+    await settings(page, "数据与备份");
+    await page.locator('input[type="file"][accept*="json"]').setInputFiles({ name: "打卡记录.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(fixture)) });
+    const importer = page.getByRole("dialog", { name: "导入备份" });
+    await importer.getByRole("button", { name: "合并导入", exact: true }).click();
+    await importer.waitFor({ state: "detached" });
+    await planSection(page, "习惯打卡");
+    await page.getByText("今天已打卡 3 / 3").waitFor();
+    await quiet(page);
+    await page.getByTestId("habit-heatmap").evaluate((element) => element.scrollIntoView({ block: "center" }));
+    await shot(page, "habit-heatmap");
+  }
+
+  // 计划页的菜单里：周报（这一周有示例记录和刚打的卡），和回忆里的搜索结果
+  await planSection(page, "周报");
   await page.getByTestId("report-card").waitFor({ timeout: 20_000 });
   await quiet(page);
   await shot(page, "report");
-  await page.getByRole("tab", { name: "回忆", exact: true }).click();
+  await planSection(page, "回忆");
   await page.getByLabel("搜索记录").fill("英语");
   await page.getByRole("group", { name: "按类别筛选" }).getByRole("button", { name: /^日程 \d+$/ }).waitFor({ timeout: 20_000 });
   await quiet(page);
   await shot(page, "recall");
 
-  // 今天：便利贴，和“今天的建议”过目的那一页
-  await tab(page, "今天");
+  // 菜单里的倒数日：一个就在今天（每年都过）、一个明天（每年都过）、一个十几天后（不重复）
+  await planSection(page, "倒数日");
+  const countdowns = page.getByTestId("countdown-list");
+  for (const [title, offset, yearly] of [["领证纪念日", 0, true], ["妈妈生日", 1, true], ["考研初试", 14, false]]) {
+    await countdowns.getByRole("button", { name: "添加", exact: true }).click();
+    const form = page.getByRole("dialog", { name: "添加倒数日" });
+    await form.getByRole("textbox", { name: "名称" }).fill(title);
+    await form.getByLabel("日期").fill(daysAfter(offset));
+    if (yearly) await form.getByRole("switch", { name: "每年这一天都过" }).click();
+    await form.getByRole("button", { name: "记下来", exact: true }).click();
+    await countdowns.getByTestId("countdown-item").filter({ hasText: title }).waitFor();
+  }
+  await quiet(page);
+  await shot(page, "countdown");
+
+  // 计划页上的“留意”：今天和明天的两个日子在里面
+  await planHome(page);
+  const notices = page.getByTestId("plan-notices");
+  await notices.waitFor({ timeout: 20_000 });
+  await notices.evaluate((element) => element.scrollIntoView({ block: "center" }));
+  await quiet(page);
+  await shot(page, "notices");
+
+  // 计划：便利贴，和“今天的建议”过目的那一页
+  await planHome(page);
   await page.locator("main:visible").getByRole("button", { name: /给妈妈买生日礼物/ }).first().click();
   const note = page.getByRole("dialog", { name: "便利贴" });
   await note.waitFor();
@@ -354,18 +456,30 @@ try {
     await plain.close();
   }
 
-  // 页头吸顶：今天页往下滚一段，标题和翻日仍停在顶上，内容从它下面过
-  await tab(page, "今天");
-  await page.getByText("今日安排").waitFor();
-  await page.locator("main:visible").evaluate((el) => el.scrollTo({ top: 520 }));
-  await page.waitForTimeout(400);
-  await shot(page, "header-scroll");
-
   // 深色主题
   await pickTheme(page, /^深色/, "dark");
-  await tab(page, "今天");
+  await planHome(page);
   await page.getByText("今日安排").waitFor();
   await shot(page, "dark");
+
+  // 外观：一屏主题和背景（新开一页，不带到后面去的设置）。再选一套带背景的看看计划页
+  {
+    const look = await newPage(await browser.newContext(contextOptions));
+    await loadSamples(look);
+    await settings(look, "外观");
+    await look.getByRole("radiogroup", { name: "主题" }).waitFor();
+    await shot(look, "appearance");
+    await look.getByRole("radiogroup", { name: "主题" }).getByRole("radio", { name: "薄荷", exact: true }).click();
+    await look.getByRole("radiogroup", { name: "主题" }).locator("xpath=ancestor::div[contains(@class,'rounded-[20px]')][1]").getByRole("button", { name: "保存", exact: true }).click();
+    await look.locator(".z-\\[90\\]").getByText("已保存").waitFor();
+    await look.waitForFunction(() => document.documentElement.dataset.theme === "mint" && document.documentElement.dataset.bg === "mint", null, { timeout: 10_000 });
+    await look.waitForTimeout(400);
+    await quiet(look);
+    await tab(look, "计划");
+    await look.getByText("今日安排").waitFor();
+    await shot(look, "theme-mint");
+    await look.close();
+  }
 
   // ───────────── 应用里才有的：语音对话 ─────────────
   console.log("应用里才有的界面");
@@ -377,7 +491,8 @@ try {
   // 这台假手机像国行机：没有系统自带的识别，所以点话筒走内置的离线识别
   await app.evaluate(() => Object.assign(window.__native.flags, { mic: "granted", recognizer: false, offline: true, offlineReady: true }));
   await assistant(app);
-  await shown(app).getByRole("heading", { name: "AI 助手" }).waitFor({ timeout: 20_000 });
+  // 页头没有大标题了（1.9.1 起）：等页头出现
+  await shown(app).locator(".page-head").waitFor({ timeout: 20_000 });
   await say(app, "今天有什么安排");
   await shown(app).getByText("参考了本机记录").first().waitFor({ timeout: 20_000 });
   await assistantDone(app);
@@ -391,8 +506,8 @@ try {
   // ───────────── 门面图 ─────────────
   console.log("门面图");
   const picture = async (file) => `data:image/png;base64,${(await readFile(file)).toString("base64")}`;
-  const [today, chat, ledger, icon] = await Promise.all([
-    picture(path.join(OUT, "today.png")),
+  const [plan, chat, ledger, icon] = await Promise.all([
+    picture(path.join(OUT, "plan.png")),
     picture(path.join(OUT, "assistant.png")),
     picture(path.join(OUT, "ledger.png")),
     picture(path.join(ROOT, "web", "public", "icon-512.png")),
@@ -412,7 +527,7 @@ try {
 <div style="margin-top:26px;font-size:34px;letter-spacing:4px;color:#5c5650">个人生活助手</div>
 <div style="margin-top:44px;font-size:26px;line-height:2;color:#3d3936">说几句话，把一天排好，到点提醒<br>记账、识图、每日总结，都在一个对话框里<br><span style="color:#c8553d">没有账号，数据默认只留在你的手机里</span></div>
 </div>
-<div style="position:absolute;left:780px;top:0;width:960px;height:1080px">${phone(ledger, 0, 236, -5)}${phone(today, 624, 236, 5)}${phone(chat, 312, 168, 0, true)}</div>
+<div style="position:absolute;left:780px;top:0;width:960px;height:1080px">${phone(ledger, 0, 236, -5)}${phone(plan, 624, 236, 5)}${phone(chat, 312, 168, 0, true)}</div>
 </body></html>`,
     { waitUntil: "load" },
   );

@@ -1,4 +1,4 @@
-// "记账"页：按月看收支合计、支出分类排行、近几个月的对比和每一笔流水。
+// "记账"页。这一页的主角是当月的支出和每一笔流水；近几个月的对比、分类排行是看完流水才会想看的，收在「分析」那一段里。
 // 可以在这里手动记，也可以直接跟助手说"午饭 32"，由它记好、等你确认。
 import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
@@ -6,7 +6,8 @@ import { Award, Briefcase, Bus, ChevronLeft, ChevronRight, Dumbbell, Film, Gift,
 import { useNav } from "../App";
 import { useCreateTransaction, useDeleteTransaction, useLedger, useUpdateTransaction } from "../hooks";
 import { LEDGER_ACCOUNTS, LEDGER_COLORS, LEDGER_EXPENSE_CATEGORIES, LEDGER_INCOME_CATEGORIES, relativeDateLabel, todayLocal, weekdayLabel, type Transaction, type TransactionType } from "../shared";
-import { toast, Button, Card, Empty, Field, SectionTitle, Sheet, TextInput, useConfirm } from "../components/ui";
+import { toast, Button, Card, Empty, Field, SectionTitle, Segmented, Sheet, TextInput, useConfirm } from "../components/ui";
+import { BudgetCard } from "../components/Budget";
 
 const CATEGORY_ICONS: Record<string, typeof Plus> = {
   餐饮: Utensils,
@@ -88,6 +89,8 @@ export function LedgerPage() {
   const currentMonth = today.slice(0, 7);
   const [month, setMonth] = useState(currentMonth);
   const [filter, setFilter] = useState<"all" | TransactionType>("all");
+  // 这一段看什么：明细（流水）是主角，分析（近几个月、分类排行）要看的时候再切过去
+  const [view, setView] = useState<"list" | "analysis">("list");
   const [editing, setEditing] = useState<Transaction | "new" | null>(null);
   // 记一笔的悬浮按钮：按住可以拖到屏幕上顺手的位置，松手记住，下一次打开还在那里
   const [fabPos, setFabPos] = useState(readFabPos);
@@ -162,21 +165,13 @@ export function LedgerPage() {
   const spend = data?.summary.expenseCents ?? 0;
   const income = data?.summary.incomeCents ?? 0;
   const balance = income - spend;
-  const totals = [
-    { label: "支出", value: `−${yuan(spend)}`, tone: "text-ink" },
-    { label: "收入", value: `+${yuan(income)}`, tone: "text-good" },
-    { label: "结余", value: `${balance < 0 ? "−" : ""}${yuan(Math.abs(balance))}`, tone: balance < 0 ? "text-accent-deep" : "text-ink-soft" },
-  ];
 
   const emptyTitle = filter === "expense" ? "这个月还没有支出" : filter === "income" ? "这个月还没有收入" : "这个月还没有记账";
 
   return (
     <div className="flex flex-col gap-4 pb-24">
-      <header className="page-head flex items-start justify-between gap-3">
+      <header className="page-head">
         <h1 className="font-display text-[26px] font-semibold leading-tight">记账</h1>
-        <button onClick={() => askAssistant({ kind: "plan", text: "这个月哪类花得最多？" })} aria-label="问问 AI 这个月的账" className="grid size-10 shrink-0 place-items-center rounded-full bg-ink text-card">
-          <Sparkles className="size-[18px]" />
-        </button>
       </header>
 
       <div className="grid grid-cols-[auto_1fr_auto] items-center gap-2">
@@ -198,15 +193,32 @@ export function LedgerPage() {
         </div>
       </div>
 
-      <Card className="grid grid-cols-3 divide-x divide-line py-4">
-        {totals.map((item) => (
-          <div key={item.label} className="flex flex-col items-center gap-1.5 px-1 text-center">
-            <div className="text-[11px] text-ink-faint">{item.label}</div>
-            <div className={`font-num leading-none ${item.value.length > 9 ? "text-[14px]" : "text-[17px]"} ${item.tone}`}>{data ? item.value : "—"}</div>
+      {/* 同一页里相关的两块内容用分段切换：明细在前（默认），分析在后 */}
+      <Segmented label="记账页的内容" value={view} onChange={setView} options={[{ value: "list", label: "明细" }, { value: "analysis", label: "分析" }]} />
+
+      {/* 这个月的收支：支出是主角（字最大），收入和结余陪在右边 */}
+      <Card className="flex items-end justify-between gap-4 px-5 py-4" testId="ledger-totals">
+        <div className="min-w-0">
+          <div className="text-[12px] text-ink-soft">这个月的支出</div>
+          <div className="mt-1.5 truncate font-num text-[34px] leading-none tracking-tight">{data ? yuan(spend) : "—"}</div>
+        </div>
+        <div className="flex shrink-0 flex-col gap-1.5 text-right">
+          <div>
+            <span className="text-[12px] text-ink-soft">收入 </span>
+            <span className="font-num text-[15px] text-good">{data ? `+${yuan(income)}` : "—"}</span>
           </div>
-        ))}
+          <div>
+            <span className="text-[12px] text-ink-soft">结余 </span>
+            <span className={`font-num text-[15px] ${balance < 0 ? "text-accent-deep" : "text-ink-soft"}`}>{data ? `${balance < 0 ? "−" : ""}${yuan(Math.abs(balance))}` : "—"}</span>
+          </div>
+        </div>
       </Card>
 
+      {/* 这个月的预算还剩多少；没设过预算时是一行入口，点进去设预算、管周期账单 */}
+      <BudgetCard month={month} spentCents={spend} />
+
+      {view === "analysis" && (
+        <>
       <section>
         <SectionTitle extra={<span className="text-[12px] text-ink-faint">每月支出，点一下可以跳过去</span>}>近几个月</SectionTitle>
         <Card className="px-4 pb-3 pt-4">
@@ -259,6 +271,18 @@ export function LedgerPage() {
         </Card>
       </section>
 
+      {/* 原来是页头右上角一个没有字的图标按钮，现在写成一行带字的话，放在分析的最后 */}
+      <Card onClick={() => askAssistant({ kind: "plan", text: "这个月哪类花得最多？" })} label="问问 AI 这个月的账" className="flex items-center gap-3 px-4 py-3.5">
+        <span className="grid size-9 shrink-0 place-items-center rounded-full bg-paper-deep text-ink-soft">
+          <Sparkles className="size-[18px]" />
+        </span>
+        <div className="min-w-0 flex-1 text-[15px] font-medium">问问助手这个月的账</div>
+        <ChevronRight className="size-4 shrink-0 text-ink-faint" />
+      </Card>
+        </>
+      )}
+
+      {view === "list" && (
       <section>
         <SectionTitle extra={<Segment value={filter} onChange={(v) => setFilter(v as "all" | TransactionType)} options={[{ value: "all", label: "全部" }, { value: "expense", label: "支出" }, { value: "income", label: "收入" }]} />}>流水</SectionTitle>
         {ledger.isSuccess && rows.length === 0 ? (
@@ -305,6 +329,7 @@ export function LedgerPage() {
           </div>
         )}
       </section>
+      )}
 
       {/* 记一笔的悬浮按钮：按住拖到顺手的位置，松手记住；轻轻点一下打开记一笔的弹层。
           portal 到 body 上：页面根节点带着入场动画，动画没停时里面元素的 fixed 会退化成按页面定位，拖出来的位置就对不上屏幕 */}
@@ -329,7 +354,7 @@ export function LedgerPage() {
           aria-label="记一笔"
           title="按住可以拖动"
           style={fabPos ? { left: `${fabPos.x}px`, top: `${fabPos.y}px` } : { right: "max(20px, calc(50vw - 210px))", bottom: "calc(var(--tabbar-h) + 16px)" }}
-          className={`fixed z-30 flex h-12 touch-none items-center gap-1.5 rounded-full bg-accent px-5 text-[15px] font-medium text-white shadow-lift ${fabDragging ? "" : "transition active:scale-95"}`}
+          className={`fixed z-30 flex h-12 touch-none items-center gap-1.5 rounded-full bg-accent px-5 text-[15px] font-medium text-accent-ink shadow-lift ${fabDragging ? "" : "transition active:scale-95"}`}
         >
           <Plus className="size-5" />
           记一笔

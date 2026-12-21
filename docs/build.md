@@ -30,6 +30,7 @@ npm run apk       # 检查 → 构建 → 同步 → 编译签名 → 核对 →
 | `npm run walkthrough` | 用 Chrome 把网页里的主要流程走一遍并截图，输出到 `demo-shots/` |
 | `npm run walkthrough:native` | 把 Capacitor 的原生桥换成假的，走一遍“装成应用后才有”的流程，输出到 `demo-shots/native/` |
 | `npm run icons` | 换了 `assets/icon.png` 之后，重新生成安卓、网页和 iOS 的图标与启动图 |
+| `npm run backgrounds` | 重新画自带的八张背景图，输出到 `web/src/assets/backgrounds/`。改了内置主题的底色或 `scripts/make-backgrounds.mjs` 之后跑 |
 | `npm run shots` | 重新生成 README 用的截图，输出到 `docs/images/` |
 | `npm run promo:shots` | 重新生成推广页用的应用界面，输出到 `promo/images/app/` |
 | `npm run promo:posters` | 重新生成推广图和分享封面，输出到 `promo/images/` |
@@ -95,11 +96,12 @@ npm run apk       # 检查 → 构建 → 同步 → 编译签名 → 核对 →
 
 `android/keystore/` 里有发布用的密钥和密码，**都不会进仓库**：
 
-- `shiguang-release-2.jks`：1.6.0 起发布用的密钥（2026-12-18 换的，原因见 `docs/faq.md` 的“换了证书或包名”一节；有效期 30 年，证书信息规范填写）
+- `shiguang-release-3.jks`：1.9.2 起发布用的密钥（2026-12-20 换的，原因见 `docs/faq.md` 的“换了证书或包名”一节；有效期 30 年，证书信息规范填写）
+- `shiguang-release-2.jks`：1.5.0 到 1.9.1 用的密钥，只用来重打那一段时间的旧版本；它的密码另存在 `keystore.release-2.properties` 里
 - `shiguang-release.jks`：1.4.1 及更早版本的旧密钥，只用来重打旧版本的包，不要再用它签新版本
 - `keystore.properties`：现在指向哪一把密钥、密码是什么（打包脚本和 `android/app/build.gradle` 读的就是这份）
 
-**请把整个目录另行备份。** 以后打的包要用同一把密钥签名，才能直接覆盖安装、保留数据。1.6.0 之前装的老版本和 1.6.0 不是同一张证书，升级要先卸载旧版（先导出备份）。密钥丢了就只能卸载重装。没有这两个文件时，`gradlew assembleRelease` 打出来的是未签名的包，手机装不上，`npm run apk` 也会在核对签名那一步停下。
+**请把整个目录另行备份。** 以后打的包要用同一把密钥签名，才能直接覆盖安装、保留数据。1.9.1 及更早的版本和 1.9.2 不是同一张证书，升级要先卸载旧版（先导出备份）。密钥丢了就只能卸载重装。没有这两个文件时，`gradlew assembleRelease` 打出来的是未签名的包，手机装不上，`npm run apk` 也会在核对签名那一步停下。
 
 自己重新生成一把密钥（放到别的文件名，别覆盖现有的）：
 
@@ -148,8 +150,12 @@ core/                  业务逻辑，跑在应用里，也能在 Node 里单独
   insight.ts           每次对话前读一遍本机数据：此刻的情况，以及过去 28 天的完成规律
   habit-log.ts         习惯和打卡记录：添加、打卡、撤销、补记和合并（存在本机的 kv 表里）
   ledger.ts            记账
+  budget.ts            每月预算和周期账单（存在本机的 kv 表里）：到了日子自动记一笔，一个月只记一次
+  countdown.ts         倒数日和纪念日：按远近排好，每年重复的过了算到下一年
+  notices.ts           本机规则的“留意”和早晚简报：只看本机的记录，找出今天值得留意的事
   inbox.ts             手动粘贴通知、提取和待确认收件箱
   transfer.ts          备份的导入、导出
+  wallpaper.ts         自己选的背景图：缩小后存在本机的 kv 表里，不进备份
   planner.ts           把一句话排成一天
   review.ts            每日总结
   search.ts            回忆：在日程、待办、账目、总结（和打开了开关的日记）里找关键词，以及某一天的时间线
@@ -157,14 +163,16 @@ core/                  业务逻辑，跑在应用里，也能在 Node 里单独
   goal.ts              目标：从一句话里认出目标和期限，核对模型给的步骤，按日程算做到了哪一步
   vision.ts            截图识图
   scheduling.ts        时间块的放置与冲突处理
-shared/                类型、校验规则和工具：日期与健康数据、角色卡（personas.ts）、习惯的连续天数和近七天统计（habits.ts）
+shared/                类型、校验规则和工具：日期与健康数据、角色卡（personas.ts）、习惯的连续天数、近七天统计和成就（habits.ts）、预算和周期账单（budget.ts）、倒数日（countdown.ts）、主题（themes.ts：各套主题的主色和底色，其余颜色怎么算）
 web/                   界面（React + Vite + Tailwind）
-  src/theme.ts         浅色 / 深色主题：设置、跟随系统、系统栏图标
+  src/theme.ts         主题：各套内置主题、自定义主题、背景图的切换，跟随系统，系统栏图标
+  src/wallpaper.ts     自己选的背景图：缩小、压成 WebP
+  src/backgrounds.ts   自带背景图的地址
   src/native.ts        本地提醒、原生网络、备份分享、系统栏样式、录音与朗读
   src/voice.ts         语音对话：挑好用哪一路听写，把话筒、识别、朗读接到助手的会话上
   src/local-model-native.ts  调用原生的本机模型：状态、下载、导入、删除、生成文字和进度
-  src/components/      HabitTracker（习惯打卡页和今天页的快捷打卡）、VoiceConversation（全屏语音对话）、DeviceModelSettings（本机模型的下载、导入和切换）、Recall（回忆：搜索和时间线）、ShareSheet（分享到拾光的卡片）
-  src/pages/ReportPage.tsx  周报月报页（住在“数据”页里）
+  src/components/      HabitTracker（习惯打卡页和计划页的打卡卡）、HabitInsights（近 12 周的打卡热力图和成就）、Budget（记账页的预算卡和“预算与周期账单”弹层）、Countdown（倒数日页）、Notices（计划页的“留意”卡和最近的倒数日那一行）、AssistantCards（对话里的卡片：回答、日程草案、待确认的操作、识图结果）、VoiceConversation（全屏语音对话）、DeviceModelSettings（本机模型的下载、导入和切换）、Recall（回忆：搜索和时间线）、ShareSheet（分享到拾光的卡片）
+  src/pages/ReportPage.tsx  周报月报页（从“计划”页右上角的菜单进）
 android/               安卓工程
   app/src/main/java/app/shiguang/assistant/
                         SystemInfoPlugin：机型和几页系统设置的入口（电池优化、应用详情、本应用的通知设置）

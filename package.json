@@ -1,6 +1,6 @@
 {
   "name": "life-assistant",
-  "version": "1.6.0",
+  "version": "1.10.1",
   "private": true,
   "type": "module",
   "description": "拾光 · 个人生活助手：AI 对话助手、排程与提醒、记账、健康截图识图、每日总结。数据默认只存在本机",
@@ -21,6 +21,7 @@
     "walkthrough": "node scripts/walkthrough.mjs",
     "walkthrough:native": "node scripts/walkthrough-native.mjs",
     "icons": "node scripts/make-icons.mjs",
+    "backgrounds": "node scripts/make-backgrounds.mjs",
     "shots": "node scripts/readme-shots.mjs",
     "promo:shots": "node scripts/promo-shots.mjs",
     "promo:posters": "node scripts/promo-posters.mjs",
