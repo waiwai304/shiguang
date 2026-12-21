@@ -81,6 +81,7 @@ npm run promo:posters       # 重新生成推广图和分享封面（promo/image
 - 打包后停掉 Gradle 守护进程（否则占内存）：到构建目录的 `project/android` 下运行 `gradlew.bat --stop`。
 - 版本号要改这些地方：`package.json` 的 `version`、`package-lock.json` 顶层两处 `version`（`npm version --no-git-tag-version` 会顺带改这两处，但注意它可能误改依赖项，改完检查）、`android/app/build.gradle` 的 `versionCode`/`versionName`、`ios/App/App.xcodeproj/project.pbxproj` 的 `CURRENT_PROJECT_VERSION`/`MARKETING_VERSION`、`web/src/pages/SettingsPage.tsx` 页脚的“拾光 X.Y.Z”。
 - 发一个版本的完整步骤（改版本号 → 提交并打标签 → 从提交单独克隆出来构建 → 发布前检查安装包里没有个人信息 → 建 Release）写在 docs/releasing.md。工作区里有没提交的改动时更要这样：发布包只能从提交构建，提交时也只挑自己的改动（git update-index --cacheinfo 可以只把某一份内容放进暂存区，不碰工作区）。克隆里没有不进仓库的模型和签名密钥，要先补回去（那份文档的第 3 步）。
+- 推送到 GitHub 走本机的代理（`git -c http.proxy=http://127.0.0.1:7897 push`，凭证由 gh 的 credential helper 给）。**包一大（带新截图的版本）代理会把上传掐成 HTTP 401**，读没问题、推一直 401，像是凭证坏了其实是传输：加 `-c http.version=HTTP/1.1 -c http.postBuffer=524288000` 让 curl 把整个包缓冲成一次 POST 就能过。代理本身偶尔抽风（TLS connect error），隔几秒重试即可。
 
 ## 五、测试与走查的写法约定
 
